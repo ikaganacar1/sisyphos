@@ -89,7 +89,10 @@ class Channel:
             if len(self._buffer) > MAX_MESSAGE_BYTES:
                 raise ValueError("message too large")
         line, _, self._buffer = self._buffer.partition(b"\n")
-        return json.loads(line)
+        try:
+            return json.loads(line)
+        except RecursionError:
+            raise ValueError("message too deeply nested") from None
 
 
 class _Listener(HTTPServer):

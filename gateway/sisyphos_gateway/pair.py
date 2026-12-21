@@ -121,6 +121,8 @@ WORKER_ERRORS = {
 }
 UNKNOWN_WORKER_ERROR = "Dinleyici bir hata bildirdi."
 BROKEN_CHANNEL = "Dinleyiciyle iletişim bozuldu; eşleştirme durduruldu."
+UNCERTAIN = ("Sertifika imzalandı ama dinleyiciden sonuç gelmedi: kayıt durumu belirsiz. `sudo sisyphos-pair list` "
+             "ile bakın; gerekirse `sudo sisyphos-pair revoke {name}` ve yeniden `add`.")
 NOT_DELIVERED = ("Uyarı: cihaz kaydedildi ama telefon sertifikasını almamış olabilir. Telefonda eşleşme görünmezse "
                  "önce 'sisyphos-pair revoke {name}' ile iptal edin, sonra yeniden ekleyin.")
 
@@ -147,19 +149,36 @@ def _worker_error_text(message: dict, name: str) -> str:
     return template.format(name=name) if template else UNKNOWN_WORKER_ERROR
 
 
-def _listener_address(message: dict) -> str:
+class ExchangeState:
+    """What run_add's handlers need to know about how far the conversation got."""
+
+    def __init__(self) -> None:
+        self.chain_sent = False
+
+
+def _listener_address(message: dict, enroll_ip: str, port: int) -> str:
+    """The announced address must be the one the signer asked for: the QR sends the phone there."""
     address = message.get("address")
     if not isinstance(address, str):
         raise ProtocolViolation("bad address")
-    host, port = parse_address(address)
-    ipaddress.ip_address(host)
-    if not 1 <= port <= 65535:
+    host, announced_port = parse_address(address)
+    if ipaddress.ip_address(host) != ipaddress.ip_address(enroll_ip):
+        raise ProtocolViolation("unexpected listener host")
+    if not 1 <= announced_port <= 65535:
         raise ProtocolViolation("bad port")
+    if port != 0 and announced_port != port:
+        raise ProtocolViolation("unexpected listener port")
     return address
 
 
+def _warn_if_uncertain(state: ExchangeState, name: str) -> None:
+    if state.chain_sent:
+        print(UNCERTAIN.format(name=name), file=sys.stderr)
+
+
 def _exchange(channel: Channel, *, name: str, ca_key, ca_cert, token: str, deadline: float, announce,
-              approve_prompt, settings: dict, public: str, lan: str) -> bool:
+              approve_prompt, settings: dict, public: str, lan: str, enroll_ip: str, port: int,
+              state: ExchangeState) -> bool:
     """The signer's side of the conversation. It trusts nothing the worker says."""
     channel.write(settings, timeout=max(0.1, deadline - time.monotonic()))
     first = channel.read(max(0.0, min(10.0, deadline - time.monotonic())))
@@ -172,27 +191,29 @@ def _exchange(channel: Channel, *, name: str, ca_key, ca_cert, token: str, deadl
         return False
     if kind != "ready":
         raise ProtocolViolation("expected ready")
-    address = _listener_address(first)
+    address = _listener_address(first, enroll_ip, port)
     announce({"v": 1, "name": name, "public": public, "lan": lan, "enroll": address,
               "token": token, "ca_sha256": pki.sha256_hex(ca_cert)})
-    csr_seen = chain_sent = False
+    csr_seen = False
     while True:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             print("Süre doldu.", file=sys.stderr)
+            _warn_if_uncertain(state, name)
             return False
         message = channel.read(remaining)
         if message is None:
             print("Süre doldu ya da dinleyici kapandı.", file=sys.stderr)
+            _warn_if_uncertain(state, name)
             return False
         kind = _kind(message)
         if kind == "done":
             enrolled = message.get("enrolled")
-            if not isinstance(enrolled, bool) or (enrolled and not chain_sent):
+            if not isinstance(enrolled, bool) or (enrolled and not state.chain_sent):
                 raise ProtocolViolation("done without a signed chain")
             if enrolled and message.get("delivered") is not True:
                 print(NOT_DELIVERED.format(name=name), file=sys.stderr)
-            return enrolled and chain_sent
+            return enrolled and state.chain_sent
         if kind == "error":
             print(_worker_error_text(message, name), file=sys.stderr)
         elif kind == "csr":
@@ -202,7 +223,7 @@ def _exchange(channel: Channel, *, name: str, ca_key, ca_cert, token: str, deadl
             reply = answer_csr(message, name=name, ca_key=ca_key, ca_cert=ca_cert, deadline=deadline,
                                approve_prompt=approve_prompt)
             channel.write(reply, timeout=max(0.1, deadline - time.monotonic()))
-            chain_sent = reply["type"] == "chain"
+            state.chain_sent = reply["type"] == "chain"
         else:
             raise ProtocolViolation("unknown message type")
 
@@ -224,13 +245,15 @@ def run_add(*, name: str, ca_key, ca_cert, enroll_ip: str, db: Path, public: str
     settings = {"name": name, "db": str(db), "bind": f"{enroll_ip}:{port}", "token": token,
                 "chain": (pki.pem(enroll_cert) + pki.pem(ca_cert)).decode(),
                 "key": pki.key_pem(enroll_key).decode(), "ca": pki.pem(ca_cert).decode(), "window": window}
+    state = ExchangeState()
     try:
         channel = Channel(child.stdout.fileno(), child.stdin.fileno())
         return _exchange(channel, name=name, ca_key=ca_key, ca_cert=ca_cert, token=token, deadline=deadline,
                          announce=announce, approve_prompt=approve_prompt,
-                         settings=settings, public=public, lan=lan)
+                         settings=settings, public=public, lan=lan, enroll_ip=enroll_ip, port=port, state=state)
     except (ValueError, TypeError, KeyError, OSError, ProtocolViolation):
         print(BROKEN_CHANNEL, file=sys.stderr)
+        _warn_if_uncertain(state, name)
         return False
     finally:
         if child.poll() is None:

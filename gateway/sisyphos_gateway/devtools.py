@@ -33,7 +33,7 @@ def main(argv: list[str] | None = None, allow_production: bool = False) -> int:
         print(__doc__)
         return 2
     state_dir, name = Path(args[0]), args[1]
-    if not NAME_PATTERN.match(name):
+    if not NAME_PATTERN.fullmatch(name):
         print("Invalid device name: use lowercase letters, digits and '-', 1-32 characters.", file=sys.stderr)
         return 2
     production = PRODUCTION_STATE_DIR

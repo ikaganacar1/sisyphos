@@ -2,11 +2,15 @@
 # Install or upgrade sisyphos-gateway and its nginx edge (spec §13, P1b D1-D4, D9-D10, Task 8 amendments):
 #   sudo deploy/install-gateway.sh <full 40-character commit sha>
 #
-# Trust model: root never runs git or Python inside the checkout. The checkout's owner exports the named commit with
-# `git archive`; root unpacks it into its own temporary directory, refuses to run if this script differs from the
-# committed one, builds a new release venv from hash-pinned wheels, validates the PKI and the edge configuration, and
-# only then switches /opt/sisyphos-gateway/current and the configuration files (the old ones are kept as *.prev).
-# It never touches the firewall, containers or the 25565 listener: the cutover is a separate, explicit step.
+# Trust model: the checkout's owner is trusted as root-equivalent (a sudoer, and root installs and runs the code they
+# commit); a compromised owner account is out of scope. What this script guarantees is narrower:
+# - root never runs git or Python inside the checkout, so repository configuration cannot execute as root;
+# - it installs exactly the named commit, exported by the owner with `git archive`, and refuses links or special
+#   files in that export;
+# - it refuses to run if it differs from the committed copy of itself (an accidental local edit);
+# - nothing live changes until the release venv, the PKI and the staged edge configuration have all been checked.
+# The files of the release being replaced are kept in /opt/sisyphos-gateway/rollback. It never touches the firewall,
+# containers or the 25565 listener: the cutover is a separate, explicit step.
 set -euo pipefail
 umask 022
 
@@ -56,6 +60,9 @@ main() {
     trap 'rm -rf "$SRC"' EXIT
     as_owner git -C "$REPO" archive --format=tar "$sha" gateway deploy \
         | tar -x --no-same-owner --no-same-permissions -C "$SRC"
+    if find "$SRC" ! -type f ! -type d -print -quit | grep -q .; then
+        die "the exported tree contains links or special files"
+    fi
 
     step "System user"
     if ! id sisyphos >/dev/null 2>&1; then
@@ -93,18 +100,28 @@ main() {
         --set "SERVER_KEY=$ETC/pki/server.key" \
         --set "DEVICE_CA=$ETC/pki/device-ca.crt"
     nginx -t -q -e /var/log/sisyphos-edge/error.log -c "$ETC/edge/nginx.conf.new"
-    printf 'PUBLIC_IP=%s\nLAN_IP=%s\n' "$public_ip" "$lan_ip" > "$ETC/host.env.new"
-    chmod 0600 "$ETC/host.env.new"
+    (umask 077; printf 'PUBLIC_IP=%s\nLAN_IP=%s\n' "$public_ip" "$lan_ip" > "$ETC/host.env.new")
     install -m 0644 "$SRC/gateway/capabilities.yaml" "$ETC/capabilities.yaml.new"
 
     step "Switch to release $sha"
-    local name previous
+    local name file previous
+    previous="$(readlink "$PREFIX/current" 2>/dev/null || true)"
+    if [[ -n $previous && $previous != "releases/$sha" ]]; then
+        # Keep what the replaced release ran with; a re-install of the same release keeps the older bundle.
+        rm -rf "$PREFIX/rollback.new"
+        install -d -m 0700 "$PREFIX/rollback.new"
+        printf '%s\n' "$previous" > "$PREFIX/rollback.new/release"
+        for file in "$ETC/host.env" "$ETC/capabilities.yaml" "$ETC/edge/nginx.conf" \
+                    /etc/systemd/system/sisyphos-gateway.service /etc/systemd/system/sisyphos-edge.service \
+                    /etc/logrotate.d/sisyphos-edge; do
+            if [[ -e $file ]]; then cp -p "$file" "$PREFIX/rollback.new/"; fi
+        done
+        rm -rf "$PREFIX/rollback"
+        mv -T "$PREFIX/rollback.new" "$PREFIX/rollback"
+    fi
     for name in host.env capabilities.yaml edge/nginx.conf; do
-        if [[ -e $ETC/$name ]]; then cp -p "$ETC/$name" "$ETC/$name.prev"; fi
         mv -f "$ETC/$name.new" "$ETC/$name"
     done
-    previous="$(readlink "$PREFIX/current" 2>/dev/null || true)"
-    if [[ -n $previous && $previous != "releases/$sha" ]]; then ln -sfn "$previous" "$PREFIX/previous"; fi
     ln -sfn "releases/$sha" "$PREFIX/current.new"
     mv -T "$PREFIX/current.new" "$PREFIX/current"
     ln -sfn "$PREFIX/current/bin/sisyphos-pair" /usr/local/sbin/sisyphos-pair
@@ -116,8 +133,10 @@ main() {
     if systemctl is-active --quiet sisyphos-edge; then systemctl reload sisyphos-edge; fi
 
     printf '\nInstalled release %s (previous: %s).\n' "$sha" "${previous:-none}"
-    printf 'Rollback: ln -sfn <previous release> %s/current, restore %s/*.prev, restart the services.\n' \
-        "$PREFIX" "$ETC"
+    printf 'Rollback: copy the files in %s/rollback back to their places, point %s/current at the release named in\n' \
+        "$PREFIX" "$PREFIX"
+    printf '%s/rollback/release, then systemctl daemon-reload, restart sisyphos-gateway, reload sisyphos-edge.\n' \
+        "$PREFIX"
 }
 
 main "$@"; exit $?

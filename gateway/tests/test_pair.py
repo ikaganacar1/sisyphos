@@ -194,7 +194,8 @@ FAKE_WORKER = (
     "import sys, time\n"
     "sys.stdin.readline()\n"
     "for line in {lines!r}:\n"
-    "    sys.stdout.write(('a' * 2000000 if line == 'BIG' else line) + '\\n'); sys.stdout.flush()\n"
+    "    text = 'a' * 2000000 if line == 'BIG' else '[' * 200000 if line == 'NEST' else line\n"
+    "    sys.stdout.write(text + '\\n'); sys.stdout.flush()\n"
     "time.sleep(30)\n"
 )
 
@@ -209,6 +210,8 @@ FAKE_WORKER = (
     ([READY, json.dumps({"type": "error", "code": "\x1b[2J pwned", "message": "\x1b[2J"})], 1.0),
     ([json.dumps({"type": "ready", "address": "not-an-ip:1"})], 2.0),
     ([json.dumps({"type": "ready", "address": "127.0.0.1:70000"})], 2.0),
+    ([json.dumps({"type": "ready", "address": "6.6.6.6:1"})], 2.0),
+    ([READY, "NEST"], 2.0),
 ])
 def test_a_misbehaving_worker_is_refused_quietly_and_killed(setup, monkeypatch, capsys, lines, window):
     monkeypatch.setattr(pair, "worker_argv", lambda: [sys.executable, "-I", "-c", FAKE_WORKER.format(lines=lines)])
@@ -220,6 +223,72 @@ def test_a_misbehaving_worker_is_refused_quietly_and_killed(setup, monkeypatch, 
     assert time.monotonic() - started < window + 2
     captured = capsys.readouterr()
     assert "\x1b" not in captured.out + captured.err and "Traceback" not in captured.out + captured.err
+
+
+def test_a_fixed_port_must_be_the_announced_port(setup, monkeypatch, capsys):
+    lines = [json.dumps({"type": "ready", "address": "127.0.0.1:26000"})]
+    monkeypatch.setattr(pair, "worker_argv", lambda: [sys.executable, "-I", "-c", FAKE_WORKER.format(lines=lines)])
+    ok = pair.run_add(name="pixel", ca_key=setup["ca_key"], ca_cert=setup["ca_cert"], enroll_ip="127.0.0.1",
+                      port=25999, db=setup["db"], public="p", lan="l", window=2.0,
+                      announce=lambda payload: pytest.fail("must not announce"),
+                      approve_prompt=lambda prompt, timeout: True)
+    assert ok is False and "iletişim bozuldu" in capsys.readouterr().err
+
+
+def _valid_csr_pem() -> str:
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    csr = x509.CertificateSigningRequestBuilder().subject_name(x509.Name([])).sign(
+        ec.generate_private_key(ec.SECP256R1()), hashes.SHA256())
+    return csr.public_bytes(serialization.Encoding.PEM).decode()
+
+
+def test_a_worker_that_goes_silent_after_the_chain_leaves_an_uncertain_warning(setup, monkeypatch, capsys):
+    script = (
+        "import sys, json, time\n"
+        "sys.stdin.readline()\n"
+        "print(json.dumps({'type': 'ready', 'address': '127.0.0.1:1'}), flush=True)\n"
+        "print(json.dumps({'type': 'csr', 'csr': %r}), flush=True)\n"
+        "sys.stdin.readline()\n"
+        "time.sleep(30)\n"
+    )
+    monkeypatch.setattr(pair, "worker_argv", lambda: [sys.executable, "-I", "-c", script % _valid_csr_pem()])
+    ok = pair.run_add(name="pixel", ca_key=setup["ca_key"], ca_cert=setup["ca_cert"], enroll_ip="127.0.0.1",
+                      port=0, db=setup["db"], public="p", lan="l", window=2.0, announce=lambda payload: None,
+                      approve_prompt=lambda prompt, timeout: True)
+    assert ok is False
+    assert "belirsiz" in capsys.readouterr().err
+
+
+def test_an_approval_that_lands_late_is_consistent_with_the_outcome(setup, capsys):
+    outcome, ready, payload = {}, threading.Event(), {}
+
+    def announce(data):
+        payload.update(data)
+        ready.set()
+
+    def late_yes(prompt, timeout):
+        time.sleep(0.8)
+        return True
+
+    def run():
+        outcome["ok"] = pair.run_add(name="pixel", ca_key=setup["ca_key"], ca_cert=setup["ca_cert"],
+                                     enroll_ip="127.0.0.1", port=0, db=setup["db"], public="p", lan="l",
+                                     window=1.0, announce=announce, approve_prompt=late_yes)
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    assert ready.wait(10)
+    try:
+        enroll.enroll(payload, ec.generate_private_key(ec.SECP256R1()))
+        enrolled = True
+    except pki.PkiError:
+        enrolled = False
+    thread.join(10)
+    err = capsys.readouterr().err
+    assert outcome["ok"] is enrolled
+    if outcome["ok"]:
+        assert "belirsiz" not in err  # a completed enrollment never warns
 
 
 def test_a_worker_that_is_not_delivered_to_leaves_a_warning(setup, monkeypatch, capsys):

@@ -82,6 +82,26 @@ def test_nothing_is_replaced_before_the_new_config_is_tested():
     assert script.index('mv -T "$PREFIX/current.new"') > switch
 
 
+def test_the_export_is_checked_and_secrets_are_written_private():
+    script = SCRIPT.read_text()
+    assert 'find "$SRC" ! -type f ! -type d' in script and "contains links or special files" in script
+    assert script.index('find "$SRC" ! -type f ! -type d') > script.index("tar -x")
+    assert re.search(r"\(umask 077;[^\n]*host\.env\.new", script)
+
+
+def test_the_rollback_bundle_is_replaced_only_when_switching_releases():
+    script = SCRIPT.read_text()
+    guard = 'if [[ -n $previous && $previous != "releases/$sha" ]]; then'
+    assert script.count(guard) == 1
+    start = script.index(guard)
+    block = script[start:script.index("\n    fi\n", start)]
+    assert start > script.index('step "Switch')
+    assert "rollback.new" in block and 'mv -T "$PREFIX/rollback.new" "$PREFIX/rollback"' in block
+    assert script.count("rollback.new") == block.count("rollback.new")
+    assert ".prev" not in script and "previous symlink" not in script
+    assert not re.search(r"ln -s\S* [^\n]*\bprevious\b", script)
+
+
 def test_the_logrotate_file_is_installed():
     assert "/etc/logrotate.d/sisyphos-edge" in SCRIPT.read_text()
     assert (ROOT / "deploy" / "logrotate" / "sisyphos-edge").is_file()

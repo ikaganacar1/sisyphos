@@ -225,6 +225,21 @@ def test_the_channel_rejects_malformed_and_oversized_messages():
         os.close(write)
 
 
+def test_a_deeply_nested_message_is_a_value_error():
+    read, write = os.pipe()
+    sink_read, sink_write = os.pipe()
+    channel = enroll.Channel(read, sink_write)
+    writer = threading.Thread(target=lambda: os.write(write, b"[" * 200_000 + b"\n"), daemon=True)
+    writer.start()
+    try:
+        with pytest.raises(ValueError, match="deeply nested"):
+            channel.read(5.0)
+    finally:
+        writer.join(5)
+        for descriptor in (read, write, sink_read, sink_write):
+            os.close(descriptor)
+
+
 def _flood(descriptor):
     try:
         while True:
