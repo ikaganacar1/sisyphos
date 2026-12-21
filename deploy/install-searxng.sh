@@ -3,6 +3,8 @@
 #   sudo deploy/install-searxng.sh
 # Idempotent and independent of the repository: the settings and the pinned image digest live in this script. An
 # existing secret_key is kept; the container is recreated only when the settings or the `docker run` arguments change.
+# The old container and settings stay available until the new container answers: on a failed health check the old
+# ones are put back.
 set -euo pipefail
 umask 022
 cd /
@@ -42,20 +44,46 @@ YAML
     mv -f "$DIR/settings.yml.new" "$DIR/settings.yml"
 }
 
-check_answer() {  # stdin: SearXNG's JSON answer; succeeds when it has a `results` list, and prints the failed engines
+check_answer() {  # stdin: SearXNG's JSON answer; succeeds when it has a `results` list, and reports what it saw
     python3 -I -c '
 import json, sys
 data = json.load(sys.stdin)
 if not isinstance(data.get("results"), list):
     sys.exit(1)
 print("results: %d, unresponsive_engines: %s" % (len(data["results"]), data.get("unresponsive_engines", [])))
+if not data["results"]:
+    print("warning: the answer has no results (engines may be blocked or rate limited)", file=sys.stderr)
 '
+}
+
+wait_healthy() {  # succeeds once SearXNG answers with a results list; gives up after an absolute 60 s deadline
+    local deadline=$((SECONDS + 60)) left
+    while ((SECONDS < deadline)); do
+        left=$((deadline - SECONDS))
+        if curl -fsS --connect-timeout 2 --max-time $((left < 8 ? left : 8)) \
+                "http://$PORT/search?q=test&format=json" 2>/dev/null | check_answer; then
+            return 0
+        fi
+        sleep 2
+    done
+    return 1
+}
+
+rollback() {  # the new container failed: remove it, then bring the old container and settings back
+    docker logs --tail 50 "$NAME" >&2 || true
+    docker rm -f "$NAME" >/dev/null 2>&1 || true
+    if [[ -f $DIR/settings.yml.prev ]]; then mv -f "$DIR/settings.yml.prev" "$DIR/settings.yml"; fi
+    if docker inspect "$NAME-prev" >/dev/null 2>&1; then
+        docker rename "$NAME-prev" "$NAME"
+        docker start "$NAME" >/dev/null
+        echo "install-searxng: the previous $NAME is running again" >&2
+    fi
 }
 
 main() {
     [[ $EUID -eq 0 ]] || die "run it with sudo"
     [[ $# -eq 0 ]] || die "usage: sudo deploy/install-searxng.sh"
-    local secret="" want current running i
+    local secret="" want current running
 
     step "Settings in $DIR"
     install -d -o root -g "$SEARXNG_ID" -m 0750 "$DIR"
@@ -64,33 +92,47 @@ main() {
             || true
     fi
     if [[ -z $secret ]]; then secret="$(openssl rand -hex 32)"; fi
+    if [[ -f $DIR/settings.yml ]]; then cp -p "$DIR/settings.yml" "$DIR/settings.yml.prev"; fi
     write_settings "$secret"
 
     step "Container $NAME"
     docker pull "$IMAGE"
     local -a RUN_ARGS=(--restart unless-stopped -p "$PORT:8080" --user "$SEARXNG_ID:$SEARXNG_ID"
                        -e FORCE_OWNERSHIP=false --cap-drop ALL --security-opt no-new-privileges
+                       --log-opt max-size=10m --log-opt max-file=3 --pids-limit 256 --memory 1g
                        -v "$DIR:/etc/searxng:ro" "$IMAGE")
     want="$({ cat "$DIR/settings.yml"; printf '%s\n' "${RUN_ARGS[@]}"; } | sha256sum | cut -d' ' -f1)"
     current="$(docker inspect --format '{{ index .Config.Labels "sisyphos.want" }}' "$NAME" 2>/dev/null || true)"
     running="$(docker inspect --format '{{ .State.Running }}' "$NAME" 2>/dev/null || true)"
+    # A leftover from an interrupted run: when no $NAME exists, the -prev container is the last good one.
+    if docker inspect "$NAME-prev" >/dev/null 2>&1; then
+        if docker inspect "$NAME" >/dev/null 2>&1; then
+            docker rm -f "$NAME-prev" >/dev/null
+        else
+            docker rename "$NAME-prev" "$NAME"
+            docker start "$NAME" >/dev/null
+        fi
+    fi
     if [[ $current == "$want" && $running == true ]]; then
         echo "unchanged: $NAME already runs this configuration"
     else
-        docker rm -f "$NAME" >/dev/null 2>&1 || true
+        if [[ $running == true ]]; then
+            docker rename "$NAME" "$NAME-prev"
+            docker stop "$NAME-prev" >/dev/null
+        else
+            docker rm -f "$NAME" >/dev/null 2>&1 || true
+        fi
         docker run -d --name "$NAME" --label "sisyphos.want=$want" "${RUN_ARGS[@]}"
     fi
 
     step "Health check (up to 60 s)"
-    for ((i = 0; i < 30; i++)); do
-        if curl -fsS "http://$PORT/search?q=test&format=json" 2>/dev/null | check_answer; then
-            echo "SearXNG answers on http://$PORT"
-            return 0
-        fi
-        sleep 2
-    done
-    docker logs --tail 50 "$NAME" >&2 || true
-    die "SearXNG did not return a JSON answer with a results list within 60 s"
+    if ! wait_healthy; then
+        rollback
+        die "SearXNG did not return a JSON answer with a results list within 60 s; rolled back"
+    fi
+    echo "SearXNG answers on http://$PORT"
+    docker rm -f "$NAME-prev" >/dev/null 2>&1 || true
+    rm -f "$DIR/settings.yml.prev"
 }
 
 main "$@"; exit $?

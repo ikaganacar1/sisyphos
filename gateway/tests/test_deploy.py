@@ -168,3 +168,61 @@ def test_the_searxng_script_has_the_standard_shape():
     assert "sisyphos.want" in script and "docker rm -f" in script
     result = subprocess.run(["bash", str(SEARXNG)], capture_output=True, text=True, cwd="/")
     assert result.returncode != 0 and "sudo" in result.stderr
+
+
+def test_searxng_keeps_the_old_service_until_the_new_one_is_healthy():
+    script = SEARXNG.read_text()
+    backup = script.index('cp -p "$DIR/settings.yml" "$DIR/settings.yml.prev"')
+    assert backup < script.index('write_settings "$secret"')
+    assert 'docker rename "$NAME" "$NAME-prev"' in script and 'docker stop "$NAME-prev"' in script
+    assert script.index('docker rename "$NAME" "$NAME-prev"') < script.index('docker run -d --name "$NAME"')
+    main = script[script.index("main() {"):]
+    assert main.index("wait_healthy") < main.rindex('docker rm -f "$NAME-prev"')
+    assert main.index("wait_healthy") < main.index('rm -f "$DIR/settings.yml.prev"')
+    rollback = script[script.index("rollback() {"):script.index("main() {")]
+    for step in ("docker logs", 'docker rm -f "$NAME"', 'mv -f "$DIR/settings.yml.prev" "$DIR/settings.yml"',
+                 'docker rename "$NAME-prev" "$NAME"', 'docker start "$NAME"'):
+        assert step in rollback, step
+    assert "rolled back" in main and "rollback\n" in main
+
+
+def test_searxng_health_check_is_bounded_and_reports_results():
+    script = SEARXNG.read_text()
+    wait = script[script.index("wait_healthy() {"):script.index("rollback() {")]
+    assert "deadline=$((SECONDS + 60))" in wait and "--connect-timeout 2" in wait and "--max-time" in wait
+    assert "$((left < 8 ? left : 8))" in wait
+    check = script[script.index("check_answer() {"):script.index("wait_healthy() {")]
+    assert 'isinstance(data.get("results"), list)' in check and "unresponsive_engines" in check
+    assert "no results" in check and "file=sys.stderr" in check  # a warning only: the exit status stays 0
+
+
+def test_searxng_container_has_log_pid_and_memory_limits():
+    script = SEARXNG.read_text()
+    for needed in ("--log-opt max-size=10m", "--log-opt max-file=3", "--pids-limit 256", "--memory 1g"):
+        assert needed in script, needed
+    assert script.index("--memory 1g") < script.index('-v "$DIR:/etc/searxng:ro"')  # options before the image
+
+
+def test_the_install_smoke_tests_the_extractor_of_the_new_release():
+    script = SCRIPT.read_text()
+    imports = script.index('"$target/bin/python" -I -c "import sisyphos_gateway.api')
+    smoke = script.index("sisyphos_gateway.extract text http://example.invalid/")
+    assert imports < smoke < script.index("touch \"$target/.complete\"")
+    assert 'die "extractor smoke test failed"' in script
+    assert '"$target/bin/python" -I -m sisyphos_gateway.extract' in script
+    sample = re.search(r"sample=\"\$\(printf '([^']*)' \{1\.\.(\d+)\}\)\"", script)
+    assert sample and len(sample.group(1).replace("%.0s", "")) * int(sample.group(2)) >= 250
+    assert "docker " not in script
+
+
+def test_the_gateway_unit_denies_private_addresses_but_not_loopback():
+    deny = unit("sisyphos-gateway.service")["IPAddressDeny"]
+    assert len(deny) == 1
+    ranges = deny[0].split()
+    for needed in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "169.254.0.0/16",
+                   "fc00::/7", "fe80::/10", "fec0::/10"):
+        assert needed in ranges, needed
+    assert not any(r.startswith(("127.", "::1", "0.0.0.0", "::/0")) for r in ranges)
+    assert "IPAddressAllow" not in unit("sisyphos-gateway.service")
+    text = (ROOT / "deploy" / "systemd" / "sisyphos-gateway.service").read_text()
+    assert "SSRF" in text and "extractor" in text and "127.0.0.53" in text
