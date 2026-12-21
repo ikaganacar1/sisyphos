@@ -21,6 +21,17 @@ class RunStatusAndCitationsTest {
     }
 
     @Test
+    fun theGatewaysSearchAndReadSentencesReplaceTheLabel() {
+        // measured live: the gateway sends "Web'de aranıyor." for searching, which doubled up with the label
+        assertEquals("Web'de aranıyor", RunStatus(RunStage.SEARCHING, "Web'de aranıyor.").text(labels))
+        assertEquals("4 sayfa okunuyor", RunStatus(RunStage.READING, "4 sayfa okunuyor.").text(labels))
+        assertEquals(
+            "1/4 sayfa okunamadı; arama özeti kullanıldı",
+            RunStatus(RunStage.READING, "1/4 sayfa okunamadı; arama özeti kullanıldı.").text(labels),
+        )
+    }
+
+    @Test
     fun counterDetailFollowsTheLabelAndASentenceIsSetOff() {
         assertEquals("Sayfalar okunuyor 3/4", RunStatus(RunStage.READING, "3/4").text(labels))
         assertEquals(

@@ -26,6 +26,10 @@ import net.sisyphos.app.net.api.RunState
 import net.sisyphos.app.net.api.SisyphosApi
 import net.sisyphos.app.net.api.UploadDto
 
+/** `2026-12-22T01:02:03.456Z`, as the gateway writes timestamps (store.iso). */
+internal val ISO_MILLIS: java.time.format.DateTimeFormatter =
+    java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'").withZone(java.time.ZoneOffset.UTC)
+
 /** The REST reads the event sink and the screens trigger; an interface so the sink tests need no server. */
 interface RestRefresher {
     suspend fun fetchRun(id: String): RunDto
@@ -124,7 +128,8 @@ class ChatRepository(
     private val retryDelaysMs: List<Long> = listOf(1_000, 2_000, 4_000),
     private val pause: suspend (Long) -> Unit = { delay(it) },
     private val newKey: () -> String = { Ulid.generate() },
-    private val now: () -> String = { Instant.now().toString() },
+    // The gateway's own format (millisecond precision, "Z"): created_at is compared as a string when ordering.
+    private val now: () -> String = { ISO_MILLIS.format(Instant.now()) },
 ) {
     /** The conversation on screen; the sink reloads it on `sync.reset` and after a run ends. */
     @Volatile

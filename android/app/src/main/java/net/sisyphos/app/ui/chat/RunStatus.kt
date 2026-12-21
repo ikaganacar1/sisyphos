@@ -25,8 +25,8 @@ data class RunStatus(
     fun text(labels: StageLabels): String = when (stage) {
         RunStage.QUEUED -> labels.queued + suffix()
         RunStage.LOADING_MODEL -> loadingText(labels.loadingModel)
-        RunStage.SEARCHING -> labels.searching + suffix()
-        RunStage.READING -> labels.reading + suffix()
+        RunStage.SEARCHING -> serverSentence(labels.searching)
+        RunStage.READING -> serverSentence(labels.reading)
         RunStage.GENERATING -> labels.generating
         else -> ""
     }
@@ -39,6 +39,19 @@ data class RunStatus(
             elapsedS?.let { "$it sn" },
         )
         return parts.joinToString(" · ")
+    }
+
+    /**
+     * Search and read stages: the gateway's own sentence ("4 sayfa okunuyor.") says more than the label, so it
+     * replaces the label (without its final full stop); a bare counter follows the label; no detail, the label.
+     */
+    private fun serverSentence(label: String): String {
+        val text = detail.trim().trimEnd('.')
+        return when {
+            text.isEmpty() -> label
+            COUNTER.matches(text) -> "$label $text"
+            else -> text
+        }
     }
 
     /** Short counters ("3/4", "%40") follow the label; a sentence is set off with a dot. */
