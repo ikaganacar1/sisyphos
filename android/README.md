@@ -38,6 +38,8 @@ keyPassword=...
 
 ## Telefona kurulum
 
+Telefona release derlemesi kurulur. Release APK emülatörde imzalandı, açıldı ve QR kamerası çalıştı. Gerçek bir QR'ın kamerayla okunması ilk kez telefonda denenecek. Okuma olmazsa debug APK aynı akışla kurulabilir; debug, release'te kapalı olan R8 küçültmesini kullanmaz.
+
 ```bash
 adb install -r app/build/outputs/apk/release/app-release.apk
 ```
