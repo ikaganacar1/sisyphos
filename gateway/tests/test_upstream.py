@@ -96,3 +96,49 @@ async def test_unreachable_panel(fake):
         await client.status()
     assert error.value.status == 503
     await client.aclose()
+
+
+class BrokenStream(httpx.AsyncByteStream):
+    async def __aiter__(self):
+        yield b'data: {"choices":[{"delta":{"content":"Mer"}}]}\n\n'
+        raise httpx.ReadError("connection lost")
+
+
+@pytest.mark.anyio
+async def test_disconnect_after_the_stream_opened_is_interrupted():
+    def handler(request):
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=BrokenStream())
+
+    client = Upstream("http://panel", transport=httpx.MockTransport(handler))
+    pieces = []
+    with pytest.raises(UpstreamError) as error:
+        async for piece in client.chat_stream(CHAT, {}):
+            pieces.append(piece)
+    await client.aclose()
+    assert pieces == ["Mer"] and error.value.code == "stream_interrupted"
+
+
+@pytest.mark.anyio
+async def test_connect_failure_before_the_stream_is_unreachable():
+    def handler(request):
+        raise httpx.ConnectError("refused")
+
+    client = Upstream("http://panel", transport=httpx.MockTransport(handler))
+    with pytest.raises(UpstreamError) as error:
+        await collect(client, {})
+    await client.aclose()
+    assert error.value.code == "upstream_unreachable"
+
+
+@pytest.mark.anyio
+async def test_non_dict_json_lines_are_ignored():
+    body = (b"data: [1,2]\n\n"
+            b'data: {"choices":[{"delta":{"content":"Hi"},"finish_reason":"stop"}]}\n\n'
+            b"data: [DONE]\n\n")
+
+    def handler(request):
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=body)
+
+    client = Upstream("http://panel", transport=httpx.MockTransport(handler))
+    assert await collect(client, {}) == ["Hi"]
+    await client.aclose()

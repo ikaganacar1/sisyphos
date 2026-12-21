@@ -104,11 +104,13 @@ class Upstream:
         body = {**payload, "stream": True, "stream_options": {"include_usage": True}}
         info.update(usage=None, finish_reason=None, reasoning=False)
         finished = False
+        opened = False
         try:
             async with self._client.stream("POST", "/v1/chat/completions", json=body) as response:
                 if response.status_code >= 400:
                     text = (await response.aread()).decode(errors="replace")
                     raise classify(response.status_code, response.headers, text)
+                opened = True
                 async for line in response.aiter_lines():
                     if not line.startswith("data:"):
                         continue
@@ -119,6 +121,8 @@ class Upstream:
                     try:
                         chunk = json.loads(data)
                     except ValueError:
+                        continue
+                    if not isinstance(chunk, dict):
                         continue
                     if chunk.get("error"):
                         error = chunk["error"]
@@ -136,8 +140,12 @@ class Upstream:
                         if delta.get("content"):
                             yield delta["content"]
         except httpx.TimeoutException as exc:
+            if opened:
+                raise UpstreamError("stream_interrupted", "Model akışı yarıda kesildi.") from exc
             raise UpstreamError("upstream_timeout", "Model sunucusu zaman aşımına uğradı.") from exc
         except httpx.HTTPError as exc:
+            if opened:
+                raise UpstreamError("stream_interrupted", "Model akışı yarıda kesildi.") from exc
             raise UpstreamError("upstream_unreachable", UNREACHABLE) from exc
         if not finished:
             raise UpstreamError("stream_interrupted", "Model akışı yarıda kesildi.")

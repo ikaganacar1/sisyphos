@@ -54,3 +54,19 @@ async def test_slow_subscriber_overflows_and_is_dropped(tmp_path):
     assert subscription.overflowed is True
     bus.publish("x", {})
     assert subscription.queue.qsize() == 2
+
+
+def test_replay_after_the_log_is_emptied(tmp_path):
+    store = Store(tmp_path / "db.sqlite")
+    bus = EventBus(store)
+    high = [bus.publish("x", {}) for _ in range(3)][-1]["seq"]
+    store.prune_events(max_rows=0, max_days=7)
+    assert bus.replay(high) == []
+    assert bus.replay(high - 1) is None
+    assert bus.publish("x", {})["seq"] == high + 1
+
+
+def test_negative_last_seq_needs_a_reload(tmp_path):
+    bus = EventBus(Store(tmp_path / "db.sqlite"))
+    bus.publish("x", {})
+    assert bus.replay(-5) is None
