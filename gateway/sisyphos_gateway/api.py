@@ -17,8 +17,8 @@ from .errors import ApiError
 from .events import EventBus
 from .models import ModelCatalog, load_capabilities
 from .monitor import Monitor
-from .routes import (conversations, hello, models as model_routes, monitor as monitor_routes,
-                     runs as run_routes, uploads as upload_routes)
+from .routes import (conversations, events as event_routes, hello, models as model_routes,
+                     monitor as monitor_routes, runs as run_routes, uploads as upload_routes)
 from .runs import RunManager
 from .search import NullSearch
 from .state import AppState
@@ -118,6 +118,6 @@ def create_app(settings: Settings, *, upstream_transport=None, search=None, back
         return JSONResponse({"error": {"code": "internal_error",
                                        "message": "Sunucuda beklenmeyen bir hata oluştu."}}, status_code=500)
 
-    for module in (hello, conversations, run_routes, upload_routes, model_routes, monitor_routes):
+    for module in (hello, conversations, run_routes, upload_routes, model_routes, monitor_routes, event_routes):
         app.include_router(module.router, prefix="/api/v1")
     return app
