@@ -91,6 +91,14 @@ fun SisyphosNavHost(container: AppContainer, debugQr: String?) {
         val current = nav.currentBackStackEntry?.arguments?.getString("id")
         if (route != Routes.CHAT || current != id) nav.navigate(Routes.chat(id)) { launchSingleTop = true }
     }
+    val paired by container.paired.collectAsState()
+    LaunchedEffect(paired) {
+        // "Eşleştirmeyi kaldır" (or any other unpair): leave every screen of the wiped session.
+        if (!paired) {
+            val route = nav.currentDestination?.route
+            if (route != null && route != Routes.PAIRING && route != Routes.REPAIR) nav.navigate(Routes.PAIRING) { popUpTo(0) }
+        }
+    }
     LaunchedEffect(connection) {
         // The server revoked this device (4401/4403 or device_revoked over REST): only re-pairing helps.
         val route = nav.currentDestination?.route

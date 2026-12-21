@@ -4,8 +4,9 @@ import android.content.Context
 import android.util.Log
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -63,6 +64,25 @@ class AppContainer(context: Context) {
     val isPaired: Boolean
         get() = chainStore.isPaired() && keyProvider.exists()
 
+    /**
+     * The pairing's background work scope (see [PairingSession]). The wipe runs here, before anything reads Room;
+     * a wipe that the previous process did not finish is completed first, together with the pairing it belongs to.
+     */
+    private val session = PairingSession(
+        owner = appScope,
+        flag = PrefsWipeFlag(appContext.getSharedPreferences("lifecycle", Context.MODE_PRIVATE)),
+        wipe = {
+            settings.clearPairing()
+            db.clearAllTables()
+        },
+    ).also {
+        if (PrefsWipeFlag(appContext.getSharedPreferences("lifecycle", Context.MODE_PRIVATE)).pending) {
+            chainStore.clear()
+            keyProvider.delete()
+            it.recover()
+        }
+    }
+
     private val _paired = MutableStateFlow(isPaired)
 
     /** Flips to true when a pairing finishes and to false on [unpair]. */
@@ -85,13 +105,20 @@ class AppContainer(context: Context) {
 
     // ---- network ----
 
-    val selector: EndpointSelector by lazy {
-        EndpointSelector(onWinner = { kind -> appScope.launch { settings.setLastEndpoint(kind.wire) } }).also {
-            val (public, lan, last) = runBlocking(Dispatchers.IO) {
-                Triple(settings.publicEndpoint.first(), settings.lanEndpoint.first(), settings.lastEndpoint.first())
-            }
-            if (public != null && lan != null) it.configure(public, lan, EndpointKind.parse(last))
-        }
+    /**
+     * Configured from the stored endpoints by [loadSelector], which runs on IO at container start; nothing here
+     * blocks the calling thread. REST and the events client wait for [selectorReady].
+     */
+    val selector: EndpointSelector =
+        EndpointSelector(onWinner = { kind -> appScope.launch { settings.setLastEndpoint(kind.wire) } })
+
+    private val selectorReady: Deferred<Unit> = appScope.async(Dispatchers.IO) { loadSelector() }
+
+    private suspend fun loadSelector() {
+        val public = settings.publicEndpoint.first()
+        val lan = settings.lanEndpoint.first()
+        val last = settings.lastEndpoint.first()
+        if (public != null && lan != null) selector.configure(public, lan, EndpointKind.parse(last))
     }
 
     private var httpClient: OkHttpClient? = null
@@ -102,19 +129,29 @@ class AppContainer(context: Context) {
         .addInterceptor(RevocationInterceptor { events.markNeedsPairing() })
         .build().also { httpClient = it }
 
-    /**
-     * Forgets the client; its pooled connections are closed off the main thread, because closing a TLS connection
-     * writes close_notify (measured live: evictAll() on the main thread threw NetworkOnMainThreadException).
-     */
+    /** Detaches the client; the caller closes it with [closeHttp]. */
     @Synchronized
+    private fun detachHttp(): OkHttpClient? = httpClient.also { httpClient = null }
+
+    /**
+     * Cancels the in-flight calls of [client] and closes its pooled connections. Call it off the main thread:
+     * closing a TLS connection writes close_notify (measured live: evictAll() on the main thread threw
+     * NetworkOnMainThreadException).
+     */
+    private fun closeHttp(client: OkHttpClient?) {
+        client ?: return
+        client.dispatcher.cancelAll()
+        client.connectionPool.evictAll()
+    }
+
+    /** Forgets the client; its calls and connections are closed off the main thread. */
     private fun dropHttp() {
-        val old = httpClient ?: return
-        httpClient = null
-        appScope.launch(Dispatchers.IO) { old.connectionPool.evictAll() }
+        val old = detachHttp()
+        appScope.launch(Dispatchers.IO) { closeHttp(old) }
     }
 
     val api: SisyphosApi by lazy {
-        SisyphosApi(Call.Factory { http().newCall(it) }, { selector.current() })
+        SisyphosApi(Call.Factory { http().newCall(it) }, { selectorReady.await(); selector.current() })
     }
 
     // ---- data ----
@@ -128,7 +165,7 @@ class AppContainer(context: Context) {
         ConversationsRepository(api, tx, db.conversations(), db.messages(), db.runs())
     }
     val chat: ChatRepository by lazy {
-        ChatRepository(api, tx, db.conversations(), db.messages(), db.runs())
+        ChatRepository(api, tx, db.conversations(), db.messages(), db.runs(), scope = session.scope)
     }
     val models: ModelsRepository by lazy { ModelsRepository(api, modelsState) }
     val monitor: MonitorRepository by lazy { MonitorRepository(api, alertsState) }
@@ -148,8 +185,8 @@ class AppContainer(context: Context) {
 
     private val sink: RoomEventSink by lazy {
         RoomEventSink(
-            tx, db.messages(), db.runs(), db.sync(), ApiRestRefresher(api, conversations, chat, models),
-            modelsState, alertsState, notifier, appScope,
+            tx, db.messages(), db.runs(), db.sync(), ApiRestRefresher(api, conversations, chat, models, monitor),
+            modelsState, alertsState, notifier, session.scope,
         )
     }
 
@@ -161,10 +198,13 @@ class AppContainer(context: Context) {
             factory = WebSocket.Factory { request, listener -> http().newWebSocket(request, listener) },
             selector = selector,
             sink = sink,
-            latestSeq = { api.hello().latestSeq },
+            latestSeq = { endpoint ->
+                SisyphosApi(Call.Factory { http().newCall(it) }, { endpoint.url }).hello().latestSeq
+            },
             appVersion = version,
-            scope = appScope,
+            scope = session.scope,
             log = { Log.d("EventsClient", it) },
+            beforeConnect = { selectorReady.await() },
         )
     }
 
@@ -172,12 +212,10 @@ class AppContainer(context: Context) {
 
     // ---- pairing ----
 
-    private var wipe: Job? = null
-
     /** Called by the pairing flow after the chain is stored (off the main thread). */
     fun onPaired(payload: QrPayload) {
         runBlocking {
-            wipe?.join()
+            session.awaitIdle()
             settings.setEndpoints(payload.publicEndpoint, payload.lanEndpoint)
             settings.setLastEndpoint(null)
             settings.setDeviceName(payload.name)
@@ -186,27 +224,35 @@ class AppContainer(context: Context) {
         dropHttp()
         events.acknowledgePairing()
         _paired.value = true
+        session.scope.launch { chat.resumePending() }
     }
 
     /**
-     * Forgets the pairing: deletes the chain first (so `isPaired` flips at once), then the key, stops the
-     * connection and wipes the local cache of the old server in the background.
+     * Forgets the pairing: deletes the chain first (so `isPaired` flips at once), then the key, and closes the
+     * old session (see [PairingSession.close]): its background work is cancelled, in-flight calls of the old client
+     * are cancelled off the main thread, and only then the cache of the old server and the pairing settings are
+     * wiped. A "wipe pending" mark survives a process death and is finished at the next start.
      */
     @Synchronized
     fun unpair() {
+        val oldClient = detachHttp()
+        session.close { closeHttp(oldClient) } // sets the persisted mark and cancels the work first
         chainStore.clear()
         keyProvider.delete()
         _paired.value = false
         events.acknowledgePairing()
-        dropHttp()
         selector.clear()
         modelsState.clear()
         alertsState.replaceAll(emptyList())
-        val previous = wipe
-        wipe = appScope.launch(Dispatchers.IO) {
-            previous?.join()
-            settings.clearPairing()
-            db.clearAllTables()
+    }
+
+    init {
+        if (isPaired) session.scope.launch { chat.resumePending() }
+        // A message left in `sending` is delivered whenever the connection comes up (it needs the server anyway).
+        appScope.launch {
+            events.state.collect { state ->
+                if (state is ConnectionState.Connected && _paired.value) session.scope.launch { chat.resumePending() }
+            }
         }
     }
 }

@@ -97,6 +97,9 @@ interface RunDao {
     @Query("SELECT * FROM runs WHERE state IN ('queued', 'running')")
     fun observeActive(): Flow<List<RunEntity>>
 
+    @Query("SELECT * FROM runs WHERE state IN ('queued', 'running')")
+    suspend fun active(): List<RunEntity>
+
     @Query("SELECT * FROM runs WHERE assistant_message_id = :assistantMessageId")
     fun observeForMessage(assistantMessageId: String): Flow<RunEntity?>
 
@@ -114,6 +117,9 @@ interface RunDao {
 interface SyncDao {
     @Query("SELECT last_seq FROM sync WHERE id = 1")
     suspend fun lastSeq(): Long?
+
+    @Query("SELECT * FROM sync WHERE id = 1")
+    suspend fun get(): SyncEntity?
 
     @Upsert
     suspend fun upsert(row: SyncEntity)

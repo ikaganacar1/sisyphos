@@ -27,15 +27,20 @@ fun ConversationDto.toEntity(deleted: Boolean = false) =
     ConversationEntity(id, title, model, createdAt, updatedAt, deleted)
 
 /**
- * Maps a server message into a row. `existing` is what Room holds for the id: a streaming answer that is
- * already longer than the REST snapshot keeps its text (the next delta or the terminal read settles it),
- * and the client-only fields survive.
+ * Maps a server message into a row. `existing` is what Room holds for the id; a REST snapshot can be older than
+ * what the event stream already wrote, so it never moves an answer backwards:
+ *  - a locally finished answer (done, error, cancelled) is not turned back into `pending`; the row is kept;
+ *  - while both sides are pending, the longer text wins and non-empty local sources are not replaced by an
+ *    empty list.
+ * The client-only fields survive.
  */
 fun MessageDto.toEntity(conversationId: String, existing: MessageEntity?): MessageEntity {
-    val localText = existing?.takeIf {
-        statusValue == MessageStatus.PENDING && it.status == MessageStatus.PENDING.wire &&
-            DeltaMerge.length(it.text) > DeltaMerge.length(text)
-    }?.text
+    val stillPending = statusValue == MessageStatus.PENDING
+    if (stillPending && existing != null && existing.status in TERMINAL_STATUSES) return existing
+    val bothPending = stillPending && existing?.status == MessageStatus.PENDING.wire
+    val localText = existing?.takeIf { bothPending && DeltaMerge.length(it.text) > DeltaMerge.length(text) }?.text
+    val keepSources = bothPending && sources.isEmpty() && existing != null &&
+        decodeSources(existing.sourcesJson).isNotEmpty()
     return MessageEntity(
         id = id,
         conversationId = conversationId,
@@ -43,7 +48,7 @@ fun MessageDto.toEntity(conversationId: String, existing: MessageEntity?): Messa
         text = localText ?: text,
         status = status,
         model = model,
-        sourcesJson = encodeSources(sources),
+        sourcesJson = if (keepSources) existing!!.sourcesJson else encodeSources(sources),
         attachmentsJson = encodeIds(attachments),
         errorCode = error?.code,
         errorMessage = error?.message,
@@ -54,3 +59,5 @@ fun MessageDto.toEntity(conversationId: String, existing: MessageEntity?): Messa
         finishReason = existing?.finishReason,
     )
 }
+
+private val TERMINAL_STATUSES = setOf(MessageStatus.DONE.wire, MessageStatus.ERROR.wire, MessageStatus.CANCELLED.wire)

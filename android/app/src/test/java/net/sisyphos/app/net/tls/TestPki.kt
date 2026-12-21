@@ -40,11 +40,11 @@ object TestPki {
         initialize(ECGenParameterSpec("secp256r1"))
     }.generateKeyPair()
 
-    fun ca(name: String = "Sisyphos Device CA"): Ca {
+    fun ca(name: String = "Sisyphos Device CA", notBefore: Long = -60_000, notAfter: Long = 86_400_000L): Ca {
         val pair = newKeyPair()
         val now = System.currentTimeMillis()
         val builder = JcaX509v3CertificateBuilder(
-            X500Name("CN=$name"), BigInteger.valueOf(now), Date(now - 60_000), Date(now + 86_400_000L),
+            X500Name("CN=$name"), BigInteger.valueOf(now), Date(now + notBefore), Date(now + notAfter),
             X500Name("CN=$name"), pair.public,
         )
         builder.addExtension(Extension.basicConstraints, true, BasicConstraints(true))
@@ -57,10 +57,12 @@ object TestPki {
         publicKey: PublicKey,
         name: String = "pixel",
         eku: KeyPurposeId? = KeyPurposeId.id_kp_clientAuth,
+        notBefore: Long = -60_000,
+        notAfter: Long = 86_400_000L,
     ): X509Certificate {
         val now = System.currentTimeMillis()
         val builder = JcaX509v3CertificateBuilder(
-            ca.cert, BigInteger.valueOf(now + 1), Date(now - 60_000), Date(now + 86_400_000L),
+            ca.cert, BigInteger.valueOf(now + 1), Date(now + notBefore), Date(now + notAfter),
             X500Name("CN=$name"), publicKey,
         )
         builder.addExtension(Extension.basicConstraints, true, BasicConstraints(false))

@@ -193,27 +193,40 @@ class ChatViewModel(
         viewModelScope.launch { guarded(ChatError.MODEL) { backend.changeModel(id, name) } }
     }
 
+    /** True from the tap on "send" until the conversation exists and the message is stored; blocks a double tap. */
+    private var sending = false
+
     fun send() {
         val text = draft.value.trim()
-        if (text.isEmpty() || state.value.running || attachments.value.any { it.uploading }) return
-        val files = attachments.value.mapNotNull { it.uploadId }
+        if (sending || text.isEmpty() || state.value.running || attachments.value.any { it.uploading }) return
+        val sentDraft = draft.value
+        val sentAttachments = attachments.value
+        val files = sentAttachments.mapNotNull { it.uploadId }
         val webOn = web.value
         val model = state.value.model
+        // Cleared before the (slow) create, otherwise a second tap would create a second conversation.
+        sending = true
+        draft.value = ""
+        attachments.value = emptyList()
         viewModelScope.launch {
-            val id = try {
-                conversationId.value ?: backend.create(model).also {
-                    conversationId.value = it
-                    open(it)
+            try {
+                val id = try {
+                    conversationId.value ?: backend.create(model).also {
+                        conversationId.value = it
+                        open(it)
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    if (draft.value.isEmpty()) draft.value = sentDraft
+                    if (attachments.value.isEmpty()) attachments.value = sentAttachments
+                    events.send(ChatEvent.Error(ChatError.CREATE))
+                    return@launch
                 }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                events.send(ChatEvent.Error(ChatError.CREATE))
-                return@launch
+                guarded(ChatError.SEND) { backend.send(id, text, model, webOn, files) }
+            } finally {
+                sending = false
             }
-            draft.value = ""
-            attachments.value = emptyList()
-            guarded(ChatError.SEND) { backend.send(id, text, model, webOn, files) }
         }
     }
 

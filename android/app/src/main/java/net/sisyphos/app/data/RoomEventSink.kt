@@ -3,6 +3,7 @@ package net.sisyphos.app.data
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicLong
 import net.sisyphos.app.data.db.MessageDao
 import net.sisyphos.app.data.db.MessageEntity
 import net.sisyphos.app.data.db.RunDao
@@ -53,37 +54,70 @@ class RoomEventSink(
     private val scope: CoroutineScope,
 ) : EventSink {
 
-    override suspend fun lastSeq(): Long = sync.lastSeq() ?: 0L
+    override suspend fun lastSeq(): Long? = sync.lastSeq()
+
+    /** Bumped by every [reset]; a finished reload clears `needs_resync` only if no newer reset came meanwhile. */
+    private val resyncGeneration = AtomicLong()
 
     override suspend fun apply(envelope: EventEnvelope, event: ServerEvent) {
         if (event is ServerEvent.SyncReset) return reset(event.data.latestSeq)
         val resynced = if (event is ServerEvent.RunDelta) resyncFor(event.data) else null
         val after = tx.run {
-            if (envelope.seq <= lastSeq()) {
+            if (envelope.seq <= (lastSeq() ?: -1L)) {
                 null
             } else {
-                applyEvent(event, resynced).also { sync.upsert(SyncEntity(lastSeq = envelope.seq)) }
+                applyEvent(event, resynced).also {
+                    sync.upsert(SyncEntity(lastSeq = envelope.seq, needsResync = sync.get()?.needsResync ?: false))
+                }
             }
         }
         after?.invoke()
     }
 
+    /**
+     * The cursor jumps forward, so the events in between are lost; the REST reload makes up for them. The jump
+     * and the `needs_resync` flag are written together, and the flag is cleared only after the reload worked
+     * (here or on the next connect, see [onConnected]); otherwise a failed refresh would lose the gap for good.
+     */
     override suspend fun reset(latestSeq: Long) {
-        tx.run { sync.upsert(SyncEntity(lastSeq = latestSeq)) }
-        background {
-            refresher.refreshList()
-            refresher.openConversationId()?.let { refresher.refreshConversation(it) }
+        resyncGeneration.incrementAndGet()
+        tx.run { sync.upsert(SyncEntity(lastSeq = latestSeq, needsResync = true)) }
+        background { resync() }
+    }
+
+    override suspend fun onConnected() {
+        if (sync.get()?.needsResync == true) background { resync() }
+    }
+
+    private suspend fun resync() {
+        val generation = resyncGeneration.get()
+        refresher.refreshList()
+        val open = refresher.openConversationId()?.takeIf { it.isNotBlank() }
+        open?.let { refresher.refreshConversation(it) }
+        // Runs that were active when events were skipped: reading their conversations finishes the ones that ended.
+        runs.active().map { it.conversationId }.filter { it.isNotBlank() && it != open }.distinct()
+            .forEach { refresher.refreshConversation(it) }
+        refresher.refreshModels()
+        refresher.refreshAlerts()
+        tx.run {
+            val row = sync.get()
+            if (row != null && row.needsResync && generation == resyncGeneration.get()) {
+                sync.upsert(row.copy(needsResync = false))
+            }
         }
     }
 
     /** A delta that starts past the local text needs the run's saved text first (spec §5.2.1 step 3). */
     private suspend fun resyncFor(delta: RunDeltaData): RunDto? {
-        val local = messages.get(delta.assistantMessageId)?.text ?: return null
-        if (DeltaMerge.merge(local, delta.offset, delta.text) !is MergeResult.NeedsResync) return null
+        val message = messages.get(delta.assistantMessageId) ?: return null
+        if (DeltaMerge.merge(message.text, delta.offset, delta.text) !is MergeResult.NeedsResync) return null
         return try {
             refresher.fetchRun(delta.runId)
         } catch (_: ApiException) {
-            null // the run is gone on the server; the delta cannot be placed, the next refresh settles it
+            // The run is gone on the server; the delta cannot be placed, so reload the conversation instead of
+            // leaving a hole in the text.
+            if (message.conversationId.isNotBlank()) background { refresher.refreshConversation(message.conversationId) }
+            null
         }
     }
 
@@ -116,13 +150,9 @@ class RoomEventSink(
         // The run's first events can arrive before the POST /messages answer creates its rows (measured live: an image
         // message's queued/loading_model came in the same millisecond as the 202). Keep them in a shadow row with no
         // conversation yet; ChatRepository.commit fills the conversation in without losing the stage.
-        val run = runFor(data.runId, data.assistantMessageId) ?: RunEntity(
-            id = data.runId,
-            conversationId = "",
-            assistantMessageId = data.assistantMessageId,
-            stage = RunStage.QUEUED.wire,
-            state = RunState.QUEUED.wire,
-        )
+        val run = runFor(data.runId, data.assistantMessageId)
+            ?: shadowRun(data.runId, data.assistantMessageId, RunStage.QUEUED, RunState.QUEUED)
+        if (RunState.parse(run.state).isTerminal) return
         val stage = data.stageValue
         runs.upsert(
             run.copy(
@@ -133,13 +163,25 @@ class RoomEventSink(
         )
     }
 
+    /**
+     * Sources or text that outran the POST answer: there is no answer row to put them on yet. A shadow run row
+     * records that something came early; `ChatRepository.commit` then reads the run over REST (text so far,
+     * sources, state) and settles the answer.
+     */
+    private suspend fun noteEarly(runId: String, assistantMessageId: String) {
+        if (runs.get(runId) != null) return
+        runs.upsert(shadowRun(runId, assistantMessageId, RunStage.QUEUED, RunState.RUNNING))
+    }
+
     private suspend fun sources(data: RunSourcesData) {
-        val message = messages.get(data.assistantMessageId) ?: return
+        val message = messages.get(data.assistantMessageId)
+        if (message == null) return noteEarly(data.runId, data.assistantMessageId)
         messages.upsert(message.copy(sourcesJson = encodeSources(data.sources)))
     }
 
     private suspend fun delta(data: RunDeltaData, resynced: RunDto?) {
-        val message = messages.get(data.assistantMessageId) ?: return
+        val message = messages.get(data.assistantMessageId)
+        if (message == null) return noteEarly(data.runId, data.assistantMessageId)
         var base = message.text
         var merged = DeltaMerge.merge(base, data.offset, data.text)
         if (merged is MergeResult.NeedsResync && resynced != null) {
@@ -163,7 +205,7 @@ class RoomEventSink(
             )
         }
         finishRun(data.runId, data.assistantMessageId, RunState.DONE, RunStage.DONE)
-        val conversationId = message?.conversationId ?: runs.get(data.runId)?.conversationId
+        val conversationId = knownConversation(message, data.runId)
         return suspend {
             notifier.onRunFinished(conversationId, data.assistantMessageId, null)
             refreshAfterRun(conversationId)
@@ -185,7 +227,7 @@ class RoomEventSink(
         val state = if (cancelled) RunState.CANCELLED else RunState.ERROR
         val stage = if (cancelled) RunStage.CANCELLED else RunStage.ERROR
         finishRun(data.runId, data.assistantMessageId, state, stage)
-        val conversationId = message?.conversationId ?: runs.get(data.runId)?.conversationId
+        val conversationId = knownConversation(message, data.runId)
         return suspend {
             notifier.onRunFinished(conversationId, data.assistantMessageId, data)
             refreshAfterRun(conversationId)
@@ -193,22 +235,40 @@ class RoomEventSink(
     }
 
     private suspend fun finishRun(runId: String, assistantMessageId: String, state: RunState, stage: RunStage) {
-        val run = runFor(runId, assistantMessageId) ?: return
+        // A run nobody knows yet (its end outran the POST answer) gets a shadow row with the terminal state;
+        // ChatRepository.commit then finishes the answer from it.
+        val run = runFor(runId, assistantMessageId) ?: shadowRun(runId, assistantMessageId, stage, state)
         runs.upsert(run.copy(stage = stage.wire, state = state.wire))
     }
+
+    private fun shadowRun(runId: String, assistantMessageId: String, stage: RunStage, state: RunState) = RunEntity(
+        id = runId,
+        conversationId = "",
+        assistantMessageId = assistantMessageId,
+        stage = stage.wire,
+        state = state.wire,
+    )
+
+    /** The conversation of a finished run, or null when it is not known (a blank id is never a conversation). */
+    private suspend fun knownConversation(message: MessageEntity?, runId: String): String? =
+        (message?.conversationId ?: runs.get(runId)?.conversationId)?.takeIf { it.isNotBlank() }
 
     /** The saved run text is the truth at the end (spec §5.2.1 step 4), and the swap may have moved models. */
     private fun refreshAfterRun(conversationId: String?) {
         background {
-            (conversationId ?: refresher.openConversationId())?.let { refresher.refreshConversation(it) }
+            (conversationId?.takeIf { it.isNotBlank() } ?: refresher.openConversationId()?.takeIf { it.isNotBlank() })
+                ?.let { refresher.refreshConversation(it) }
         }
         background { refresher.refreshModels() }
     }
 
     /** The run row, created from the assistant message when only the message is known locally. */
     private suspend fun runFor(runId: String, assistantMessageId: String): RunEntity? {
-        runs.get(runId)?.let { return it }
-        val message: MessageEntity = messages.get(assistantMessageId) ?: return null
+        val message: MessageEntity? = messages.get(assistantMessageId)
+        runs.get(runId)?.let { run ->
+            return if (run.conversationId.isBlank() && message != null) run.copy(conversationId = message.conversationId) else run
+        }
+        if (message == null) return null
         return RunEntity(
             id = runId,
             conversationId = message.conversationId,

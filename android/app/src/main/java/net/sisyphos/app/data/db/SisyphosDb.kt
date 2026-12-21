@@ -6,10 +6,10 @@ import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.withTransaction
 
-/** Room schema v1 (A11). The server is the source of truth, so a schema change may drop the cache. */
+/** Room schema v2 (A11; v2 added `sync.needs_resync`). The server is the source of truth, so a schema change may drop the cache. */
 @Database(
     entities = [ConversationEntity::class, MessageEntity::class, RunEntity::class, SyncEntity::class],
-    version = 1,
+    version = 2,
     exportSchema = false,
 )
 abstract class SisyphosDb : RoomDatabase() {

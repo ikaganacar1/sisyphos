@@ -94,7 +94,7 @@ class RoomEventSinkTest {
         feedDelta(1, 0, "a$smile")
         feedDelta(2, 2, "b")
         assertEquals("a${smile}b", fakes.messages.get("a1")!!.text)
-        assertEquals(2, sink.lastSeq())
+        assertEquals(2L, sink.lastSeq())
     }
 
     @Test
@@ -106,7 +106,7 @@ class RoomEventSinkTest {
         feedDelta(2, 3, "lo world BAD") // same seq again: ignored entirely
         assertEquals("hello world", fakes.messages.get("a1")!!.text)
         feedDelta(1, 0, "hello") // an older seq
-        assertEquals(2, sink.lastSeq())
+        assertEquals(2L, sink.lastSeq())
     }
 
     @Test
@@ -116,7 +116,7 @@ class RoomEventSinkTest {
         feedDelta(5, 5, "ef") // local length 2, saved text has 5 code points: offset 5 now fits
         assertEquals(listOf("run:r1"), refresher.calls)
         assertEquals("abcd${smile}ef", fakes.messages.get("a1")!!.text)
-        assertEquals(5, sink.lastSeq())
+        assertEquals(5L, sink.lastSeq())
     }
 
     @Test
@@ -136,7 +136,7 @@ class RoomEventSinkTest {
             throw AssertionError("expected the IOException to propagate")
         } catch (_: java.io.IOException) {
         }
-        assertEquals(0, sink.lastSeq())
+        assertNull(sink.lastSeq())
         assertEquals("ab", fakes.messages.get("a1")!!.text)
     }
 
@@ -146,14 +146,14 @@ class RoomEventSinkTest {
         refresher.failFetch = ApiException(404, "run_not_found", "yok")
         feedDelta(5, 9, "x")
         assertEquals("ab", fakes.messages.get("a1")!!.text)
-        assertEquals(5, sink.lastSeq())
+        assertEquals(5L, sink.lastSeq())
     }
 
     @Test
     fun deltaForAnUnknownMessageOnlyAdvancesTheSeq() = runTest {
         feedDelta(3, 0, "x")
         assertNull(fakes.messages.get("a1"))
-        assertEquals(3, sink.lastSeq())
+        assertEquals(3L, sink.lastSeq())
     }
 
     @Test
@@ -214,7 +214,7 @@ class RoomEventSinkTest {
         refresher.open = "c9"
         feed(1, "run.done", """{"run_id":"rX","assistant_message_id":"aX","finish_reason":"stop"}""")
         assertTrue("conv:c9" in refresher.calls)
-        assertEquals(1, sink.lastSeq())
+        assertEquals(1L, sink.lastSeq())
     }
 
     @Test
@@ -234,7 +234,7 @@ class RoomEventSinkTest {
         assertEquals(ModelState.READY, m.state)
         assertNull(m.loadingStage)
         assertTrue("models" in refresher.calls)
-        assertEquals(3, sink.lastSeq())
+        assertEquals(3L, sink.lastSeq())
     }
 
     @Test
@@ -251,7 +251,7 @@ class RoomEventSinkTest {
     fun unknownEventsAndToolProposalsOnlyAdvanceTheSeq() = runTest {
         feed(7, "tool.proposal", """{"proposal_id":"p1"}""")
         feed(8, "future.thing", "{}")
-        assertEquals(8, sink.lastSeq())
+        assertEquals(8L, sink.lastSeq())
         assertTrue(fakes.messages.rows.value.isEmpty())
     }
 
@@ -260,10 +260,10 @@ class RoomEventSinkTest {
         refresher.open = "c1"
         feed(1, "run.status", """{"run_id":"r1","assistant_message_id":"a1","stage":"queued","detail":""}""")
         feed(2, "sync.reset", """{"latest_seq":900}""")
-        assertEquals(900, sink.lastSeq())
-        assertEquals(listOf("list", "conv:c1"), refresher.calls)
+        assertEquals(900L, sink.lastSeq())
+        assertEquals(listOf("list", "conv:c1", "models", "alerts"), refresher.calls)
         sink.reset(1000)
-        assertEquals(1000, sink.lastSeq())
+        assertEquals(1000L, sink.lastSeq())
     }
 
     @Test
@@ -274,5 +274,83 @@ class RoomEventSinkTest {
         runCatching { feedDelta(4, 9, "z") }
         assertFalse(fakes.sync.value == 4L)
         assertEquals(before, fakes.messages.rows.value)
+    }
+
+    // ---- findings 3, 4 (events that outrun the 202, lost gaps) ----
+
+    @Test
+    fun sourcesAndDeltasForAnUnknownMessageLeaveAShadowRunForCommit() = runTest {
+        feed(1, "run.sources", """{"run_id":"r9","assistant_message_id":"a9","sources":[]}""")
+        val run = fakes.runs.get("r9")!!
+        assertEquals("", run.conversationId)
+        assertEquals("running", run.state)
+        feed(2, "run.delta", """{"run_id":"r8","assistant_message_id":"a8","offset":0,"text":"x"}""")
+        assertEquals("", fakes.runs.get("r8")!!.conversationId)
+        assertEquals(2L, sink.lastSeq())
+        assertTrue(refresher.calls.none { it == "conv:" })
+    }
+
+    @Test
+    fun doneAndErrorForAnUnknownRunWriteATerminalShadowAndNeverRefreshABlankConversation() = runTest {
+        feed(1, "run.done", """{"run_id":"r9","assistant_message_id":"a9","finish_reason":"stop"}""")
+        assertEquals("done", fakes.runs.get("r9")!!.state)
+        assertEquals("", fakes.runs.get("r9")!!.conversationId)
+        feed(2, "run.error", """{"run_id":"r8","assistant_message_id":"a8","code":"boom","message":"x"}""")
+        assertEquals("error", fakes.runs.get("r8")!!.state)
+        feed(3, "run.error", """{"run_id":"r7","assistant_message_id":"a7","code":"cancelled","message":""}""")
+        assertEquals("cancelled", fakes.runs.get("r7")!!.state)
+        assertTrue(refresher.calls.none { it == "conv:" })
+        assertEquals(listOf<String?>(null, null, null), finished.map { it.first })
+    }
+
+    @Test
+    fun aLateStatusDoesNotReviveAFinishedShadowRun() = runTest {
+        feed(1, "run.done", """{"run_id":"r9","assistant_message_id":"a9"}""")
+        feed(2, "run.status", """{"run_id":"r9","assistant_message_id":"a9","stage":"generating","detail":""}""")
+        assertEquals("done", fakes.runs.get("r9")!!.state)
+    }
+
+    @Test
+    fun aFailedReloadAfterSyncResetKeepsTheFlagAndTheNextConnectRepeatsIt() = runTest {
+        refresher.open = "c1"
+        refresher.failList = java.io.IOException("offline")
+        sink.reset(500)
+        assertEquals(500L, sink.lastSeq())
+        assertTrue(fakes.sync.needsResync)
+        // events that arrive meanwhile advance the cursor but keep the flag
+        feed(501, "conversation.updated", """{"conversation_id":"c1"}""")
+        assertTrue(fakes.sync.needsResync)
+        refresher.failList = null
+        refresher.calls.clear()
+        sink.onConnected()
+        assertEquals(listOf("list", "conv:c1", "models", "alerts"), refresher.calls)
+        assertFalse(fakes.sync.needsResync)
+        refresher.calls.clear()
+        sink.onConnected() // nothing left to do
+        assertTrue(refresher.calls.isEmpty())
+    }
+
+    @Test
+    fun syncResetReloadsTheConversationsOfRunsThatWereStillActive() = runTest {
+        fakes.runs.upsert(RunEntity("r5", "c5", "a5", "generating", "", "running"))
+        refresher.open = "c1"
+        sink.reset(10)
+        assertEquals(listOf("list", "conv:c1", "conv:c5", "models", "alerts"), refresher.calls)
+    }
+
+    @Test
+    fun aDeltaGapWhoseRunIsGoneSchedulesAConversationReload() = runTest {
+        seedAnswer("ab")
+        refresher.failFetch = ApiException(404, "run_not_found", "x")
+        feedDelta(4, 9, "z")
+        assertEquals(listOf("run:r1", "conv:c1"), refresher.calls)
+        assertEquals(4L, sink.lastSeq())
+    }
+
+    @Test
+    fun anEmptyLogIsARealCursorAndNotFirstRun() = runTest {
+        assertNull(sink.lastSeq())
+        sink.reset(0)
+        assertEquals(0L, sink.lastSeq())
     }
 }

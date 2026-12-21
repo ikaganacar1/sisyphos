@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.io.IOException
 import kotlinx.serialization.SerializationException
 import net.sisyphos.app.net.api.ApiException
 import net.sisyphos.app.net.api.Endpoint
@@ -40,14 +41,20 @@ class EventsClient(
     private val factory: WebSocket.Factory,
     private val selector: EndpointSelector,
     private val sink: EventSink,
-    /** `latest_seq` of `GET /hello`, used on the first run when Room holds no `last_seq`. */
-    private val latestSeq: suspend () -> Long,
+    /**
+     * `latest_seq` of `GET /hello` read from the given endpoint, used on the first run when Room holds no
+     * `last_seq`. It is asked of the endpoint being tried, not of the selector's current one, so a first run with
+     * the public address down still reaches the LAN one.
+     */
+    private val latestSeq: suspend (Endpoint) -> Long,
     private val appVersion: String,
     private val scope: CoroutineScope,
     private val backoff: Backoff = Backoff(),
     private val clock: () -> Long = System::currentTimeMillis,
     private val stableAfterMs: Long = 30_000,
     private val log: (String) -> Unit = {},
+    /** Runs before each connect attempt; the app waits here until the stored endpoints are loaded. */
+    private val beforeConnect: suspend () -> Unit = {},
 ) {
     private val _state = MutableStateFlow<ConnectionState>(ConnectionState.Offline(null))
     val state: StateFlow<ConnectionState> = _state.asStateFlow()
@@ -130,13 +137,25 @@ class EventsClient(
     private enum class Outcome { Retry, Now, NeedsPairing }
 
     private suspend fun connectOnce(): Outcome {
+        beforeConnect()
         if (!selector.isConfigured) return Outcome.NeedsPairing // paired, but no endpoints stored: pair again
-        var seq = sink.lastSeq()
-        if (seq == 0L) {
-            seq = latestSeq()
-            sink.reset(seq) // a first run starts from the server's present; the lists load over REST
-        }
+        var seq: Long? = sink.lastSeq() // null: never synced (0 is a real cursor)
         for (endpoint in selector.candidates()) {
+            if (seq == null) {
+                // First run: read the server's present from this very endpoint (same fallback rules as the socket).
+                val latest = try {
+                    latestSeq(endpoint)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: IOException) {
+                    log("events: ${endpoint.kind} hello failed: $e")
+                    if (EndpointSelector.shouldTryNext(e)) continue
+                    return Outcome.Retry
+                }
+                selector.markSuccess(endpoint.kind) // REST follows the endpoint that answered
+                sink.reset(latest) // a first run starts from the server's present; the lists load over REST
+                seq = latest
+            }
             val signals = Channel<Signal>(Channel.UNLIMITED)
             val socket = factory.newWebSocket(request(endpoint), Listener(signals))
             try {
@@ -161,6 +180,7 @@ class EventsClient(
         socket.send(helloFrame(seq))
         set(ConnectionState.Connected(endpoint.kind))
         try {
+            sink.onConnected()
             for (signal in signals) {
                 when (signal) {
                     is Signal.Message -> {

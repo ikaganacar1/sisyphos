@@ -13,6 +13,7 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import net.sisyphos.app.net.api.Endpoint
 import net.sisyphos.app.net.api.EndpointKind
 import net.sisyphos.app.net.api.EndpointSelector
 import okhttp3.OkHttpClient
@@ -57,7 +58,7 @@ class EventsClientTest {
         seq, "run.delta", """{"run_id":"r","assistant_message_id":"m","offset":$offset,"text":"$text"}""",
     )
 
-    private class FakeSink(var last: Long = 0, var failOnSeq: Long? = null) : EventSink {
+    private class FakeSink(var last: Long? = 0, var failOnSeq: Long? = null) : EventSink {
         val applied = CopyOnWriteArrayList<Long>()
         val resets = CopyOnWriteArrayList<Long>()
         override suspend fun lastSeq() = last
@@ -70,9 +71,14 @@ class EventsClientTest {
             last = envelope.seq
         }
 
+        var connected = 0
         override suspend fun reset(latestSeq: Long) {
             resets += latestSeq
             last = latestSeq
+        }
+
+        override suspend fun onConnected() {
+            connected++
         }
     }
 
@@ -93,7 +99,7 @@ class EventsClientTest {
         sink: EventSink,
         backoff: Backoff = Backoff(baseMs = 20, maxMs = 40),
         selector: EndpointSelector = selectorFor(server),
-        latest: suspend () -> Long = { 0 },
+        latest: suspend (Endpoint) -> Long = { 0 },
     ) = EventsClient(http, selector, sink, latest, "0.1.0", scope, backoff)
 
     private fun <T> eventually(timeoutMs: Long = 5000, block: () -> T?): T = runBlocking {
@@ -138,11 +144,62 @@ class EventsClientTest {
         val server = server()
         val script = Script { _, _ -> }
         server.enqueue(MockResponse().withWebSocketUpgrade(script))
-        val sink = FakeSink(last = 0)
+        val sink = FakeSink(last = null)
         client(server, sink, latest = { 4242 }).start()
         val hello = Json.parseToJsonElement(script.hellos.poll(5, TimeUnit.SECONDS)!!).jsonObject
         assertEquals("4242", hello["data"]!!.jsonObject["last_seq"]!!.jsonPrimitive.content)
         assertEquals(listOf(4242L), sink.resets)
+    }
+
+    @Test
+    fun aRealCursorOfZeroIsNotAFirstRun() {
+        val server = server()
+        val script = Script { _, _ -> }
+        server.enqueue(MockResponse().withWebSocketUpgrade(script))
+        val sink = FakeSink(last = 0)
+        var asked = 0
+        client(server, sink, latest = { asked++; 99 }).start()
+        val hello = Json.parseToJsonElement(script.hellos.poll(5, TimeUnit.SECONDS)!!).jsonObject
+        assertEquals("0", hello["data"]!!.jsonObject["last_seq"]!!.jsonPrimitive.content)
+        assertEquals(0, asked)
+        assertTrue(sink.resets.isEmpty())
+        eventually { sink.connected.takeIf { it == 1 } }
+    }
+
+    @Test
+    fun firstRunFallsBackToTheLanEndpointForHelloAndSocket() {
+        val dead = server().also { it.shutdown() } // the public address refuses connections
+        val lan = server()
+        val script = Script { _, _ -> }
+        lan.enqueue(MockResponse().withWebSocketUpgrade(script))
+        val tried = CopyOnWriteArrayList<EndpointKind>()
+        val sink = FakeSink(last = null)
+        val selector = selectorFor(dead, lan)
+        client(dead, sink, selector = selector, latest = { endpoint ->
+            tried += endpoint.kind
+            // the hello of the dead public address fails like a refused connection would
+            if (endpoint.kind == EndpointKind.PUBLIC) throw java.net.ConnectException("refused")
+            77
+        }).start()
+        val hello = Json.parseToJsonElement(script.hellos.poll(5, TimeUnit.SECONDS)!!).jsonObject
+        assertEquals("77", hello["data"]!!.jsonObject["last_seq"]!!.jsonPrimitive.content)
+        assertEquals(listOf(EndpointKind.PUBLIC, EndpointKind.LAN), tried.toList())
+        assertEquals(listOf(77L), sink.resets)
+        assertEquals(EndpointKind.LAN, selector.candidates().first().kind) // REST follows the winner
+    }
+
+    @Test
+    fun aTlsErrorOnTheFirstHelloDoesNotTryTheOtherEndpoint() {
+        val a = server()
+        val b = server()
+        val tried = CopyOnWriteArrayList<EndpointKind>()
+        client(a, FakeSink(last = null), selector = selectorFor(a, b), latest = { endpoint ->
+            tried += endpoint.kind
+            throw javax.net.ssl.SSLHandshakeException("bad certificate")
+        }).start()
+        eventually { tried.takeIf { it.isNotEmpty() } }
+        Thread.sleep(150)
+        assertTrue(tried.all { it == EndpointKind.PUBLIC }) // never the LAN address: TLS is not loosened
     }
 
     @Test
@@ -157,7 +214,7 @@ class EventsClientTest {
         val second = Script { ws, _ -> ws.send(envelope(3, "conversation.updated", """{"conversation_id":"c"}""")) }
         server.enqueue(MockResponse().withWebSocketUpgrade(first))
         server.enqueue(MockResponse().withWebSocketUpgrade(second))
-        val sink = FakeSink(last = 0)
+        val sink = FakeSink(last = null)
         val client = client(server, sink, latest = { 0 })
         client.start()
 

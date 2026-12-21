@@ -1,6 +1,9 @@
 package net.sisyphos.app.data
 
 import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
 import java.time.Instant
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -36,6 +39,7 @@ interface RestRefresher {
     suspend fun refreshList()
     suspend fun refreshConversation(id: String)
     suspend fun refreshModels()
+    suspend fun refreshAlerts()
     fun openConversationId(): String?
 }
 
@@ -130,7 +134,16 @@ class ChatRepository(
     private val newKey: () -> String = { Ulid.generate() },
     // The gateway's own format (millisecond precision, "Z"): created_at is compared as a string when ordering.
     private val now: () -> String = { ISO_MILLIS.format(Instant.now()) },
+    /**
+     * Where deliveries run. The app passes the pairing's session scope, so a send outlives the screen that
+     * started it and ends with the pairing; the view model only observes Room. Null delivers inline (the caller
+     * waits for the POST), which is what the unit tests use.
+     */
+    private val scope: CoroutineScope? = null,
 ) {
+    /** Keys being delivered right now: a resume and a user resend must not POST the same key at the same time. */
+    private val inFlight: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
     /** The conversation on screen; the sink reloads it on `sync.reset` and after a run ends. */
     @Volatile
     var openConversationId: String? = null
@@ -150,6 +163,20 @@ class ChatRepository(
         tx.run {
             conversations.upsert(detail.conversation.toEntity())
             messages.upsertAll(detail.messages.map { it.toEntity(conversationId, messages.get(it.id)) })
+            // A run whose terminal event was missed (a sync.reset skipped it) must not stay "running" in the list.
+            for (m in detail.messages) {
+                val runId = m.runId ?: continue
+                val ended = when (m.statusValue) {
+                    MessageStatus.DONE -> RunState.DONE to RunStage.DONE
+                    MessageStatus.ERROR -> RunState.ERROR to RunStage.ERROR
+                    MessageStatus.CANCELLED -> RunState.CANCELLED to RunStage.CANCELLED
+                    else -> continue
+                }
+                val run = runs.get(runId) ?: continue
+                if (!RunState.parse(run.state).isTerminal) {
+                    runs.upsert(run.copy(state = ended.first.wire, stage = ended.second.wire))
+                }
+            }
         }
         return detail.hasMore
     }
@@ -180,16 +207,34 @@ class ChatRepository(
                 web = web,
             ),
         )
-        deliver(key)
+        dispatch(key)
         return key
     }
 
     /** Tries a stored outgoing message again with the same `client_msg_id` (a network retry, A12). */
-    suspend fun resend(pendingId: String) = deliver(pendingId)
+    suspend fun resend(pendingId: String) = dispatch(pendingId)
 
-    /** Delivers what a restart left in `sending`. */
+    /**
+     * Delivers what a restart (or a cleared view model) left in `sending`. Called when the events connection
+     * comes up and once at start; deliveries already running are skipped, see [inFlight].
+     */
     suspend fun resumePending() {
-        for (row in messages.sending()) deliver(row.id)
+        for (row in messages.sending()) dispatch(row.id)
+    }
+
+    private suspend fun dispatch(pendingId: String) {
+        val owner = scope ?: return deliver(pendingId)
+        owner.launch {
+            try {
+                deliver(pendingId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // Never crash the process from a background send; the row says what happened.
+                messages.get(pendingId)?.takeIf { it.status == LocalStatus.SENDING }
+                    ?.let { fail(it, INTERNAL_ERROR, null) }
+            }
+        }
     }
 
     /**
@@ -204,7 +249,8 @@ class ChatRepository(
             conversationId = answer.conversationId,
             text = question.text,
             model = answer.model ?: question.model,
-            web = decodeSources(answer.sourcesJson).isNotEmpty(),
+            // The question remembers the choice; sources are the fallback for rows that lost it (REST reload).
+            web = question.web || decodeSources(answer.sourcesJson).isNotEmpty(),
             attachments = decodeIds(question.attachmentsJson),
         )
     }
@@ -221,22 +267,33 @@ class ChatRepository(
     suspend fun upload(bytes: ByteArray, filename: String, mime: String): UploadDto = api.upload(bytes, filename, mime)
 
     private suspend fun deliver(pendingId: String) {
-        val row = messages.get(pendingId) ?: return
-        val key = row.clientMsgId ?: return
-        val request = PostMessageRequest(key, row.text, row.model, row.web, decodeIds(row.attachmentsJson))
-        messages.upsert(row.copy(status = LocalStatus.SENDING, errorCode = null, errorMessage = null))
+        if (!inFlight.add(pendingId)) return
+        try {
+            val row = messages.get(pendingId) ?: return
+            val key = row.clientMsgId ?: return
+            val request = PostMessageRequest(key, row.text, row.model, row.web, decodeIds(row.attachmentsJson))
+            messages.upsert(row.copy(status = LocalStatus.SENDING, errorCode = null, errorMessage = null))
+            val response = post(row, request) ?: return
+            val early = commit(row, response)
+            if (early != null) reconcile(row.conversationId, response, early)
+        } finally {
+            inFlight.remove(pendingId)
+        }
+    }
+
+    /** The POST with its network retries (same key); null after the row was marked `send_failed`. */
+    private suspend fun post(row: MessageEntity, request: PostMessageRequest): PostMessageResponse? {
         var attempt = 0
         while (true) {
             try {
-                commit(row, api.postMessage(row.conversationId, request))
-                return
+                return api.postMessage(row.conversationId, request)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: IOException) {
-                if (attempt >= retryDelaysMs.size) return fail(row, NETWORK_ERROR, null)
+                if (attempt >= retryDelaysMs.size) return fail(row, NETWORK_ERROR, null).let { null }
                 pause(retryDelaysMs[attempt++])
             } catch (e: ApiException) {
-                return fail(row, e.code, e.message)
+                return fail(row, e.code, e.message).let { null }
             }
         }
     }
@@ -245,8 +302,11 @@ class ChatRepository(
         messages.upsert(row.copy(status = LocalStatus.SEND_FAILED, errorCode = code, errorMessage = message))
     }
 
-    /** The server accepted the message: swap the pending row for the real ones, in one transaction. */
-    private suspend fun commit(row: MessageEntity, response: PostMessageResponse) = tx.run {
+    /**
+     * The server accepted the message: swap the pending row for the real ones, in one transaction. Returns the
+     * run row that events had already written (a shadow row), or null when none did.
+     */
+    private suspend fun commit(row: MessageEntity, response: PostMessageResponse): RunEntity? = tx.run {
         messages.delete(row.id)
         messages.upsert(
             row.copy(
@@ -256,6 +316,10 @@ class ChatRepository(
                 clientMsgId = null,
             ),
         )
+        // Events may already have written this run (a shadow row without a conversation): keep their stage.
+        val early = runs.get(response.runId)
+        // A run that already ended must not get a `pending` answer next to it, even if the REST read below fails.
+        val ended = early?.let { RunState.parse(it.state) }?.takeIf { it.isTerminal }
         // Events can outrun this response; never clobber what they already wrote.
         messages.insertIgnore(
             MessageEntity(
@@ -263,14 +327,12 @@ class ChatRepository(
                 conversationId = row.conversationId,
                 role = "assistant",
                 text = "",
-                status = MessageStatus.PENDING.wire,
+                status = ended?.let { messageStatusOf(it) } ?: MessageStatus.PENDING.wire,
                 model = row.model,
                 runId = response.runId,
                 createdAt = row.createdAt,
             ),
         )
-        // Events may already have written this run (a shadow row without a conversation): keep their stage.
-        val early = runs.get(response.runId)
         runs.upsert(
             early?.copy(conversationId = row.conversationId, assistantMessageId = response.assistantMessageId)
                 ?: RunEntity(
@@ -281,10 +343,58 @@ class ChatRepository(
                     state = RunState.QUEUED.wire,
                 ),
         )
+        early
+    }
+
+    private fun messageStatusOf(state: RunState): String = when (state) {
+        RunState.DONE -> MessageStatus.DONE.wire
+        RunState.ERROR -> MessageStatus.ERROR.wire
+        RunState.CANCELLED -> MessageStatus.CANCELLED.wire
+        else -> MessageStatus.PENDING.wire
+    }
+
+    /**
+     * Events for this run arrived before the 202, and the sink could only keep their stage. Read the run over
+     * REST (text so far, sources, state) to settle the answer; a terminal run also reloads the conversation so
+     * the answer row gets its final text, status and sources. Best effort: the send itself already succeeded,
+     * so a failure here must never retry the POST.
+     */
+    private suspend fun reconcile(conversationId: String, response: PostMessageResponse, early: RunEntity) {
+        val dto = try {
+            api.run(response.runId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+        if (dto != null) {
+            tx.run {
+                val answer = messages.get(response.assistantMessageId) ?: return@run
+                var updated = answer
+                if (DeltaMerge.length(dto.textSoFar) > DeltaMerge.length(answer.text)) {
+                    updated = updated.copy(text = dto.textSoFar)
+                }
+                if (dto.sources.isNotEmpty() && decodeSources(answer.sourcesJson).isEmpty()) {
+                    updated = updated.copy(sourcesJson = encodeSources(dto.sources))
+                }
+                if (updated != answer) messages.upsert(updated)
+            }
+        }
+        val terminal = dto?.stateValue?.isTerminal ?: RunState.parse(early.state).isTerminal
+        if (terminal) {
+            try {
+                refresh(conversationId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // The local rows already carry the terminal status; the next open reloads the details.
+            }
+        }
     }
 
     companion object {
         const val NETWORK_ERROR = "network"
+        const val INTERNAL_ERROR = "internal"
     }
 }
 
@@ -303,6 +413,7 @@ class ApiRestRefresher(
     private val conversations: ConversationsRepository,
     private val chat: ChatRepository,
     private val models: ModelsRepository,
+    private val monitor: MonitorRepository,
 ) : RestRefresher {
     override suspend fun fetchRun(id: String): RunDto = api.run(id)
     override suspend fun refreshList() = conversations.refresh()
@@ -311,5 +422,9 @@ class ApiRestRefresher(
     }
 
     override suspend fun refreshModels() = models.refresh()
+    override suspend fun refreshAlerts() {
+        monitor.refresh()
+    }
+
     override fun openConversationId(): String? = chat.openConversationId
 }

@@ -21,6 +21,8 @@ import java.security.MessageDigest
 import java.security.PublicKey
 import java.security.SecureRandom
 import java.security.cert.CertificateException
+import java.security.cert.CertificateExpiredException
+import java.security.cert.CertificateNotYetValidException
 import java.security.cert.X509Certificate
 import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLContext
@@ -236,6 +238,19 @@ class EnrollClient : Enroller {
             }
             if (usage == null || CLIENT_AUTH_OID !in usage) {
                 throw CertificateException("Cihaz sertifikası istemci kimlik doğrulaması için geçerli değil.")
+            }
+            checkValidity(device, "Cihaz sertifikası")
+            checkValidity(ca, "CA sertifikası")
+        }
+
+        /** An expired or not-yet-valid certificate must not be stored: every later handshake would fail with it. */
+        private fun checkValidity(cert: X509Certificate, what: String) {
+            try {
+                cert.checkValidity()
+            } catch (e: CertificateExpiredException) {
+                throw CertificateException("$what süresi dolmuş.", e)
+            } catch (e: CertificateNotYetValidException) {
+                throw CertificateException("$what henüz geçerli değil; cihazın saatini kontrol edin.", e)
             }
         }
     }

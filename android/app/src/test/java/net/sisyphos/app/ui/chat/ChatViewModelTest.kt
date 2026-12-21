@@ -44,6 +44,7 @@ class FakeChatBackend : ChatBackend {
     override val defaultTextModel: StateFlow<String?> = MutableStateFlow("muse-fast")
     val calls = mutableListOf<String>()
     var failCreate = false
+    var createGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
     var failSend: Exception? = null
     var retryResult: String? = "new-key"
     var failUpload = false
@@ -75,6 +76,7 @@ class FakeChatBackend : ChatBackend {
 
     override suspend fun create(model: String?): String {
         calls += "create:$model"
+        createGate?.await()
         if (failCreate) throw IOException("offline")
         conversations.value = conversations.value + ("new-c" to ConversationEntity("new-c", "", model, "t", "t"))
         return "new-c"
@@ -181,6 +183,29 @@ class ChatViewModelTest {
         assertTrue(backend.calls.contains("send:c1:merhaba:muse-fast:true:up-f-1.jpg"))
         assertEquals("", vm.state.value.draft)
         assertTrue(vm.state.value.attachments.isEmpty())
+    }
+
+    @Test
+    fun aDoubleTapOnANewChatCreatesOnlyOneConversation() {
+        val vm = vm(null)
+        backend.createGate = kotlinx.coroutines.CompletableDeferred()
+        vm.setDraft("merhaba")
+        vm.send()
+        assertEquals("", vm.state.value.draft) // cleared before the create returns
+        vm.setDraft("merhaba") // the user taps again with the same text
+        vm.send()
+        backend.createGate!!.complete(Unit)
+        assertEquals(1, backend.calls.count { it.startsWith("create") })
+        assertEquals(1, backend.calls.count { it.startsWith("send:new-c") })
+    }
+
+    @Test
+    fun aFailedCreateBringsTheDraftBack() {
+        val vm = vm(null)
+        backend.failCreate = true
+        vm.setDraft("merhaba")
+        vm.send()
+        assertEquals("merhaba", vm.state.value.draft)
     }
 
     @Test

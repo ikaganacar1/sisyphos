@@ -62,11 +62,16 @@ data class RunEntity(
     val state: String,
 )
 
-/** The singleton row holding the highest event `seq` applied so far. */
+/**
+ * The singleton row holding the highest event `seq` applied so far. No row means "never synced" (the first run
+ * asks `GET /hello`); `last_seq` 0 is a real cursor. [needsResync] is set together with a jump of `last_seq`
+ * (`sync.reset`, first run) and cleared only after the REST reload that makes up for the skipped events.
+ */
 @Entity(tableName = "sync")
 data class SyncEntity(
     @PrimaryKey val id: Int = SINGLETON_ID,
     @ColumnInfo(name = "last_seq") val lastSeq: Long,
+    @ColumnInfo(name = "needs_resync", defaultValue = "0") val needsResync: Boolean = false,
 ) {
     companion object {
         const val SINGLETON_ID = 1

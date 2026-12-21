@@ -79,6 +79,7 @@ class FakeMessageDao : MessageDao {
 class FakeRunDao : RunDao {
     val rows = MutableStateFlow<Map<String, RunEntity>>(emptyMap())
     override suspend fun get(id: String) = rows.value[id]
+    override suspend fun active() = rows.value.values.filter { it.state == "queued" || it.state == "running" }
     override fun observeActive(): Flow<List<RunEntity>> =
         rows.map { m -> m.values.filter { it.state == "queued" || it.state == "running" } }
 
@@ -100,9 +101,12 @@ class FakeRunDao : RunDao {
 
 class FakeSyncDao : SyncDao {
     var value: Long? = null
+    var needsResync = false
     override suspend fun lastSeq() = value
+    override suspend fun get() = value?.let { SyncEntity(lastSeq = it, needsResync = needsResync) }
     override suspend fun upsert(row: SyncEntity) {
         value = row.lastSeq
+        needsResync = row.needsResync
     }
 }
 
@@ -118,6 +122,7 @@ class FakeTx(private val daos: Fakes) : TransactionRunner {
         val msgs = daos.messages.rows.value
         val runs = daos.runs.rows.value
         val seq = daos.sync.value
+        val resync = daos.sync.needsResync
         try {
             return block()
         } catch (e: Throwable) {
@@ -125,6 +130,7 @@ class FakeTx(private val daos: Fakes) : TransactionRunner {
             daos.messages.rows.value = msgs
             daos.runs.rows.value = runs
             daos.sync.value = seq
+            daos.sync.needsResync = resync
             throw e
         }
     }
@@ -140,6 +146,7 @@ class Fakes {
 
 class FakeRefresher(var run: RunDto? = null, var open: String? = null) : RestRefresher {
     val calls = mutableListOf<String>()
+    var failList: Exception? = null
     var failFetch: Exception? = null
     override suspend fun fetchRun(id: String): RunDto {
         calls += "run:$id"
@@ -149,6 +156,7 @@ class FakeRefresher(var run: RunDto? = null, var open: String? = null) : RestRef
 
     override suspend fun refreshList() {
         calls += "list"
+        failList?.let { throw it }
     }
 
     override suspend fun refreshConversation(id: String) {
@@ -157,6 +165,10 @@ class FakeRefresher(var run: RunDto? = null, var open: String? = null) : RestRef
 
     override suspend fun refreshModels() {
         calls += "models"
+    }
+
+    override suspend fun refreshAlerts() {
+        calls += "alerts"
     }
 
     override fun openConversationId() = open
