@@ -2400,12 +2400,14 @@ git commit -m "deploy: locked releases, hardened gateway and edge units, install
 
 ### Task 9: Root install (Kağan, Terminal panel)
 
+> **Amended (night of 2026-12-21):** Kağan granted Claude sudo for the night, so Claude ran Tasks 9-11 itself.
+
 Claude writes `deploy/host.env` from Kağan's public IP. The file is git-ignored; `git status` must not show it. Claude also prepares each command below. Kağan runs them in the Terminal panel and types the sudo password there.
 
 - [ ] **Step 1: Install**
 
 ```bash
-cd /mnt/2tb_ssd/sisyphos && sudo deploy/install-gateway.sh
+cd /mnt/2tb_ssd/sisyphos && sudo deploy/install-gateway.sh "$(git rev-parse HEAD)"
 ```
 
 Expected:
@@ -2554,6 +2556,42 @@ The panel and `:11435` are never touched, so they keep working throughout.
   9. one error boundary for CSR parsing (Task 2);
   10. locked, per-release installs with `pip check` (D10).
 - **Template checked with `nginx -t`** without root, against the spike certificates. This found the 108-byte `sun_path` limit, now noted in Task 6.
+
+## Amendments (Task 8 reviews)
+
+Sonnet and Astra each reviewed Tasks 1-7 independently and then re-checked the fixes. Fixed in `8c28fdd` (batch A),
+`fafdbfd` (batch B) and `ec21549` (batch C):
+
+- **Install script.** Root no longer runs git in the checkout: a `core.fsmonitor` command ran as root under the
+  forced `safe.directory`, which a probe confirmed. Every git command runs as the checkout's owner with a clean
+  environment. The script installs exactly the named 40-hex commit and refuses to run if it differs from its
+  committed copy. The export is unpacked into a root-owned directory and refused if it holds links or special files.
+- **Locking and release venv.** The lock moved from world-writable `/run/lock` to `/run/sisyphos-install.lock`.
+  `requirements.lock` is hash-pinned (`--only-binary=:all: --require-hashes`), and the package itself is installed
+  `--no-deps --no-index`.
+- **Staging and rollback.** The edge configuration is rendered and checked with `nginx -t` before anything live
+  changes. `host.env.new` is created under umask 077. A rollback bundle (release name, configuration, units,
+  logrotate) is replaced only when switching to a different release; it replaces the `*.prev` files.
+- **PKI.** `init_pki` and `renew_server_cert` are atomic with fsync, `verify_pki` checks validity dates, and
+  `renew-server` can repair the server set. Device names use `fullmatch`.
+- **Enrollment.** The worker starts with `-I`, cwd `/` and a minimal environment. Each request has a budget, so a
+  slow client cannot hold the one-shot listener. Responses are capped at 64 KiB, and the client checks the returned
+  chain against the pinned CA.
+- **Signer.** The protocol is a strict state machine. The listener address the worker reports must equal the
+  configured enrollment address and port. A deeply nested message is a protocol violation. If the signer sent a
+  chain but got no `done` back, it warns that the enrollment state is uncertain and to check with `sisyphos-pair
+  list`. The approval prompt flushes type-ahead.
+- **nginx.** Every error the edge itself generates is a JSON error. WebSocket and per-IP connection limits are set,
+  plus `client_header_timeout`. Logs are rotated.
+
+**Accepted risks:**
+- The checkout's owner (`ika`, a sudoer) is root-equivalent; a compromised owner account is out of scope. The script's
+  self-check only catches accidental local edits.
+- An attacker on the LAN can end a pairing window early with five bad tokens, or keep the one-shot listener busy.
+  Pairing is then retried; no secret is exposed.
+- A TLS handshake flood against `:25565` before client authentication is limited only by nginx's connection limits.
+- There is no `pending` device state. A device whose chain was sent but whose `done` never arrived may be active; the
+  signer's warning says to check it.
 
 ## Self-review
 
