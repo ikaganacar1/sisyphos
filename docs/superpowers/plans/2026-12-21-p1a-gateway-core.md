@@ -4306,6 +4306,18 @@ Append a short "Smoke result" note under this task with the date and what happen
 
 ---
 
+**Smoke result (2026-12-21):** Run against the live panel with AURA idle and a throwaway state dir.
+- `/hello`, the 401 without headers, `/models` and `/monitor/snapshot` (two RTX 3090s) all answered as specified.
+- `Qwen3.5-4B-Q8_0` cold-started and answered `4`. The event order was `queued → loading_model → model.state loading → model.loading → model.state ready → generating → delta → done`.
+- The test card upload switched the run to `qwen3.8-27b`. It loaded in about 112 s, streaming ten `model.loading` stages, then read "SISYPHOS 4217" and named the red shape, so `verified: true` was committed.
+- The unload went through the gateway (`unloading → unloaded`). A second, concurrent unload got `409 model_busy`.
+- The gateway log had no errors, and shutdown was clean.
+- Noted, not fixed:
+  - `model.loading.state` carries the panel's job words (`starting`).
+  - The panel config has a second entry `embeddinggemma-2-F16` without the `embeddings` flag, so it is listed as a chat model. This is a panel config issue, and `admin/` was not touched.
+
+---
+
 ### Task 19: Astra review checkpoint (controller only)
 
 - [ ] **Step 1: Send Astra a read-only review request**
