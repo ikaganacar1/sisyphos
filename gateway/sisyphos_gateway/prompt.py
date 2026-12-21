@@ -25,6 +25,7 @@ class Source:
     url: str
     text: str
     published: str | None = None
+    read_status: str = "full"  # full | snippet (only the search snippet was available)
 
 
 @dataclass(frozen=True)
@@ -55,7 +56,9 @@ def render_sources(sources) -> str:
     blocks = []
     for source in sources:
         date_attr = f' tarih="{_attr(source.published)}"' if source.published else ""
-        blocks.append(f'<kaynak n="{source.n}" baslik="{_attr(source.title)}" url="{_attr(source.url)}"{date_attr}>\n'
+        read_attr = ' okuma="özet"' if source.read_status == "snippet" else ""
+        blocks.append(f'<kaynak n="{source.n}" baslik="{_attr(source.title)}" url="{_attr(source.url)}"'
+                      f'{read_attr}{date_attr}>\n'
                       f"{_neutralise(source.text)}\n</kaynak>")
     return "\n\n".join(blocks)
 
@@ -95,4 +98,6 @@ def build_messages(history: list[dict], user_text: str, attachments=(), sources=
         remaining -= cost
         kept.append({"role": message["role"], "content": message["text"]})
     kept.reverse()
+    if kept and kept[0]["role"] == "assistant":  # its user turn was trimmed away
+        kept.pop(0)
     return [{"role": "system", "content": system}, *kept, {"role": "user", "content": content}]

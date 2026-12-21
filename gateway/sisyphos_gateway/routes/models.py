@@ -10,6 +10,7 @@ from ..upstream import UpstreamError
 
 router = APIRouter()
 FINAL_STATE = {"load": "ready", "unload": "unloaded"}
+LOAD_TIMEOUT_CODES = ("upstream_timeout", "upstream_unreachable")
 PENDING_STATE = {"load": "loading", "unload": "unloading"}
 
 
@@ -36,6 +37,10 @@ async def perform(state, action: str, name: str) -> None:
                 watcher = asyncio.create_task(state.catalog.watch_loading(state.bus, name, time.time()))
             await state.upstream.model_action(action, name)
     except UpstreamError as exc:
+        if (action == "load" and exc.code in LOAD_TIMEOUT_CODES
+                and await state.catalog.state_of(name) == "ready"):
+            state.bus.publish("model.state", {"name": name, "state": "ready"})  # slow but successful load
+            return
         state.bus.publish("model.state", {"name": name, "state": "failed", "message": exc.message})
         return
     except asyncio.CancelledError:

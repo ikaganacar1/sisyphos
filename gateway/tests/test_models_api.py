@@ -208,3 +208,24 @@ def test_rest_502_never_carries_raw_upstream_text(client, device, fake):
     response = client.get("/api/v1/models", headers=device["headers"])
     assert response.status_code == 502
     assert "llama-swap" not in response.text
+
+
+@pytest.mark.parametrize("code", ["upstream_timeout", "upstream_unreachable"])
+def test_load_timeout_with_a_ready_model_is_not_a_failure(client, device, fake, ctx, monkeypatch, code):
+    async def timed_out(self, action, model):
+        fake.states[model] = "ready"
+        raise UpstreamError(code, "x")
+
+    monkeypatch.setattr(Upstream, "model_action", timed_out)
+    assert client.post("/api/v1/models/qwen3.8-27b/load", headers=device["headers"]).status_code == 202
+    wait_for(lambda: model_states(ctx)[-1:] in (["ready"], ["failed"]))
+    assert model_states(ctx) == ["loading", "ready"]
+
+
+def test_load_timeout_with_a_model_still_loading_fails(client, device, fake, ctx, monkeypatch):
+    async def timed_out(self, action, model):
+        raise UpstreamError("upstream_timeout", "x")
+
+    monkeypatch.setattr(Upstream, "model_action", timed_out)
+    client.post("/api/v1/models/qwen3.8-27b/load", headers=device["headers"])
+    wait_for(lambda: model_states(ctx)[-1:] == ["failed"])

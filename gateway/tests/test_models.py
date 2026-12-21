@@ -100,3 +100,21 @@ async def test_load_failed_since(catalog, fake):
     assert await catalog.load_failed_since("qwen3.8-27b", now) is False
     fake.loading_items = [job("stopped", "Yükleme durduruldu", now)]
     assert await catalog.load_failed_since("qwen3.8-27b", now) is False
+
+
+@pytest.mark.anyio
+async def test_watch_loading_publishes_contract_states(catalog, fake, tmp_path):
+    bus = EventBus(Store(tmp_path / "db.sqlite"))
+    since = time.time()
+    fake.loading_items = [job("starting", "KV belleği", since)]
+    watcher = asyncio.create_task(catalog.watch_loading(bus, "qwen3.8-27b", since))
+    await asyncio.sleep(0.05)
+    fake.loading_items = [job("stopped", "Yükleme durduruldu", since)]
+    assert await asyncio.wait_for(watcher, 1) == "stopped"  # the raw state still drives decisions
+    assert [e["data"]["state"] for e in bus.replay(0)] == ["loading", "unloaded"]
+
+
+def test_loading_state_vocabulary():
+    from sisyphos_gateway.models import loading_state
+    assert [loading_state(s) for s in ("starting", "ready", "failed", "stopped", "weird", None)] == \
+        ["loading", "ready", "failed", "unloaded", "unknown", "unknown"]

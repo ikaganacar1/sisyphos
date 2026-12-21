@@ -12,7 +12,13 @@ from .upstream import UpstreamError
 LOADING_POLL_SECONDS = 1.0
 LOADING_WATCH_LIMIT_SECONDS = 1800
 LOADING_TERMINAL = ("ready", "failed", "stopped")
+LOADING_STATES = {"starting": "loading", "ready": "ready", "failed": "failed", "stopped": "unloaded"}
 CLOCK_SLACK_SECONDS = 2.0  # the panel stamps started_at on the same host, after our request
+
+
+def loading_state(raw) -> str:
+    """The contract's name for a panel loading-job state."""
+    return LOADING_STATES.get(raw, "unknown")
 
 
 @dataclass(frozen=True)
@@ -57,6 +63,13 @@ class ModelCatalog:
             })
         return items
 
+    async def state_of(self, name: str) -> str:
+        """The panel's current state of a model (ready, unloaded, ...); "unknown" if it cannot be read."""
+        try:
+            return (await self._upstream.status()).get(name, "unknown")
+        except UpstreamError:
+            return "unknown"
+
     async def exists(self, name: str) -> bool:
         return any(m["name"] == name and not m["embeddings"] for m in await self._upstream.config_models())
 
@@ -92,7 +105,8 @@ class ModelCatalog:
                 current = (job["state"], job["stage"])
                 if current != last:
                     last = current
-                    bus.publish("model.loading", {"name": name, "state": job["state"], "stage": job["stage"],
+                    bus.publish("model.loading", {"name": name, "state": loading_state(job["state"]),
+                                                  "stage": job["stage"],
                                                   "elapsed_s": job["elapsed_s"]})
                 if job["state"] in LOADING_TERMINAL:
                     return job["state"]
