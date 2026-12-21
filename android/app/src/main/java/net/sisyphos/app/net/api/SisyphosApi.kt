@@ -1,0 +1,154 @@
+package net.sisyphos.app.net.api
+
+import java.io.IOException
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.serialization.KSerializer
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.HttpUrl
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MultipartBody
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+
+/**
+ * The `/api/v1` REST client (A3). Each endpoint is one suspend function that returns a DTO or throws
+ * [ApiException]; transport failures surface as [IOException]. Cancelling the coroutine cancels the call.
+ * `base` is evaluated per request so the endpoint selector can switch between public and LAN addresses.
+ */
+class SisyphosApi(private val client: OkHttpClient, private val base: () -> HttpUrl) {
+
+    suspend fun hello(): Hello = get(listOf("hello"), Hello.serializer())
+
+    suspend fun conversations(cursor: String? = null): ConversationPage =
+        get(listOf("conversations"), ConversationPage.serializer(), "cursor" to cursor)
+
+    suspend fun createConversation(title: String? = null, model: String? = null): ConversationDto =
+        send(
+            "POST", listOf("conversations"), json(CreateConversationRequest(title, model)),
+            ConversationDto.serializer(),
+        )
+
+    suspend fun conversation(id: String, before: String? = null): ConversationDetail =
+        get(listOf("conversations", id), ConversationDetail.serializer(), "before" to before)
+
+    suspend fun patchConversation(id: String, title: String? = null, model: String? = null): ConversationDto =
+        send(
+            "PATCH", listOf("conversations", id), json(PatchConversationRequest(title, model)),
+            ConversationDto.serializer(),
+        )
+
+    suspend fun deleteConversation(id: String) {
+        execute(request("DELETE", listOf("conversations", id), null)).close()
+    }
+
+    suspend fun postMessage(conversationId: String, request: PostMessageRequest): PostMessageResponse =
+        send(
+            "POST", listOf("conversations", conversationId, "messages"), json(request),
+            PostMessageResponse.serializer(),
+        )
+
+    suspend fun run(id: String): RunDto = get(listOf("runs", id), RunDto.serializer())
+
+    suspend fun cancelRun(id: String) {
+        execute(request("POST", listOf("runs", id, "cancel"), EMPTY_JSON)).close()
+    }
+
+    /** Multipart upload; the server reads the part named `file`. */
+    suspend fun upload(bytes: ByteArray, filename: String, mime: String): UploadDto {
+        val part = bytes.toRequestBody(mime.toMediaTypeOrNull())
+        val body = MultipartBody.Builder().setType(MultipartBody.FORM)
+            .addFormDataPart("file", filename, part).build()
+        return send("POST", listOf("uploads"), body, UploadDto.serializer())
+    }
+
+    suspend fun models(): ModelsResponse = get(listOf("models"), ModelsResponse.serializer())
+
+    /** `action` is `load` or `unload`; the result arrives later as `model.state` events. */
+    suspend fun modelAction(name: String, action: String) {
+        execute(request("POST", listOf("models", name, action), EMPTY_JSON)).close()
+    }
+
+    suspend fun monitorSnapshot(): MonitorSnapshot = get(listOf("monitor", "snapshot"), MonitorSnapshot.serializer())
+
+    // ---- plumbing ----
+
+    private suspend fun <T> get(
+        path: List<String>,
+        serializer: KSerializer<T>,
+        vararg query: Pair<String, String?>,
+    ): T =
+        decode(execute(request("GET", path, null, query.toList())), serializer)
+
+    private suspend fun <T> send(method: String, path: List<String>, body: RequestBody, serializer: KSerializer<T>): T =
+        decode(execute(request(method, path, body)), serializer)
+
+    private fun request(
+        method: String,
+        path: List<String>,
+        body: RequestBody?,
+        query: List<Pair<String, String?>> = emptyList(),
+    ): Request {
+        val url = base().newBuilder().apply {
+            // Segment by segment so ids and model names (which may hold dots, colons, spaces) are escaped.
+            addPathSegment("api")
+            addPathSegment("v1")
+            for (segment in path) addPathSegment(segment)
+            for ((key, value) in query) if (value != null) addQueryParameter(key, value)
+        }.build()
+        return Request.Builder().url(url).method(method, body).header("Accept", "application/json").build()
+    }
+
+    private fun <T : Any> json(value: T): RequestBody = when (value) {
+        is CreateConversationRequest -> ApiJson.encodeToString(CreateConversationRequest.serializer(), value)
+        is PatchConversationRequest -> ApiJson.encodeToString(PatchConversationRequest.serializer(), value)
+        is PostMessageRequest -> ApiJson.encodeToString(PostMessageRequest.serializer(), value)
+        else -> error("unsupported request type ${value::class}")
+    }.toRequestBody(JSON_TYPE)
+
+    private fun <T> decode(response: Response, serializer: KSerializer<T>): T = response.use {
+        val text = it.body?.string().orEmpty()
+        try {
+            ApiJson.decodeFromString(serializer, text)
+        } catch (e: kotlinx.serialization.SerializationException) {
+            throw ApiException(it.code, "bad_response", "Sunucu yanıtı anlaşılamadı.").also { ex -> ex.initCause(e) }
+        }
+    }
+
+    /** Runs the call; a non-2xx answer becomes an [ApiException]. The caller closes the returned response. */
+    private suspend fun execute(request: Request): Response {
+        val response = client.newCall(request).await()
+        if (response.isSuccessful) return response
+        response.use { throw ApiException.fromBody(it.code, runCatching { it.body?.string() }.getOrNull()) }
+    }
+
+    private companion object {
+        val JSON_TYPE = "application/json".toMediaType()
+        val EMPTY_JSON: RequestBody = "{}".toRequestBody(JSON_TYPE)
+
+        fun String.toMediaTypeOrNull() = runCatching { toMediaType() }.getOrNull()
+    }
+}
+
+/** Bridges an OkHttp call to a coroutine; cancelling the coroutine cancels the call. */
+internal suspend fun Call.await(): Response = suspendCancellableCoroutine { continuation ->
+    continuation.invokeOnCancellation { cancel() }
+    enqueue(object : Callback {
+        override fun onFailure(call: Call, e: IOException) {
+            if (continuation.isActive) continuation.resumeWithException(e)
+        }
+
+        override fun onResponse(call: Call, response: Response) {
+            if (continuation.isActive) {
+                continuation.resume(response)
+            } else {
+                response.close()
+            }
+        }
+    })
+}
