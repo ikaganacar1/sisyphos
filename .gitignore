@@ -43,3 +43,6 @@ android/.idea/
 *.aab
 *.jks
 *.keystore
+
+# Python packaging
+*.egg-info/
