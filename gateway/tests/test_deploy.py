@@ -1,5 +1,6 @@
 import os
 import re
+import shlex
 import subprocess
 from pathlib import Path
 
@@ -164,7 +165,7 @@ def test_the_searxng_script_has_the_standard_shape():
     script = SEARXNG.read_text()
     assert script.startswith("#!/usr/bin/env bash\n")
     assert "set -euo pipefail" in script and "umask 022" in script and "\ncd /\n" in script
-    assert script.rstrip().splitlines()[-1] == 'main "$@"; exit $?'
+    assert script.rstrip().splitlines()[-1] == 'if [[ ${BASH_SOURCE[0]} == "$0" ]]; then main "$@"; exit $?; fi'
     assert "sisyphos.want" in script and "docker rm -f" in script
     result = subprocess.run(["bash", str(SEARXNG)], capture_output=True, text=True, cwd="/")
     assert result.returncode != 0 and "sudo" in result.stderr
@@ -189,7 +190,8 @@ def test_searxng_keeps_the_old_service_until_the_new_one_is_healthy():
 def test_searxng_health_check_is_bounded_and_reports_results():
     script = SEARXNG.read_text()
     wait = script[script.index("wait_healthy() {"):script.index("rollback() {")]
-    assert "deadline=$((SECONDS + 60))" in wait and "--connect-timeout 2" in wait and "--max-time" in wait
+    assert "deadline=$((SECONDS + HEALTH_SECONDS))" in wait and "HEALTH_SECONDS=60" in script
+    assert "--connect-timeout 2" in wait and "--max-time" in wait
     assert "$((left < 8 ? left : 8))" in wait
     check = script[script.index("check_answer() {"):script.index("wait_healthy() {")]
     assert 'isinstance(data.get("results"), list)' in check and "unresponsive_engines" in check
@@ -226,3 +228,171 @@ def test_the_gateway_unit_denies_private_addresses_but_not_loopback():
     assert "IPAddressAllow" not in unit("sisyphos-gateway.service")
     text = (ROOT / "deploy" / "systemd" / "sisyphos-gateway.service").read_text()
     assert "SSRF" in text and "extractor" in text and "127.0.0.53" in text
+
+
+# ---- behavioural tests: the real script is sourced and driven with a fake docker/curl/install/chown/openssl ----
+
+FAKES = r'''
+S="$FAKE_STATE"; mkdir -p "$S/c"
+DIR="$FAKE_DIR"; HEALTH_SECONDS=1; HEALTH_SLEEP=0
+require_root() { :; }
+install() { mkdir -p "$DIR"; }
+chown() { :; }
+openssl() { echo 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef; }
+mk() { mkdir -p "$S/c/$1"; echo "$2" > "$S/c/$1/state"; echo "$3" > "$S/c/$1/want"; }  # name state want
+curl() {  # CURL_OK: all | none | old (only the container labelled "old") | new (any other)
+    local want state=stopped
+    [[ -d $S/c/$NAME ]] && { state=$(<"$S/c/$NAME/state"); want=$(<"$S/c/$NAME/want"); }
+    [[ $state == running ]] || return 7
+    case $CURL_OK in all) ;; old) [[ $want == old ]] || return 22 ;; new) [[ $want != old ]] || return 22 ;;
+        *) return 22 ;; esac
+    echo '{"results": [1]}'
+}
+docker() {
+    local cmd=$1; shift
+    case $cmd in
+    pull|logs) return 0 ;;
+    inspect)
+        local fmt=""; if [[ $1 == --format ]]; then fmt=$2; shift 2; fi
+        [[ -d $S/c/$1 ]] || return 1
+        case $fmt in
+        "") ;;
+        *State.Running*) [[ $(<"$S/c/$1/state") == running ]] && echo true || echo false ;;
+        *sisyphos.want*) cat "$S/c/$1/want" ;;
+        *) echo "fake docker: unknown template $fmt" >&2; return 99 ;;
+        esac ;;
+    rename) [[ -d $S/c/$1 && ! -e $S/c/$2 ]] || return 1; mv "$S/c/$1" "$S/c/$2" ;;
+    stop) [[ -d $S/c/$1 ]] || return 1; echo stopped > "$S/c/$1/state" ;;
+    start) [[ -d $S/c/$1 ]] || return 1; echo running > "$S/c/$1/state" ;;
+    rm) shift; [[ -d $S/c/$1 ]] || return 1; rm -rf "$S/c/$1" ;;
+    run)
+        [[ ${RUN_FAIL:-0} == 1 ]] && return 125
+        local name="" want=""
+        while (($#)); do
+            case $1 in --name) name=$2; shift ;; --label) want=${2#sisyphos.want=}; shift ;; esac
+            shift
+        done
+        [[ -n $name && ! -e $S/c/$name ]] || return 125
+        mk "$name" running "$want" ;;
+    *) echo "fake docker: unknown command $cmd" >&2; return 99 ;;
+    esac
+}
+run_main() { set +e; (set -e; main); local rc=$?; set -e; return $rc; }
+'''
+
+OLD_SETTINGS = 'old settings\nserver:\n  secret_key: "%s"\n'
+SECRET_A = "a" * 64
+SECRET_B = "b" * 64
+
+
+def drive(tmp_path: Path, body: str, curl_ok: str = "all", run_fail: bool = False):
+    """Source the real script, define the fakes, run `body`; returns (result, containers, settings, prev exists)."""
+    state, conf = tmp_path / "state", tmp_path / "conf"
+    conf.mkdir()
+    env = {**os.environ, "FAKE_STATE": str(state), "FAKE_DIR": str(conf), "CURL_OK": curl_ok,
+           "RUN_FAIL": "1" if run_fail else "0"}
+    program = f"source {shlex.quote(str(SEARXNG))}; {FAKES}\n{body}"
+    result = subprocess.run(["bash", "-c", program], capture_output=True, text=True, env=env, cwd="/", timeout=60)
+    containers = {}
+    for d in sorted((state / "c").iterdir()) if (state / "c").exists() else []:
+        containers[d.name] = ((d / "state").read_text().strip(), (d / "want").read_text().strip())
+    settings, prev = conf / "settings.yml", conf / "settings.yml.prev"
+    return (result, containers, settings.read_text() if settings.exists() else None, prev.exists())
+
+
+def seed(conf_body: str, *containers: str) -> str:
+    """Bash that pre-creates the settings file and containers `name:state:want`."""
+    lines = [f"mkdir -p \"$DIR\"; printf %b {shlex.quote(conf_body)} > \"$DIR/settings.yml\""] if conf_body else []
+    lines += ["mk " + " ".join(c.split(":")) for c in containers]
+    return "\n".join(lines) + "\n"
+
+
+def test_searxng_sourcing_the_script_runs_nothing_and_a_wrong_argument_dies():
+    result = subprocess.run(["bash", "-c", f"source {shlex.quote(str(SEARXNG))}; type main require_root"],
+                            capture_output=True, text=True, cwd="/")
+    assert result.returncode == 0 and "is a function" in result.stdout and result.stderr == ""
+    result = subprocess.run(["bash", "-c", f"source {shlex.quote(str(SEARXNG))}; require_root(){{ :; }}; main x"],
+                            capture_output=True, text=True, cwd="/")
+    assert result.returncode == 1 and "usage" in result.stderr
+
+
+def test_searxng_fresh_install_starts_a_healthy_container(tmp_path):
+    result, containers, settings, prev = drive(tmp_path, "run_main")
+    assert result.returncode == 0, result.stderr
+    assert list(containers) == ["sisyphos-searxng"] and containers["sisyphos-searxng"][0] == "running"
+    assert f'secret_key: "{"0123456789abcdef" * 4}"' in settings and not prev
+
+
+def test_searxng_failed_health_check_after_a_change_puts_the_old_container_and_settings_back(tmp_path):
+    old = OLD_SETTINGS % SECRET_A
+    body = seed(old, "sisyphos-searxng:running:old") + "run_main"
+    result, containers, settings, prev = drive(tmp_path, body, curl_ok="old")
+    assert result.returncode != 0 and "rolled back" in result.stderr
+    assert containers == {"sisyphos-searxng": ("running", "old")}
+    assert settings == old.replace("\\n", "\n") and not prev
+
+
+def test_searxng_failed_docker_run_after_a_change_puts_the_old_container_and_settings_back(tmp_path):
+    old = OLD_SETTINGS % SECRET_A
+    body = seed(old, "sisyphos-searxng:running:old") + "run_main"
+    result, containers, settings, prev = drive(tmp_path, body, curl_ok="old", run_fail=True)
+    assert result.returncode != 0 and "docker run failed" in result.stderr
+    assert containers == {"sisyphos-searxng": ("running", "old")}
+    assert settings == old.replace("\\n", "\n") and not prev
+
+
+def test_searxng_a_change_that_turns_healthy_replaces_the_old_container_and_keeps_its_secret(tmp_path):
+    old = OLD_SETTINGS % SECRET_A
+    body = seed(old, "sisyphos-searxng:running:old") + "run_main"
+    result, containers, settings, prev = drive(tmp_path, body, curl_ok="new")
+    assert result.returncode == 0, result.stderr
+    assert list(containers) == ["sisyphos-searxng"] and containers["sisyphos-searxng"][1] != "old"
+    assert f'secret_key: "{SECRET_A}"' in settings and "old settings" not in settings and not prev
+
+
+def test_searxng_unchanged_configuration_that_fails_health_is_not_removed(tmp_path):
+    body = "run_main\nCURL_OK=none\nrun_main"
+    result, containers, settings, prev = drive(tmp_path, body)
+    assert result.returncode != 0 and "left as it is" in result.stderr
+    assert list(containers) == ["sisyphos-searxng"] and containers["sisyphos-searxng"][0] == "running"
+    assert settings is not None and not prev
+
+
+def test_searxng_unchanged_configuration_that_is_healthy_is_left_alone(tmp_path):
+    result, containers, settings, prev = drive(tmp_path, "run_main\nrun_main")
+    assert result.returncode == 0 and "unchanged" in result.stdout
+    assert list(containers) == ["sisyphos-searxng"] and not prev
+
+
+def test_searxng_leftover_previous_container_is_restored_when_the_main_one_is_dead(tmp_path):
+    old = OLD_SETTINGS % SECRET_A
+    dead = OLD_SETTINGS % SECRET_B
+    for main_state in (None, "stopped"):
+        sub = tmp_path / (main_state or "missing")
+        sub.mkdir()
+        containers = ["sisyphos-searxng-prev:stopped:old"]
+        if main_state:
+            containers.append(f"sisyphos-searxng:{main_state}:bad")
+        body = (seed(dead, *containers)
+                + f'printf %b {shlex.quote(old)} > "$DIR/settings.yml.prev"\nrun_main')
+        # the restored container is unhealthy for the new configuration: it must stay as it was restored
+        result, found, settings, prev = drive(sub, body, curl_ok="old")
+        assert result.returncode != 0
+        assert found == {"sisyphos-searxng": ("running", "old")}, main_state
+        assert settings == old.replace("\\n", "\n") and not prev
+        sub2 = tmp_path / ("ok-" + (main_state or "missing"))
+        sub2.mkdir()
+        result, found, settings, prev = drive(sub2, body, curl_ok="new")  # and the run proceeds when it is healthy
+        assert result.returncode == 0, result.stderr
+        assert list(found) == ["sisyphos-searxng"] and found["sisyphos-searxng"][1] not in ("old", "bad")
+        assert f'secret_key: "{SECRET_A}"' in settings and not prev
+
+
+def test_searxng_leftover_previous_container_is_removed_when_the_main_one_runs(tmp_path):
+    cur = OLD_SETTINGS % SECRET_A
+    body = (seed(cur, "sisyphos-searxng:running:cur", "sisyphos-searxng-prev:stopped:stale")
+            + 'echo junk > "$DIR/settings.yml.prev"\nrun_main')
+    result, containers, settings, prev = drive(tmp_path, body, curl_ok="new")
+    assert result.returncode == 0, result.stderr
+    assert list(containers) == ["sisyphos-searxng"] and containers["sisyphos-searxng"][1] not in ("stale", "cur")
+    assert f'secret_key: "{SECRET_A}"' in settings and not prev

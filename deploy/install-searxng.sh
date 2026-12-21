@@ -13,6 +13,8 @@ IMAGE=searxng/searxng@sha256:2b47da01dfc34514f5ccd2f1e20e0577393ab357647e1aeeef3
 NAME=sisyphos-searxng
 DIR=/etc/sisyphos/searxng
 PORT=127.0.0.1:8890
+HEALTH_SECONDS=60  # the health check deadline
+HEALTH_SLEEP=2     # pause between health probes
 SEARXNG_ID=977  # uid and gid of the image's `searxng` user (measured)
 
 step() { printf '\n== %s\n' "$*"; }
@@ -63,14 +65,14 @@ if not data["results"]:
 }
 
 wait_healthy() {  # succeeds once SearXNG answers with a results list; gives up after an absolute 60 s deadline
-    local deadline=$((SECONDS + 60)) left
+    local deadline=$((SECONDS + HEALTH_SECONDS)) left
     while ((SECONDS < deadline)); do
         left=$((deadline - SECONDS))
         if curl -fsS --connect-timeout 2 --max-time $((left < 8 ? left : 8)) \
                 "http://$PORT/search?q=test&format=json" 2>/dev/null | check_answer; then
             return 0
         fi
-        sleep 2
+        sleep "$HEALTH_SLEEP"
     done
     return 1
 }
@@ -101,8 +103,10 @@ rollback() {  # the new container failed: remove it, then bring the old containe
     fi
 }
 
+require_root() { [[ $EUID -eq 0 ]] || die "run it with sudo"; }
+
 main() {
-    [[ $EUID -eq 0 ]] || die "run it with sudo"
+    require_root
     [[ $# -eq 0 ]] || die "usage: sudo deploy/install-searxng.sh"
     local secret="" want current running replaced=false
 
@@ -148,6 +152,7 @@ main() {
             rollback
             die "SearXNG did not return a JSON answer with a results list within 60 s; rolled back"
         fi
+        rm -f "$DIR/settings.yml.prev"   # the settings did not change: the backup is a stale copy
         die "the running $NAME (unchanged) does not answer with a results list; left as it is"
     fi
     echo "SearXNG answers on http://$PORT"
@@ -155,4 +160,4 @@ main() {
     rm -f "$DIR/settings.yml.prev"
 }
 
-main "$@"; exit $?
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then main "$@"; exit $?; fi
