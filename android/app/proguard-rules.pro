@@ -24,3 +24,15 @@
 -keep class org.bouncycastle.pkcs.** { *; }
 -keep class org.bouncycastle.util.** { *; }
 -keep class org.bouncycastle.jcajce.util.** { *; }
+
+# ---- ML Kit barcode (QR pairing) ----
+# Measured on the emulator: with only ML Kit's consumer rules, BarcodeScanning.getClient() threw a
+# NullPointerException in the release build as soon as the camera opened. ML Kit finds its components by class
+# (registrars named in manifest meta-data, factories looked up by Class); R8 full mode optimised those lookups away.
+# Keep ML Kit, its component runtime and its internal implementation packages whole.
+-keep class com.google.mlkit.** { *; }
+-keep class com.google.firebase.components.** { *; }
+-keep class com.google.android.gms.internal.mlkit_vision_barcode.** { *; }
+-keep class com.google.android.gms.internal.mlkit_vision_barcode_bundled.** { *; }
+-keep class com.google.android.gms.internal.mlkit_vision_common.** { *; }
+-keep class com.google.android.gms.internal.mlkit_common.** { *; }
