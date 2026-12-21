@@ -54,9 +54,9 @@ import net.sisyphos.app.ui.chat.RepositoryChatBackend
 import net.sisyphos.app.ui.conversations.ConversationsScreen
 import net.sisyphos.app.ui.conversations.ConversationsViewModel
 import net.sisyphos.app.ui.conversations.RepositoryConversationsBackend
-import net.sisyphos.app.ui.models.ModelsPlaceholderScreen
-import net.sisyphos.app.ui.server.ServerPlaceholderScreen
-import net.sisyphos.app.ui.settings.SettingsPlaceholderScreen
+import net.sisyphos.app.ui.models.ModelsTab
+import net.sisyphos.app.ui.server.ServerTab
+import net.sisyphos.app.ui.settings.SettingsTab
 
 private data class Tab(val route: String, val labelRes: Int, val icon: ImageVector)
 
@@ -158,9 +158,9 @@ private fun MainScaffold(container: AppContainer, onOpenChat: (String?) -> Unit)
                 val connection by container.connectionState.collectAsState()
                 ConversationsScreen(vm, connection, onOpen = { onOpenChat(it) }, onNew = { onOpenChat(null) })
             }
-            composable(Routes.MODELS) { ModelsPlaceholderScreen() }
-            composable(Routes.SERVER) { ServerPlaceholderScreen() }
-            composable(Routes.SETTINGS) { SettingsPlaceholderScreen() }
+            composable(Routes.MODELS) { ModelsTab(container) }
+            composable(Routes.SERVER) { ServerTab(container) }
+            composable(Routes.SETTINGS) { SettingsTab(container) }
         }
     }
 }
