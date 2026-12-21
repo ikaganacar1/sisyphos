@@ -75,6 +75,21 @@ wait_healthy() {  # succeeds once SearXNG answers with a results list; gives up 
     return 1
 }
 
+recover_leftovers() {  # an interrupted run left $NAME-prev (and maybe settings.yml.prev) behind
+    if docker inspect "$NAME-prev" >/dev/null 2>&1; then
+        if [[ "$(docker inspect --format '{{ .State.Running }}' "$NAME" 2>/dev/null || true)" == true ]]; then
+            docker rm -f "$NAME-prev" >/dev/null   # the new one came up: the old one is no longer needed
+        else                                      # the new one is missing or dead: the old one was the last good one
+            docker rm -f "$NAME" >/dev/null 2>&1 || true
+            if [[ -f $DIR/settings.yml.prev ]]; then mv -f "$DIR/settings.yml.prev" "$DIR/settings.yml"; fi
+            docker rename "$NAME-prev" "$NAME"
+            docker start "$NAME" >/dev/null
+            echo "install-searxng: restored $NAME left from an interrupted run" >&2
+        fi
+    fi
+    rm -f "$DIR/settings.yml.prev"
+}
+
 rollback() {  # the new container failed: remove it, then bring the old container and settings back
     docker logs --tail 50 "$NAME" >&2 || true
     docker rm -f "$NAME" >/dev/null 2>&1 || true
@@ -89,10 +104,11 @@ rollback() {  # the new container failed: remove it, then bring the old containe
 main() {
     [[ $EUID -eq 0 ]] || die "run it with sudo"
     [[ $# -eq 0 ]] || die "usage: sudo deploy/install-searxng.sh"
-    local secret="" want current running
+    local secret="" want current running replaced=false
 
     step "Settings in $DIR"
     install -d -o root -g "$SEARXNG_ID" -m 0750 "$DIR"
+    recover_leftovers
     if [[ -f $DIR/settings.yml ]]; then
         secret="$(grep -oE 'secret_key: "[0-9a-f]{64}"' "$DIR/settings.yml" | grep -oE '[0-9a-f]{64}' | head -n 1)" \
             || true
@@ -110,15 +126,6 @@ main() {
     want="$({ cat "$DIR/settings.yml"; printf '%s\n' "${RUN_ARGS[@]}"; } | sha256sum | cut -d' ' -f1)"
     current="$(docker inspect --format '{{ index .Config.Labels "sisyphos.want" }}' "$NAME" 2>/dev/null || true)"
     running="$(docker inspect --format '{{ .State.Running }}' "$NAME" 2>/dev/null || true)"
-    # A leftover from an interrupted run: when no $NAME exists, the -prev container is the last good one.
-    if docker inspect "$NAME-prev" >/dev/null 2>&1; then
-        if docker inspect "$NAME" >/dev/null 2>&1; then
-            docker rm -f "$NAME-prev" >/dev/null
-        else
-            docker rename "$NAME-prev" "$NAME"
-            docker start "$NAME" >/dev/null
-        fi
-    fi
     if [[ $current == "$want" && $running == true ]]; then
         echo "unchanged: $NAME already runs this configuration"
     else
@@ -128,13 +135,20 @@ main() {
         else
             docker rm -f "$NAME" >/dev/null 2>&1 || true
         fi
-        docker run -d --name "$NAME" --label "sisyphos.want=$want" "${RUN_ARGS[@]}"
+        replaced=true
+        if ! docker run -d --name "$NAME" --label "sisyphos.want=$want" "${RUN_ARGS[@]}"; then
+            rollback
+            die "docker run failed; rolled back"
+        fi
     fi
 
     step "Health check (up to 60 s)"
     if ! wait_healthy; then
-        rollback
-        die "SearXNG did not return a JSON answer with a results list within 60 s; rolled back"
+        if [[ $replaced == true ]]; then
+            rollback
+            die "SearXNG did not return a JSON answer with a results list within 60 s; rolled back"
+        fi
+        die "the running $NAME (unchanged) does not answer with a results list; left as it is"
     fi
     echo "SearXNG answers on http://$PORT"
     docker rm -f "$NAME-prev" >/dev/null 2>&1 || true

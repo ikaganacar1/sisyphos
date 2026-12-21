@@ -521,7 +521,9 @@ def test_control_tokens_from_the_local_chat_templates_are_stripped():
               "<tool_response>", "</tool_response>", "<tool_output>", "</tool_output>", "<tools>", "</tools>",
               "<function=example>", "</function>", "<parameter=x>", "</parameter>", "<IMPORTANT>", "</IMPORTANT>",
               "<image>", "<video>", "<think>", "</think>", "<|im_start|>", "<|eot|>", "<|message|>", "<|patch|>",
-              "<|image_pad|>", "<|vision_start|>"]
+              "<|image_pad|>", "<|vision_start|>", "<atem:function_calls>", "</atem:function_calls>",
+              '<atem:invoke name="web_search">', "</atem:invoke>", '<atem:parameter name="query">', "</atem:parameter>",
+              "<ATEM:INVOKE>"]
     for token in tokens:
         assert _neutralise(f"a{token}b") == "ab", token
     assert "tool_call" not in _neutralise("<tool_<tool_call>call>")  # removal cannot assemble a new token

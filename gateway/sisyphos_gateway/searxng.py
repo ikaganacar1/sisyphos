@@ -165,7 +165,7 @@ class SearxngClient:
             raise SearchError("SearXNG'e ulaşılamadı.") from None
         try:
             results = json.loads(body).get("results")
-        except (ValueError, AttributeError):
+        except (ValueError, AttributeError, RecursionError):  # RecursionError: deeply nested JSON
             results = None
         if not isinstance(results, list):
             raise SearchError("SearXNG geçersiz bir yanıt döndürdü.")

@@ -37,6 +37,10 @@ SECCOMP_RET_ALLOW = 0x7FFF0000
 EPERM = 1
 X32_SYSCALL_BIT = 0x40000000
 SYS_SOCKET, SYS_SOCKETPAIR, SYS_IO_URING_SETUP = 41, 53, 425
+SYS_PTRACE, SYS_PROCESS_VM_READV, SYS_PROCESS_VM_WRITEV, SYS_PIDFD_GETFD = 101, 310, 311, 438
+# No new sockets of any family, and no way to borrow or reach into another process (the gateway's own sockets).
+DENIED_SYSCALLS = (SYS_SOCKET, SYS_SOCKETPAIR, SYS_IO_URING_SETUP,
+                   SYS_PTRACE, SYS_PROCESS_VM_READV, SYS_PROCESS_VM_WRITEV, SYS_PIDFD_GETFD)
 BPF_LD_W_ABS = 0x20   # BPF_LD | BPF_W | BPF_ABS
 BPF_JEQ_K = 0x15      # BPF_JMP | BPF_JEQ | BPF_K
 BPF_JGE_K = 0x35      # BPF_JMP | BPF_JGE | BPF_K
@@ -56,18 +60,17 @@ def apply_limits() -> None:
 def seccomp_program() -> list[tuple[int, int, int, int]]:
     """The BPF program as (code, jt, jf, k) tuples; jump offsets count instructions after the jumping one."""
     deny = SECCOMP_RET_ERRNO | EPERM
-    return [
+    checks = [(BPF_JGE_K, X32_SYSCALL_BIT)] + [(BPF_JEQ_K, nr) for nr in DENIED_SYSCALLS]  # x32 ABI numbers: deny
+    program = [
         (BPF_LD_W_ABS, 0, 0, SECCOMP_DATA_ARCH),
         (BPF_JEQ_K, 1, 0, AUDIT_ARCH_X86_64),          # right architecture: skip the kill
         (BPF_RET_K, 0, 0, SECCOMP_RET_KILL_PROCESS),
         (BPF_LD_W_ABS, 0, 0, SECCOMP_DATA_NR),
-        (BPF_JGE_K, 4, 0, X32_SYSCALL_BIT),            # x32 ABI numbers: deny
-        (BPF_JEQ_K, 3, 0, SYS_SOCKET),
-        (BPF_JEQ_K, 2, 0, SYS_SOCKETPAIR),
-        (BPF_JEQ_K, 1, 0, SYS_IO_URING_SETUP),
-        (BPF_RET_K, 0, 0, SECCOMP_RET_ALLOW),
-        (BPF_RET_K, 0, 0, deny),
     ]
+    # A match jumps over the checks after it and the allow, onto the deny (computed, so a new entry cannot skew it).
+    program += [(code, len(checks) - i, 0, k) for i, (code, k) in enumerate(checks)]
+    program += [(BPF_RET_K, 0, 0, SECCOMP_RET_ALLOW), (BPF_RET_K, 0, 0, deny)]
+    return program
 
 
 def install_seccomp() -> bool:
@@ -162,6 +165,11 @@ def _selftest(kind: str, argument: str) -> dict:
                         parts.append("connected")
                     except OSError:
                         pass
+        import ctypes
+        libc = ctypes.CDLL(None, use_errno=True)
+        # process_vm_readv on itself with no buffers: 0 when allowed, -1 with EPERM under the filter
+        result = libc.syscall(SYS_PROCESS_VM_READV, os.getpid(), None, 0, None, 0, 0)
+        parts.append(f"process_vm=errno{ctypes.get_errno()}" if result == -1 else "process_vm=open")
         with open("/proc/self/status") as status:
             mode = next((line.split()[1] for line in status if line.startswith("Seccomp:")), "?")
         return {"title": None, "text": " ".join(parts) + f" seccomp={mode}", "published": None}

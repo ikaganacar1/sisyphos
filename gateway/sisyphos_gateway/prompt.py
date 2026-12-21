@@ -56,6 +56,7 @@ _CONTROL_TOKEN = re.compile(
     r"<\|[^|<>]{1,40}\|>"
     r"|</?(?:think|tool_call|tool_response|tool_output|tools|function|parameter|important|image|video"
     r"|start_of_turn|end_of_turn|s)(?:=[^<>\s|]{0,60})?\s*>"
+    r"|</?atem:(?:function_calls|invoke|parameter)(?:\s+name=\"[^\"<>]{0,60}\")?\s*>"  # Muse's tool-call syntax
     r"|\[/?INST\]", re.IGNORECASE)
 
 

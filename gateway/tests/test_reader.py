@@ -479,12 +479,15 @@ def test_the_seccomp_program_has_the_exact_layout():
     assert program[1] == (0x15, 1, 0, 0xC000003E)                 # AUDIT_ARCH_X86_64 else fall into the kill
     assert program[2] == (0x06, 0, 0, 0x80000000)                 # SECCOMP_RET_KILL_PROCESS
     assert program[3] == (0x20, 0, 0, 0)                          # load nr
-    assert program[4] == (0x35, 4, 0, 0x40000000)                 # x32 -> deny
-    assert [item[3] for item in program[5:8]] == [41, 53, 425]    # socket, socketpair, io_uring_setup
-    assert program[8] == (0x06, 0, 0, 0x7FFF0000)                 # allow
-    assert program[9] == (0x06, 0, 0, 0x00050001)                 # ERRNO | EPERM
-    for index in (4, 5, 6, 7):  # every deny jump lands on the last instruction
-        assert index + 1 + program[index][1] == 9
+    assert program[4][0::3] == (0x35, 0x40000000)                 # x32 -> deny
+    # socket, socketpair, io_uring_setup, ptrace, process_vm_readv/writev, pidfd_getfd
+    assert [item[3] for item in program[5:12]] == [41, 53, 425, 101, 310, 311, 438]
+    assert all(item[0] == 0x15 and item[2] == 0 for item in program[5:12])
+    assert program[12] == (0x06, 0, 0, 0x7FFF0000)                # allow
+    assert program[13] == (0x06, 0, 0, 0x00050001)                # ERRNO | EPERM
+    assert len(program) == 14
+    for index in range(4, 12):  # every deny jump lands on the last instruction
+        assert index + 1 + program[index][1] == 13
 
 
 @X86_ONLY
@@ -496,7 +499,7 @@ async def test_the_child_cannot_open_a_socket_even_through_the_c_module(monkeypa
     listener.settimeout(0.5)
     try:
         result = await reader.extract("selftest-seccomp", str(listener.getsockname()[1]), b"")
-        assert result["text"] == "socket=errno1 socketpair=errno1 seccomp=2"  # EPERM, filter mode active
+        assert result["text"] == "socket=errno1 socketpair=errno1 process_vm=errno1 seccomp=2"  # EPERM, filter mode active
         with pytest.raises(socket.timeout):
             listener.accept()  # nothing connected
     finally:
