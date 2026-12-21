@@ -26,12 +26,12 @@ write_settings() {  # $1 = secret_key; the file is created under umask 077, then
         cat > "$DIR/settings.yml.new" <<YAML
 use_default_settings:
   engines:
-    keep_only: [duckduckgo, bing]
+    keep_only: [duckduckgo, yahoo, yandex]
 engines:
-  - name: bing
+  - name: yahoo
     disabled: false
-  - name: duckduckgo
-    weight: 2
+  - name: yandex
+    disabled: false
 general:
   instance_name: sisyphos
   contact_url: "https://github.com/ikaganacar1/sisyphos"
