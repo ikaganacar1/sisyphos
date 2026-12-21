@@ -38,7 +38,7 @@ interface ChatBackend {
     fun conversation(conversationId: String): Flow<ConversationEntity?>
     fun run(assistantMessageId: String): Flow<RunEntity?>
     val models: StateFlow<List<ModelInfo>>
-    val defaultTextModel: StateFlow<String?>
+    val defaultTextModel: Flow<String?>
     suspend fun refresh(conversationId: String): Boolean
     suspend fun loadOlder(conversationId: String): Boolean
     suspend fun refreshModels()

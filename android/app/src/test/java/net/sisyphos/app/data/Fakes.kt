@@ -54,6 +54,9 @@ class FakeMessageDao : MessageDao {
 
     override suspend fun byRun(runId: String) = rows.value.values.filter { it.runId == runId }
     override suspend fun sending() = sorted(rows.value.values.filter { it.status == LocalStatus.SENDING })
+    override suspend fun conversationIdsWithUnsent() =
+        rows.value.values.filter { LocalStatus.isLocalOnly(it.status) }.map { it.conversationId }.distinct()
+
     override suspend fun oldestServerId(conversationId: String) = sorted(
         rows.value.values.filter { it.conversationId == conversationId && !LocalStatus.isLocalOnly(it.status) },
     ).firstOrNull()?.id

@@ -1,7 +1,7 @@
 package net.sisyphos.app.service
 
 import android.content.Context
-import android.util.Log
+import net.sisyphos.app.AppLog
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.combine
@@ -76,7 +76,7 @@ class ConnectionController(private val context: Context, private val container: 
                 ContextCompat.startForegroundService(context, SisyphosConnectionService.intent(context))
             },
             stop = { if (ServiceStatus.wishEnded()) context.stopService(SisyphosConnectionService.intent(context)) },
-            log = { Log.w("ConnectionController", it) },
+            log = { AppLog.d("ConnectionController", it) },
         )
         scope.launch {
             combine(

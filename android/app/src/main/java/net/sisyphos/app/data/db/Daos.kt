@@ -66,6 +66,10 @@ interface MessageDao {
     @Query("SELECT * FROM messages WHERE status = 'sending' ORDER BY created_at ASC, id ASC")
     suspend fun sending(): List<MessageEntity>
 
+    /** Conversations that hold an outgoing message the server has not accepted (yet, or at all). */
+    @Query("SELECT DISTINCT conversation_id FROM messages WHERE status IN ('sending', 'send_failed')")
+    suspend fun conversationIdsWithUnsent(): List<String>
+
     /** The oldest message the server knows, the `before` cursor for the next older page. */
     @Query(
         "SELECT id FROM messages WHERE conversation_id = :conversationId " +

@@ -14,9 +14,7 @@ import net.sisyphos.app.data.db.MessageEntity
 import net.sisyphos.app.data.db.RunEntity
 import net.sisyphos.app.data.db.SisyphosDb
 import net.sisyphos.app.net.api.UploadDto
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.flow.SharingStarted
-import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.distinctUntilChanged
 
 /** [ChatBackend] over the real repositories and Room. */
 class RepositoryChatBackend(
@@ -25,7 +23,6 @@ class RepositoryChatBackend(
     private val modelsRepository: ModelsRepository,
     private val modelsState: ModelsState,
     private val db: SisyphosDb,
-    scope: CoroutineScope,
 ) : ChatBackend {
     override fun messages(conversationId: String): Flow<List<MessageEntity>> = chat.observe(conversationId)
 
@@ -36,8 +33,8 @@ class RepositoryChatBackend(
 
     override val models: StateFlow<List<ModelInfo>> get() = modelsState.models
 
-    override val defaultTextModel: StateFlow<String?> =
-        modelsState.defaults.map { it.first }.stateIn(scope, SharingStarted.Eagerly, null)
+    // A cold flow: it lives and dies with whoever collects it (the ViewModel), nothing is shared in an app scope.
+    override val defaultTextModel: Flow<String?> = modelsState.defaults.map { it.first }.distinctUntilChanged()
 
     override suspend fun refresh(conversationId: String) = chat.refresh(conversationId)
     override suspend fun loadOlder(conversationId: String) = chat.loadOlder(conversationId)

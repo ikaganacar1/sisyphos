@@ -1,7 +1,6 @@
 package net.sisyphos.app
 
 import android.content.Context
-import android.util.Log
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -221,7 +220,7 @@ class AppContainer(context: Context) {
             },
             appVersion = version,
             scope = session.scope,
-            log = { Log.d("EventsClient", it) },
+            log = { AppLog.d("EventsClient", it) },
             beforeConnect = { selectorReady.await() },
             certificateExpired = { chainStore.isDeviceExpired() },
         )

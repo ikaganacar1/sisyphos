@@ -51,6 +51,8 @@ class ConversationsRepository(
     private val runs: RunDao,
 ) {
     private val _nextCursor = MutableStateFlow<String?>(null)
+    private val createdSeq = java.util.concurrent.atomic.AtomicLong()
+    private val created = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
     /** The cursor of the next older page, or null when the list is complete (or not loaded yet). */
     val nextCursor: StateFlow<String?> = _nextCursor.asStateFlow()
@@ -59,7 +61,11 @@ class ConversationsRepository(
 
     /** Reloads the first page into Room and drops local rows the server no longer lists inside that window. */
     suspend fun refresh() {
+        val mark = createdSeq.get()
         val page = api.conversations()
+        // A conversation created here while the request was in flight is missing from the answer; it is not gone.
+        val createdSince = created.filterValues { it > mark }.keys
+        created.values.removeAll { it <= mark }
         tx.run {
             val fresh = page.items.map { it.toEntity() }
             conversations.upsertAll(fresh)
@@ -69,7 +75,9 @@ class ConversationsRepository(
             } else {
                 fresh.minOfOrNull { it.updatedAt }?.let { conversations.idsUpdatedSince(it) }.orEmpty()
             }
-            val gone = window.filterNot { it in listed }
+            // Never purge a conversation that holds a message the server has not accepted yet, or a new one.
+            val keep = messages.conversationIdsWithUnsent().toSet() + createdSince
+            val gone = window.filterNot { it in listed || it in keep }
             if (gone.isNotEmpty()) purge(gone)
         }
         _nextCursor.value = page.nextCursor
@@ -85,6 +93,7 @@ class ConversationsRepository(
 
     suspend fun create(title: String? = null, model: String? = null): ConversationEntity {
         val entity = api.createConversation(title, model).toEntity()
+        created[entity.id] = createdSeq.incrementAndGet()
         conversations.upsert(entity)
         return entity
     }

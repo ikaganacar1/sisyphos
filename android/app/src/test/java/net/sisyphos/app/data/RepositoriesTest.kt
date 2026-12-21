@@ -1,6 +1,7 @@
 package net.sisyphos.app.data
 
 import java.net.SocketTimeoutException
+import kotlinx.coroutines.async
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -228,6 +229,49 @@ class RepositoriesTest {
         assertEquals("/api/v1/conversations?cursor=CUR", server.takeRequest().path)
         assertNull(convs.nextCursor.value)
         assertTrue("older" in fakes.conversations.rows.value)
+    }
+
+    @Test
+    fun refreshKeepsConversationsWithUnsentMessages() = runTest {
+        fun conv(id: String) = net.sisyphos.app.data.db.ConversationEntity(id, id, null, "t", "2026-12-22")
+        fakes.conversations.upsertAll(listOf(conv("mine"), conv("failed"), conv("gone")))
+        fakes.messages.upsert(
+            net.sisyphos.app.data.db.MessageEntity("k1", "mine", "user", "x", LocalStatus.SENDING, null, createdAt = "t"),
+        )
+        fakes.messages.upsert(
+            net.sisyphos.app.data.db.MessageEntity("k2", "failed", "user", "x", LocalStatus.SEND_FAILED, null, createdAt = "t"),
+        )
+        server.enqueue(MockResponse().setBody("""{"items":[]}"""))
+        convs.refresh()
+        assertEquals(setOf("mine", "failed"), fakes.conversations.rows.value.keys)
+        assertTrue(fakes.messages.get("k1") != null)
+    }
+
+    @Test
+    fun refreshKeepsAConversationCreatedWhileItsRequestWasInFlight() = runTest {
+        // The list answer is produced before the server knows "new1"; creating it finishes before the refresh does.
+        server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse =
+                if (request.method == "GET") {
+                    MockResponse().setBody("""{"items":[]}""").setBodyDelay(500, java.util.concurrent.TimeUnit.MILLISECONDS)
+                } else {
+                    MockResponse().setResponseCode(201).setBody(
+                        """{"id":"new1","title":"t","created_at":"2026-12-22T10:00:00Z","updated_at":"2026-12-22T10:00:00Z"}""",
+                    )
+                }
+        }
+        val refresh = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).async { convs.refresh() }
+        Thread.sleep(150) // the GET is on its way
+        convs.create()
+        refresh.await()
+        assertTrue("new1" in fakes.conversations.rows.value)
+        // The next refresh no longer protects it: the server lists nothing, so it goes.
+        server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest) =
+                MockResponse().setBody("""{"items":[]}""")
+        }
+        convs.refresh()
+        assertTrue("new1" !in fakes.conversations.rows.value)
     }
 
     @Test
