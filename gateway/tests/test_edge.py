@@ -178,10 +178,10 @@ def test_body_limits(stack):
     with client(stack, stack["phone"]) as phone:
         too_big_json = phone.post("/api/v1/conversations", content=b"{" + b" " * (1024 * 1024) + b"}",
                                   headers={"Content-Type": "application/json"})
-        assert too_big_json.status_code == 413
+        assert too_big_json.status_code == 413 and too_big_json.json()["error"]["code"] == "too_large"
         too_big_upload = phone.post("/api/v1/uploads",
                                     files={"file": ("a.txt", b"x" * (21 * 1024 * 1024 + 1), "text/plain")})
-        assert too_big_upload.status_code == 413
+        assert too_big_upload.status_code == 413 and too_big_upload.json()["error"]["code"] == "too_large"
         fine_upload = phone.post("/api/v1/uploads",
                                  files={"file": ("b.txt", b"y" * (2 * 1024 * 1024), "text/plain")})
         assert fine_upload.status_code == 201
@@ -189,7 +189,32 @@ def test_body_limits(stack):
 
 def test_other_paths_and_old_tls_are_refused(stack):
     with client(stack, stack["phone"]) as phone:
-        assert phone.get("/").status_code == 404
+        missing = phone.get("/")
+        assert missing.status_code == 404 and missing.json()["error"]["code"] == "not_found"
     old = tls(stack, stack["phone"], maximum=ssl.TLSVersion.TLSv1_2)
     with pytest.raises(httpx.ConnectError):
         httpx.get(f"{stack['url']}/api/v1/hello", verify=old, timeout=10)
+
+
+def test_a_dead_gateway_gives_a_json_502(stack):
+    root = stack["root"]
+    paths = pki.PkiPaths(root / "pki")
+    for name in ("down-run", "down-log"):
+        (root / name).mkdir(exist_ok=True)
+    port = free_port()
+    conf = root / "nginx-down.conf"
+    conf.write_text(edge.render(TEMPLATE.read_text(), {
+        "USER_LINE": "", "RUN_DIR": str(root / "down-run"), "LOG_DIR": str(root / "down-log"),
+        "LISTEN": f"127.0.0.1:{port}", "GATEWAY_SOCKET": str(root / "run" / "missing.sock"),
+        "SERVER_CHAIN": str(paths.server_chain), "SERVER_KEY": str(paths.server_key),
+        "DEVICE_CA": str(paths.ca_cert)}))
+    nginx = [NGINX, "-e", str(root / "down-log" / "error.log"), "-p", str(root), "-c", str(conf)]
+    subprocess.run(nginx, check=True)
+    try:
+        wait(lambda: port_open(port))
+        with httpx.Client(base_url=f"https://127.0.0.1:{port}", verify=tls(stack, stack["phone"]),
+                          timeout=15) as phone:
+            response = phone.get("/api/v1/hello")
+        assert response.status_code == 502 and response.json()["error"]["code"] == "http_error"
+    finally:
+        subprocess.run([*nginx, "-s", "quit"], check=False)

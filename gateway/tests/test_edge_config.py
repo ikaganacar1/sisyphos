@@ -41,6 +41,22 @@ def test_every_proxied_location_writes_both_identity_headers():
     assert "client_header_timeout 10s;" in text
 
 
+def test_json_errors_worker_count_and_server_connection_cap():
+    text = TEMPLATE.read_text()
+    assert "worker_processes 2;" in text
+    assert re.search(r"(?m)^        limit_conn perip 50;$", text)
+    for line in ("error_page 404 = @not_found;", "error_page 413 = @too_large;", "error_page 429 = @rate_limited;",
+                 "error_page 502 503 504 = @gateway_down;"):
+        assert line in text
+    expected = {"not_found": ("404", "not_found"), "too_large": ("413", "too_large"),
+                "rate_limited": ("429", "http_error"), "gateway_down": ("502", "http_error")}
+    for name, (status, code) in expected.items():
+        body = re.search(rf"location @{name} \{{(.*?)\n        \}}", text, re.S).group(1)
+        assert "default_type application/json;" in body
+        assert f"return {status} '{{\"error\":{{\"code\":\"{code}\",\"message\":" in body
+    assert "proxy_intercept_errors" not in text
+
+
 @pytest.mark.skipif(NGINX is None, reason="nginx is not installed")
 def test_the_rendered_config_passes_nginx_t(tmp_path):
     paths = pki.PkiPaths(tmp_path / "pki")

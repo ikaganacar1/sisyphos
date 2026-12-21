@@ -1,3 +1,4 @@
+import os
 import re
 import subprocess
 from pathlib import Path
@@ -35,13 +36,55 @@ def test_the_edge_unit_and_the_install_script_agree():
     assert "GATEWAY_SOCKET=/run/sisyphos-gateway/gateway.sock" in script
 
 
-def test_the_install_script_treats_host_env_as_data_and_installs_only_committed_code():
+def test_the_install_script_refuses_without_root():
+    result = subprocess.run(["bash", str(SCRIPT)], capture_output=True, text=True, cwd="/")
+    assert result.returncode != 0 and "sudo" in result.stderr
+
+
+def test_root_never_runs_git_in_the_checkout():
     script = SCRIPT.read_text()
+    assert "safe.directory" not in script
+    assert not re.search(r"(?m)^\s*(?!as_owner)\S.*\bgit -C\b", script.replace("as_owner() {", ""))
+    assert "runuser -u \"$OWNER\"" in script and "env -i" in script
+    assert 'as_owner cat "$REPO/deploy/host.env"' in script
     assert not re.search(r"(?m)^\s*(source|\.)\s", script)  # host.env is never executed
-    assert "read_ip PUBLIC_IP" in script and "read_ip LAN_IP" in script
-    assert "git -C \"$REPO\" -c safe.directory=\"$REPO\" archive" in script
-    assert "status --porcelain -- gateway deploy" in script
-    assert "--no-build-isolation" in script and "pip\" check" in script
+
+
+def test_the_install_script_checks_itself_and_its_arguments_and_locks():
+    script = SCRIPT.read_text()
+    assert 'cmp -s - "$SCRIPT"' in script
+    assert "^[0-9a-f]{40}$" in script
+    assert "flock -n 9" in script
+    lock = re.search(r"(?m)^LOCK=(\S+)", script).group(1)
+    assert lock.startswith("/run/") and not lock.startswith("/run/lock")
+    assert script.rstrip().splitlines()[-1] == 'main "$@"; exit $?'
+
+
+def test_every_python_call_is_isolated_and_pip_uses_hashes():
+    script = SCRIPT.read_text()
+    calls = [line for line in script.splitlines()
+             if not line.lstrip().startswith("#") and re.search(r"(/usr/bin/python3|bin/python)\s", line)]
+    assert calls
+    for line in calls:
+        assert re.search(r"python3?\s+-I\b", line), line
+    assert "--only-binary=:all:" in script and "--require-hashes" in script
+    package = re.search(r"(?m)^.*pip install[^\n]*(?:\\\n[^\n]*)*\"\$SRC/gateway\"", script).group(0)
+    package = package[package.rindex("pip install"):]
+    assert "--no-index" in package and "--no-deps" in package and "--no-build-isolation" in package
+
+
+def test_nothing_is_replaced_before_the_new_config_is_tested():
+    script = SCRIPT.read_text()
+    switch = script.index('step "Switch')
+    assert script.index("nginx -t") < switch
+    assert script.index("sisyphos_gateway.pair init") < switch
+    assert script.index("nginx.conf.new") < script.index("nginx -t")
+    assert script.index('mv -T "$PREFIX/current.new"') > switch
+
+
+def test_the_logrotate_file_is_installed():
+    assert "/etc/logrotate.d/sisyphos-edge" in SCRIPT.read_text()
+    assert (ROOT / "deploy" / "logrotate" / "sisyphos-edge").is_file()
 
 
 def test_the_install_script_never_does_the_cutover():
@@ -50,8 +93,10 @@ def test_the_install_script_never_does_the_cutover():
         assert forbidden not in script
 
 
-def test_the_install_script_is_valid_bash():
-    subprocess.run(["bash", "-n", str(SCRIPT)], check=True)
+def test_the_scripts_are_valid_bash_and_executable():
+    for path in (SCRIPT, ROOT / "deploy" / "make-lock.sh"):
+        subprocess.run(["bash", "-n", str(path)], check=True)
+        assert os.access(path, os.X_OK)
 
 
 def test_the_host_env_example_uses_a_documentation_address():
@@ -59,9 +104,13 @@ def test_the_host_env_example_uses_a_documentation_address():
     assert "PUBLIC_IP=203.0.113.10" in text and "LAN_IP=10.10.10.10" in text
 
 
-def test_the_lock_pins_every_runtime_dependency_and_the_build_backend():
-    lock = (ROOT / "gateway" / "requirements.lock").read_text().replace("_", "-")
+def test_the_lock_is_hash_pinned_and_holds_only_runtime_packages():
+    lines = [line for line in (ROOT / "gateway" / "requirements.lock").read_text().splitlines() if line.strip()]
+    assert lines
+    for line in lines:
+        assert re.fullmatch(r"[A-Za-z0-9_.-]+==\S+( --hash=sha256:[0-9a-f]{64})+", line), line[:60]
+    lock = "\n".join(lines).replace("_", "-")
     for name in ("fastapi", "uvicorn", "httpx", "cryptography", "segno", "pillow", "pypdf", "pyyaml",
                  "python-multipart", "websockets", "setuptools"):
         assert re.search(rf"(?im)^{re.escape(name)}==", lock), name
-    assert not re.search(r"(?im)^(pytest|pip|sisyphos-gateway)\b", lock)
+    assert not re.search(r"(?im)^(pytest|pip|packaging|sisyphos-gateway)==", lock)
