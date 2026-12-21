@@ -18,13 +18,14 @@ TERMINAL_RUN_STATES = ("done", "error", "cancelled")
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS devices (
     id TEXT PRIMARY KEY,
-    name TEXT NOT NULL UNIQUE,
+    name TEXT NOT NULL,
     cert_sha256 TEXT NOT NULL UNIQUE,
     serial TEXT NOT NULL,
     created_at TEXT NOT NULL,
     last_seen_at TEXT,
     revoked_at TEXT
 );
+CREATE UNIQUE INDEX IF NOT EXISTS devices_active_name ON devices (name) WHERE revoked_at IS NULL;
 CREATE TABLE IF NOT EXISTS conversations (
     id TEXT PRIMARY KEY,
     title TEXT NOT NULL,
@@ -35,7 +36,8 @@ CREATE TABLE IF NOT EXISTS conversations (
 );
 CREATE INDEX IF NOT EXISTS conversations_updated ON conversations (updated_at DESC, id DESC);
 CREATE TABLE IF NOT EXISTS messages (
-    id TEXT PRIMARY KEY,
+    seq INTEGER PRIMARY KEY,
+    id TEXT NOT NULL UNIQUE,
     conversation_id TEXT NOT NULL REFERENCES conversations (id),
     role TEXT NOT NULL,
     text TEXT NOT NULL,
@@ -92,6 +94,7 @@ CREATE TABLE IF NOT EXISTS alerts (
     opened_at TEXT NOT NULL,
     resolved_at TEXT
 );
+CREATE UNIQUE INDEX IF NOT EXISTS alerts_open ON alerts (rule, subject) WHERE resolved_at IS NULL;
 """
 
 
@@ -109,6 +112,7 @@ class Store:
         self._conn = sqlite3.connect(path, check_same_thread=False, isolation_level=None, timeout=5)
         self._conn.row_factory = sqlite3.Row
         self._lock = threading.RLock()  # re-entrant: store methods run inside transaction()
+        self._depth = 0
         with self._lock:
             self._conn.execute("PRAGMA foreign_keys = ON")
             self._conn.executescript(SCHEMA)
@@ -120,13 +124,20 @@ class Store:
     def transaction(self):
         """Group several store calls into one atomic write. Keep the body synchronous (no await)."""
         with self._lock:
+            if self._depth:  # nested: join the outer transaction, which commits or rolls back
+                yield
+                return
             self._conn.execute("BEGIN IMMEDIATE")
+            self._depth = 1
             try:
                 yield
+                self._conn.execute("COMMIT")
             except BaseException:
-                self._conn.execute("ROLLBACK")
+                if self._conn.in_transaction:
+                    self._conn.execute("ROLLBACK")
                 raise
-            self._conn.execute("COMMIT")
+            finally:
+                self._depth = 0
 
     def _one(self, sql, params=()):
         with self._lock:
@@ -185,7 +196,9 @@ class Store:
 
     def list_conversations(self, cursor: str | None = None, limit: int = 30) -> tuple[list[dict], str | None]:
         if cursor:
-            updated_at, _, last_id = cursor.partition("|")
+            updated_at, separator, last_id = cursor.partition("|")
+            if not separator or not updated_at or not last_id:
+                raise ValueError("invalid cursor")
             rows = self._all(
                 "SELECT * FROM conversations WHERE deleted_at IS NULL "
                 "AND (updated_at < ? OR (updated_at = ? AND id < ?)) "
@@ -226,6 +239,7 @@ class Store:
     def _message(row: dict | None) -> dict | None:
         if row is None:
             return None
+        row.pop("seq", None)
         row["sources"] = json.loads(row["sources"])
         row["attachments"] = json.loads(row["attachments"])
         return row
@@ -254,8 +268,8 @@ class Store:
     def list_messages(self, conversation_id: str, before: str | None = None, limit: int = 50) -> list[dict]:
         query, params = "SELECT * FROM messages WHERE conversation_id = ?", [conversation_id]
         if before:
-            query += " AND rowid < (SELECT rowid FROM messages WHERE id = ?)"
-            params.append(before)
+            query += " AND rowid < (SELECT rowid FROM messages WHERE id = ? AND conversation_id = ?)"
+            params.extend([before, conversation_id])
         query += " ORDER BY rowid DESC LIMIT ?"
         params.append(limit)
         return [self._message(row) for row in reversed(self._all(query, params))]
@@ -375,9 +389,10 @@ class Store:
 
     def event_bounds(self) -> tuple[int, int]:
         """(lowest seq still stored, last seq ever assigned). Empty log → (high + 1, high)."""
-        sequence = self._one("SELECT seq FROM sqlite_sequence WHERE name = 'events'")
-        high = sequence["seq"] if sequence else 0
-        low = self._one("SELECT MIN(seq) AS low FROM events")["low"]
+        with self._lock:
+            sequence = self._one("SELECT seq FROM sqlite_sequence WHERE name = 'events'")
+            high = sequence["seq"] if sequence else 0
+            low = self._one("SELECT MIN(seq) AS low FROM events")["low"]
         return (low if low is not None else high + 1), high
 
     def prune_events(self, max_rows: int, max_days: int) -> None:
@@ -388,26 +403,28 @@ class Store:
     # Alerts
 
     def open_alert(self, rule: str, subject: str, level: str, title: str, body: str) -> dict | None:
-        if self._one("SELECT id FROM alerts WHERE rule = ? AND subject = ? AND resolved_at IS NULL",
-                     (rule, subject)):
-            return None
-        alert = {"id": new_id(), "rule": rule, "subject": subject, "level": level, "title": title,
-                 "body": body, "opened_at": utcnow(), "resolved_at": None}
-        self._exec(
-            "INSERT INTO alerts (id, rule, subject, level, title, body, opened_at, resolved_at) "
-            "VALUES (:id, :rule, :subject, :level, :title, :body, :opened_at, :resolved_at)",
-            alert,
-        )
-        return alert
+        with self.transaction():
+            if self._one("SELECT id FROM alerts WHERE rule = ? AND subject = ? AND resolved_at IS NULL",
+                         (rule, subject)):
+                return None
+            alert = {"id": new_id(), "rule": rule, "subject": subject, "level": level, "title": title,
+                     "body": body, "opened_at": utcnow(), "resolved_at": None}
+            self._exec(
+                "INSERT INTO alerts (id, rule, subject, level, title, body, opened_at, resolved_at) "
+                "VALUES (:id, :rule, :subject, :level, :title, :body, :opened_at, :resolved_at)",
+                alert,
+            )
+            return alert
 
     def resolve_alert(self, rule: str, subject: str) -> dict | None:
-        alert = self._one("SELECT * FROM alerts WHERE rule = ? AND subject = ? AND resolved_at IS NULL",
-                          (rule, subject))
-        if alert is None:
-            return None
-        alert["resolved_at"] = utcnow()
-        self._exec("UPDATE alerts SET resolved_at = ? WHERE id = ?", (alert["resolved_at"], alert["id"]))
-        return alert
+        with self.transaction():
+            alert = self._one("SELECT * FROM alerts WHERE rule = ? AND subject = ? AND resolved_at IS NULL",
+                              (rule, subject))
+            if alert is None:
+                return None
+            alert["resolved_at"] = utcnow()
+            self._exec("UPDATE alerts SET resolved_at = ? WHERE id = ?", (alert["resolved_at"], alert["id"]))
+            return alert
 
     def open_alerts(self) -> list[dict]:
         return self._all("SELECT * FROM alerts WHERE resolved_at IS NULL ORDER BY opened_at")

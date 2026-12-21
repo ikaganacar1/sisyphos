@@ -138,3 +138,77 @@ def test_alert_open_is_deduplicated(store):
     assert store.resolve_alert("gpu_hot", "gpu0")["resolved_at"] is not None
     assert store.resolve_alert("gpu_hot", "gpu0") is None
     assert store.open_alerts() == []
+
+
+def test_revoked_device_name_can_be_reused(store):
+    store.add_device("pixel", "aa" * 32, "01")
+    store.revoke_device("pixel")
+    again = store.add_device("pixel", "bb" * 32, "02")
+    assert again["name"] == "pixel"
+    with pytest.raises(sqlite3.IntegrityError):
+        store.add_device("pixel", "cc" * 32, "03")
+
+
+def test_conversation_pagination_with_tied_timestamps(store):
+    ids = {store.create_conversation(title=f"c{i}")["id"] for i in range(3)}
+    store._exec("UPDATE conversations SET updated_at = '2026-01-01T00:00:00.000Z'")
+    seen, cursor = [], None
+    for _ in range(10):
+        page, cursor = store.list_conversations(cursor, limit=1)
+        seen += [c["id"] for c in page]
+        if cursor is None:
+            break
+    assert cursor is None
+    assert sorted(seen) == sorted(ids)
+
+
+@pytest.mark.parametrize("cursor", ["no-separator", "2026-01-01T00:00:00.000Z|", "|abc"])
+def test_malformed_conversation_cursor_is_rejected(store, cursor):
+    with pytest.raises(ValueError):
+        store.list_conversations(cursor)
+
+
+def test_before_must_belong_to_the_conversation(store):
+    first = store.create_conversation()
+    other = store.create_conversation()
+    foreign = store.add_message(other["id"], "user", "x")
+    store.add_message(first["id"], "user", "y")
+    assert store.list_messages(first["id"], before="missing") == []
+    assert store.list_messages(first["id"], before=foreign["id"]) == []
+
+
+def test_message_dicts_do_not_expose_seq(store):
+    conversation = store.create_conversation()
+    message = store.add_message(conversation["id"], "user", "a")
+    assert "seq" not in store.get_message(message["id"])
+    assert "seq" not in store.list_messages(conversation["id"])[0]
+
+
+def test_rolled_back_event_leaves_no_trace(store):
+    with pytest.raises(RuntimeError):
+        with store.transaction():
+            store.append_event("t", {})
+            raise RuntimeError
+    assert store.event_bounds() == (1, 0)
+    assert store.append_event("t", {})["seq"] == 1
+
+
+def test_failing_commit_does_not_wedge_the_connection(store):
+    store._exec("PRAGMA foreign_keys = ON")
+    with pytest.raises(sqlite3.IntegrityError):
+        with store.transaction():
+            store._exec("PRAGMA defer_foreign_keys = ON")
+            store.add_message("no-such-conversation", "user", "x")
+    with store.transaction():
+        store.create_conversation(title="ok")
+    assert [c["title"] for c in store.list_conversations()[0]] == ["ok"]
+
+
+def test_database_refuses_second_open_alert(store):
+    store.open_alert("r", "s", "warning", "t", "b")
+    with pytest.raises(sqlite3.IntegrityError):
+        store._exec("INSERT INTO alerts (id, rule, subject, level, title, body, opened_at) "
+                    "VALUES ('x', 'r', 's', 'warning', 't', 'b', 'now')")
+    with store.transaction():
+        assert store.open_alert("r", "s", "warning", "t", "b") is None
+    assert len(store.open_alerts()) == 1
