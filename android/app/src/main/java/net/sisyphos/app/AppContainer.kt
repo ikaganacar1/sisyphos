@@ -1,0 +1,276 @@
+package net.sisyphos.app
+
+import android.content.Context
+import androidx.datastore.preferences.preferencesDataStore
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.getAndUpdate
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import net.sisyphos.app.data.AlertsState
+import net.sisyphos.app.data.ApiRestRefresher
+import net.sisyphos.app.data.ChatRepository
+import net.sisyphos.app.data.ConversationsRepository
+import net.sisyphos.app.data.ModelsRepository
+import net.sisyphos.app.data.ModelsState
+import net.sisyphos.app.data.MonitorRepository
+import net.sisyphos.app.data.RoomEventSink
+import net.sisyphos.app.data.Settings
+import net.sisyphos.app.data.db.RoomTransactionRunner
+import net.sisyphos.app.data.db.SisyphosDb
+import net.sisyphos.app.net.api.EndpointKind
+import net.sisyphos.app.net.api.EndpointSelector
+import net.sisyphos.app.net.api.RevocationInterceptor
+import net.sisyphos.app.net.api.SisyphosApi
+import net.sisyphos.app.net.events.ConnectionState
+import net.sisyphos.app.net.events.EventsClient
+import net.sisyphos.app.net.tls.AndroidKeyStoreProvider
+import net.sisyphos.app.net.tls.ChainStore
+import net.sisyphos.app.net.tls.KeyProvider
+import net.sisyphos.app.net.tls.PinnedTls
+import net.sisyphos.app.pairing.QrPayload
+import net.sisyphos.app.service.AndroidNotificationPoster
+import net.sisyphos.app.service.AppNotifier
+import net.sisyphos.app.service.ForegroundTracker
+import net.sisyphos.app.ui.chat.PreparedFile
+import okhttp3.Call
+import okhttp3.OkHttpClient
+import okhttp3.WebSocket
+import java.io.File
+
+private val Context.settingsStore by preferencesDataStore(name = "settings")
+
+/** A share that is ready for the new-chat screen: text for the draft or a file already prepared for upload. */
+sealed interface SharedContent {
+    data class Text(val text: String) : SharedContent
+    data class File(val file: PreparedFile) : SharedContent
+}
+
+/**
+ * Manual DI container; everything heavy is built lazily. What the UI uses:
+ * [conversations], [chat], [models], [monitor] (repositories), [modelsState], [alertsState] (in-memory live
+ * state), [connectionState], [settings], [foreground], [pendingConversationId], [paired] and [unpair].
+ */
+class AppContainer(context: Context) {
+    private val appContext = context.applicationContext
+    val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    val keyProvider: KeyProvider = AndroidKeyStoreProvider()
+    val chainStore = ChainStore(File(appContext.filesDir, "pki"))
+
+    /** True when both the device key and the issued chain are in place. */
+    val isPaired: Boolean
+        get() = chainStore.isPaired() && keyProvider.exists()
+
+    /**
+     * The pairing's background work scope (see [PairingSession]). The wipe runs here, before anything reads Room;
+     * a wipe that the previous process did not finish is completed first, together with the pairing it belongs to.
+     */
+    private val session = PairingSession(
+        owner = appScope,
+        flag = PrefsWipeFlag(appContext.getSharedPreferences("lifecycle", Context.MODE_PRIVATE)),
+        wipe = {
+            settings.clearPairing()
+            db.clearAllTables()
+        },
+    ).also {
+        if (PrefsWipeFlag(appContext.getSharedPreferences("lifecycle", Context.MODE_PRIVATE)).pending) {
+            chainStore.clear()
+            keyProvider.delete()
+            it.recover()
+        }
+    }
+
+    private val _paired = MutableStateFlow(isPaired)
+
+    /** Flips to true when a pairing finishes and to false on [unpair]. */
+    val paired: StateFlow<Boolean> = _paired.asStateFlow()
+
+    val settings: Settings by lazy { Settings(appContext.settingsStore) }
+    val foreground = ForegroundTracker()
+
+    /** A conversation a notification asked to open; the chat UI takes it with `consumePendingConversation()`. */
+    private val _pendingConversationId = MutableStateFlow<String?>(null)
+    val pendingConversationId: StateFlow<String?> = _pendingConversationId.asStateFlow()
+
+    fun requestOpenConversation(id: String?) {
+        _pendingConversationId.value = id
+    }
+
+    fun consumePendingConversation() {
+        _pendingConversationId.value = null
+    }
+
+    /** Something another app shared; the new-chat screen takes it with [consumeShare] (never sent by itself). */
+    private val _pendingShare = MutableStateFlow<SharedContent?>(null)
+    val pendingShare: StateFlow<SharedContent?> = _pendingShare.asStateFlow()
+
+    fun offerShare(content: SharedContent) {
+        _pendingShare.value = content
+    }
+
+    fun consumeShare(): SharedContent? = _pendingShare.getAndUpdate { null }
+
+    // ---- network ----
+
+    /**
+     * Configured from the stored endpoints by [loadSelector], which runs on IO at container start; nothing here
+     * blocks the calling thread. REST and the events client wait for [selectorReady].
+     */
+    val selector: EndpointSelector =
+        EndpointSelector(onWinner = { kind -> appScope.launch { settings.setLastEndpoint(kind.wire) } })
+
+    private val selectorReady: Deferred<Unit> = appScope.async(Dispatchers.IO) { loadSelector() }
+
+    private suspend fun loadSelector() {
+        val public = settings.publicEndpoint.first()
+        val lan = settings.lanEndpoint.first()
+        val last = settings.lastEndpoint.first()
+        if (public != null && lan != null) selector.configure(public, lan, EndpointKind.parse(last))
+    }
+
+    private var httpClient: OkHttpClient? = null
+
+    /** The pinned mTLS client; rebuilt after every pairing change because it captures the chain. */
+    @Synchronized
+    private fun http(): OkHttpClient = httpClient ?: PinnedTls.client(keyProvider, chainStore).newBuilder()
+        .addInterceptor(RevocationInterceptor { events.markNeedsPairing() })
+        .build().also { httpClient = it }
+
+    /** Detaches the client; the caller closes it with [closeHttp]. */
+    @Synchronized
+    private fun detachHttp(): OkHttpClient? = httpClient.also { httpClient = null }
+
+    /**
+     * Cancels the in-flight calls of [client] and closes its pooled connections. Call it off the main thread:
+     * closing a TLS connection writes close_notify (measured live: evictAll() on the main thread threw
+     * NetworkOnMainThreadException).
+     */
+    private fun closeHttp(client: OkHttpClient?) {
+        client ?: return
+        client.dispatcher.cancelAll()
+        client.connectionPool.evictAll()
+    }
+
+    /** Forgets the client; its calls and connections are closed off the main thread. */
+    private fun dropHttp() {
+        val old = detachHttp()
+        appScope.launch(Dispatchers.IO) { closeHttp(old) }
+    }
+
+    val api: SisyphosApi by lazy {
+        SisyphosApi(Call.Factory { http().newCall(it) }, { selectorReady.await(); selector.current() })
+    }
+
+    // ---- data ----
+
+    internal val db: SisyphosDb by lazy { SisyphosDb.open(appContext) }
+    private val tx by lazy { RoomTransactionRunner(db) }
+
+    val modelsState = ModelsState()
+    val alertsState = AlertsState()
+    val conversations: ConversationsRepository by lazy {
+        ConversationsRepository(api, tx, db.conversations(), db.messages(), db.runs())
+    }
+    val chat: ChatRepository by lazy {
+        ChatRepository(api, tx, db.conversations(), db.messages(), db.runs(), scope = session.scope)
+    }
+    val models: ModelsRepository by lazy { ModelsRepository(api, modelsState) }
+    val monitor: MonitorRepository by lazy { MonitorRepository(api, alertsState) }
+
+    // ---- events ----
+
+    private val notifier: AppNotifier by lazy {
+        val answers = settings.answerNotifications.stateIn(appScope, SharingStarted.Eagerly, true)
+        val alerts = settings.alertNotifications.stateIn(appScope, SharingStarted.Eagerly, true)
+        AppNotifier(
+            AndroidNotificationPoster(appContext),
+            isForeground = { foreground.isForeground },
+            answersEnabled = { answers.value },
+            alertsEnabled = { alerts.value },
+        )
+    }
+
+    private val sink: RoomEventSink by lazy {
+        RoomEventSink(
+            tx, db.messages(), db.runs(), db.sync(), ApiRestRefresher(api, conversations, chat, models, monitor),
+            modelsState, alertsState, notifier, session.scope,
+        )
+    }
+
+    val events: EventsClient by lazy {
+        val version = runCatching {
+            appContext.packageManager.getPackageInfo(appContext.packageName, 0).versionName
+        }.getOrNull() ?: "0"
+        EventsClient(
+            factory = WebSocket.Factory { request, listener -> http().newWebSocket(request, listener) },
+            selector = selector,
+            sink = sink,
+            latestSeq = { endpoint ->
+                SisyphosApi(Call.Factory { http().newCall(it) }, { endpoint.url }).hello().latestSeq
+            },
+            appVersion = version,
+            scope = session.scope,
+            log = { AppLog.d("EventsClient", it) },
+            beforeConnect = { selectorReady.await() },
+            certificateExpired = { chainStore.isDeviceExpired() },
+        )
+    }
+
+    val connectionState: StateFlow<ConnectionState> get() = events.state
+
+    // ---- pairing ----
+
+    /** Called by the pairing flow after the chain is stored (off the main thread). */
+    fun onPaired(payload: QrPayload) {
+        runBlocking {
+            session.awaitIdle()
+            settings.setEndpoints(payload.publicEndpoint, payload.lanEndpoint)
+            settings.setLastEndpoint(null)
+            settings.setDeviceName(payload.name)
+        }
+        selector.configure(payload.publicEndpoint, payload.lanEndpoint, null)
+        dropHttp()
+        events.acknowledgePairing()
+        _paired.value = true
+        session.scope.launch { chat.resumePending() }
+    }
+
+    /**
+     * Forgets the pairing: deletes the chain first (so `isPaired` flips at once), then the key, and closes the
+     * old session (see [PairingSession.close]): its background work is cancelled, in-flight calls of the old client
+     * are cancelled off the main thread, and only then the cache of the old server and the pairing settings are
+     * wiped. A "wipe pending" mark survives a process death and is finished at the next start.
+     */
+    @Synchronized
+    fun unpair() {
+        val oldClient = detachHttp()
+        session.close { closeHttp(oldClient) } // sets the persisted mark and cancels the work first
+        chainStore.clear()
+        keyProvider.delete()
+        _paired.value = false
+        events.acknowledgePairing()
+        selector.clear()
+        modelsState.clear()
+        alertsState.replaceAll(emptyList())
+    }
+
+    init {
+        if (isPaired) session.scope.launch { chat.resumePending() }
+        // A message left in `sending` is delivered whenever the connection comes up (it needs the server anyway).
+        appScope.launch {
+            events.state.collect { state ->
+                if (state is ConnectionState.Connected && _paired.value) session.scope.launch { chat.resumePending() }
+            }
+        }
+    }
+}

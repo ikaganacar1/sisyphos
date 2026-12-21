@@ -1,0 +1,258 @@
+package net.sisyphos.app.net.api
+
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+
+/** The one lenient JSON configuration of the app (A4): the contract grows backward-compatibly. */
+val ApiJson: Json = Json {
+    ignoreUnknownKeys = true
+    explicitNulls = false
+    coerceInputValues = true
+    encodeDefaults = true
+}
+
+// ---- Enum-like values: DTO fields stay Strings; these map them, unknown values to UNKNOWN (A4). ----
+
+enum class RunStage(val wire: String) {
+    QUEUED("queued"), LOADING_MODEL("loading_model"), SEARCHING("searching"), READING("reading"),
+    GENERATING("generating"), DONE("done"), ERROR("error"), CANCELLED("cancelled"), UNKNOWN("");
+
+    val isTerminal: Boolean get() = this == DONE || this == ERROR || this == CANCELLED
+
+    companion object {
+        fun parse(raw: String?): RunStage = entries.firstOrNull { it != UNKNOWN && it.wire == raw } ?: UNKNOWN
+    }
+}
+
+enum class RunState(val wire: String) {
+    QUEUED("queued"), RUNNING("running"), DONE("done"), ERROR("error"), CANCELLED("cancelled"), UNKNOWN("");
+
+    val isTerminal: Boolean get() = this == DONE || this == ERROR || this == CANCELLED
+
+    companion object {
+        fun parse(raw: String?): RunState = entries.firstOrNull { it != UNKNOWN && it.wire == raw } ?: UNKNOWN
+    }
+}
+
+enum class MessageStatus(val wire: String) {
+    PENDING("pending"), DONE("done"), ERROR("error"), CANCELLED("cancelled"), UNKNOWN("");
+
+    companion object {
+        fun parse(raw: String?): MessageStatus = entries.firstOrNull { it != UNKNOWN && it.wire == raw } ?: UNKNOWN
+    }
+}
+
+enum class ModelState(val wire: String) {
+    QUEUED("queued"), LOADING("loading"), READY("ready"), UNLOADING("unloading"), UNLOADED("unloaded"),
+    FAILED("failed"), UNKNOWN("unknown");
+
+    companion object {
+        fun parse(raw: String?): ModelState = entries.firstOrNull { it.wire == raw } ?: UNKNOWN
+    }
+}
+
+enum class ReadStatus(val wire: String) {
+    FULL("full"), SNIPPET("snippet"), UNKNOWN("");
+
+    companion object {
+        fun parse(raw: String?): ReadStatus = entries.firstOrNull { it != UNKNOWN && it.wire == raw } ?: UNKNOWN
+    }
+}
+
+enum class AlertLevel(val wire: String) {
+    WARNING("warning"), CRITICAL("critical"), UNKNOWN("");
+
+    companion object {
+        fun parse(raw: String?): AlertLevel = entries.firstOrNull { it != UNKNOWN && it.wire == raw } ?: UNKNOWN
+    }
+}
+
+// ---- Responses (spec §5.1) ----
+
+@Serializable
+data class Hello(
+    val server: String = "",
+    val version: String = "",
+    val protocol: Int = 0,
+    val device: String = "",
+    @SerialName("server_time") val serverTime: String = "",
+    @SerialName("latest_seq") val latestSeq: Long = 0,
+)
+
+@Serializable
+data class ConversationDto(
+    val id: String,
+    val title: String = "",
+    val model: String? = null,
+    @SerialName("created_at") val createdAt: String = "",
+    @SerialName("updated_at") val updatedAt: String = "",
+)
+
+@Serializable
+data class ConversationPage(
+    val items: List<ConversationDto> = emptyList(),
+    @SerialName("next_cursor") val nextCursor: String? = null,
+)
+
+@Serializable
+data class ErrorInfo(val code: String = "", val message: String = "")
+
+@Serializable
+data class SourceDto(
+    val n: Int = 0,
+    val title: String = "",
+    val url: String = "",
+    val domain: String = "",
+    val published: String? = null,
+    @SerialName("read_status") val readStatus: String = "",
+) {
+    val readStatusValue: ReadStatus get() = ReadStatus.parse(readStatus)
+}
+
+@Serializable
+data class MessageDto(
+    val id: String,
+    val role: String = "",
+    val text: String = "",
+    @SerialName("text_length") val textLength: Int = 0,
+    val model: String? = null,
+    val status: String = "",
+    val sources: List<SourceDto> = emptyList(),
+    /** Upload ids; the server stores and returns the ids of the uploads of the turn. */
+    val attachments: List<String> = emptyList(),
+    @SerialName("created_at") val createdAt: String = "",
+    @SerialName("run_id") val runId: String? = null,
+    val error: ErrorInfo? = null,
+) {
+    val statusValue: MessageStatus get() = MessageStatus.parse(status)
+}
+
+@Serializable
+data class ConversationDetail(
+    val conversation: ConversationDto,
+    val messages: List<MessageDto> = emptyList(),
+    @SerialName("has_more") val hasMore: Boolean = false,
+)
+
+@Serializable
+data class RunDto(
+    val id: String,
+    @SerialName("conversation_id") val conversationId: String = "",
+    @SerialName("user_message_id") val userMessageId: String = "",
+    @SerialName("assistant_message_id") val assistantMessageId: String = "",
+    val model: String? = null,
+    val state: String = "",
+    val stage: String = "",
+    @SerialName("text_so_far") val textSoFar: String = "",
+    @SerialName("text_length") val textLength: Int = 0,
+    @SerialName("finish_reason") val finishReason: String? = null,
+    val sources: List<SourceDto> = emptyList(),
+    val error: ErrorInfo? = null,
+) {
+    val stateValue: RunState get() = RunState.parse(state)
+    val stageValue: RunStage get() = RunStage.parse(stage)
+}
+
+@Serializable
+data class UploadDto(
+    @SerialName("upload_id") val uploadId: String,
+    val kind: String = "",
+    val pages: Int? = null,
+    val chars: Int? = null,
+)
+
+@Serializable
+data class ModelCapabilities(val text: Boolean = true, val vision: Boolean = false)
+
+@Serializable
+data class ModelLoading(
+    val stage: String = "",
+    @SerialName("elapsed_s") val elapsedS: Double = 0.0,
+)
+
+@Serializable
+data class ModelDto(
+    val name: String,
+    val backend: String = "",
+    val capabilities: ModelCapabilities = ModelCapabilities(),
+    val verified: Boolean = false,
+    val state: String = "",
+    @SerialName("tuning_active") val tuningActive: Boolean = false,
+    val loading: ModelLoading? = null,
+) {
+    val stateValue: ModelState get() = ModelState.parse(state)
+}
+
+@Serializable
+data class ModelsResponse(
+    val items: List<ModelDto> = emptyList(),
+    @SerialName("default_text") val defaultText: String? = null,
+    @SerialName("default_vision") val defaultVision: String? = null,
+)
+
+@Serializable
+data class GpuDto(
+    val index: Int = 0,
+    val name: String? = null,
+    @SerialName("temp_c") val tempC: Double? = null,
+    @SerialName("mem_used_mib") val memUsedMib: Double? = null,
+    @SerialName("mem_total_mib") val memTotalMib: Double? = null,
+    @SerialName("util_pct") val utilPct: Double? = null,
+    @SerialName("power_w") val powerW: Double? = null,
+)
+
+@Serializable
+data class RunningModel(val model: String = "", val state: String = "") {
+    val stateValue: ModelState get() = ModelState.parse(state)
+}
+
+@Serializable
+data class AlertDto(
+    @SerialName("alert_id") val alertId: String,
+    val level: String = "",
+    val title: String = "",
+    val body: String = "",
+    val rule: String? = null,
+    val subject: String? = null,
+    @SerialName("opened_at") val openedAt: String? = null,
+    @SerialName("resolved_at") val resolvedAt: String? = null,
+) {
+    val levelValue: AlertLevel get() = AlertLevel.parse(level)
+}
+
+@Serializable
+data class MonitorSnapshot(
+    val gpus: List<GpuDto> = emptyList(),
+    val running: List<RunningModel> = emptyList(),
+    @SerialName("gateway_inflight") val gatewayInflight: Int = 0,
+    @SerialName("router_online") val routerOnline: Boolean = false,
+    @SerialName("disk_free_bytes") val diskFreeBytes: Long? = null,
+    val alerts: List<AlertDto> = emptyList(),
+    /** Null before the first sampling: "not known yet". */
+    @SerialName("sampled_at") val sampledAt: String? = null,
+)
+
+// ---- Requests ----
+
+@Serializable
+data class CreateConversationRequest(val title: String? = null, val model: String? = null)
+
+@Serializable
+data class PatchConversationRequest(val title: String? = null, val model: String? = null)
+
+@Serializable
+data class PostMessageRequest(
+    @SerialName("client_msg_id") val clientMsgId: String,
+    val text: String,
+    val model: String? = null,
+    val web: Boolean = false,
+    val attachments: List<String> = emptyList(),
+)
+
+@Serializable
+data class PostMessageResponse(
+    @SerialName("run_id") val runId: String,
+    @SerialName("user_message_id") val userMessageId: String,
+    @SerialName("assistant_message_id") val assistantMessageId: String,
+)

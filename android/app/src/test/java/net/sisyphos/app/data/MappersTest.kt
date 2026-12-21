@@ -1,0 +1,51 @@
+package net.sisyphos.app.data
+
+import net.sisyphos.app.data.db.MessageEntity
+import net.sisyphos.app.net.api.MessageDto
+import net.sisyphos.app.net.api.SourceDto
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class MappersTest {
+    private val source = SourceDto(n = 1, title = "t", url = "https://x.example/", domain = "x.example")
+
+    private fun local(status: String, text: String, sources: List<SourceDto> = emptyList()) = MessageEntity(
+        "a1", "c1", "assistant", text, status, "m", sourcesJson = encodeSources(sources), runId = "r1",
+        createdAt = "2026-12-22T10:00:00Z", finishReason = "stop",
+    )
+
+    private fun remote(status: String, text: String, sources: List<SourceDto> = emptyList()) = MessageDto(
+        id = "a1", role = "assistant", text = text, status = status, runId = "r1",
+        createdAt = "2026-12-22T10:00:00Z", sources = sources,
+    )
+
+    @Test
+    fun aStaleSnapshotNeverTurnsAFinishedAnswerBackIntoPending() {
+        for (terminal in listOf("done", "error", "cancelled")) {
+            val existing = local(terminal, "tam metin", listOf(source))
+            val merged = remote("pending", "tam", emptyList()).toEntity("c1", existing)
+            assertEquals(existing, merged)
+        }
+    }
+
+    @Test
+    fun aFinishedSnapshotStillOverwritesAPendingAnswer() {
+        val merged = remote("done", "son", listOf(source)).toEntity("c1", local("pending", "so"))
+        assertEquals("done", merged.status)
+        assertEquals("son", merged.text)
+        assertEquals(1, decodeSources(merged.sourcesJson).size)
+    }
+
+    @Test
+    fun whilePendingTheLongerTextAndNonEmptySourcesWin() {
+        val merged = remote("pending", "kı", emptyList()).toEntity("c1", local("pending", "kısmi metin", listOf(source)))
+        assertEquals("kısmi metin", merged.text)
+        assertEquals(listOf(source), decodeSources(merged.sourcesJson))
+        // newer remote sources do replace
+        val other = source.copy(title = "new")
+        val replaced = remote("pending", "kısmi metin uzun", listOf(other)).toEntity("c1", local("pending", "kısmi"))
+        assertEquals("kısmi metin uzun", replaced.text)
+        assertTrue(decodeSources(replaced.sourcesJson).single().title == "new")
+    }
+}

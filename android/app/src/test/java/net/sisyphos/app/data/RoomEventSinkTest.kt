@@ -1,0 +1,356 @@
+package net.sisyphos.app.data
+
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.runTest
+import net.sisyphos.app.data.db.MessageEntity
+import net.sisyphos.app.data.db.RunEntity
+import net.sisyphos.app.net.api.AlertLevel
+import net.sisyphos.app.net.api.ApiException
+import net.sisyphos.app.net.api.ModelState
+import net.sisyphos.app.net.api.RunDto
+import net.sisyphos.app.net.events.EventEnvelope
+import net.sisyphos.app.net.events.RunErrorData
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class RoomEventSinkTest {
+    private val smile = "\uD83D\uDE00"
+    private val fakes = Fakes()
+    private val refresher = FakeRefresher()
+    private val models = ModelsState()
+    private val alerts = AlertsState()
+    private val finished = mutableListOf<Pair<String?, RunErrorData?>>()
+    private val raised = mutableListOf<ActiveAlert>()
+    private val resolved = mutableListOf<String>()
+    private lateinit var sink: RoomEventSink
+
+    private val notifier = object : EventNotifier {
+        override fun onAlert(alert: ActiveAlert) {
+            raised += alert
+        }
+
+        override fun onAlertResolved(alertId: String) {
+            resolved += alertId
+        }
+
+        override fun onRunFinished(conversationId: String?, assistantMessageId: String, error: RunErrorData?) {
+            finished += conversationId to error
+        }
+    }
+
+    @Before
+    fun setUp() {
+        val scope = TestScope(UnconfinedTestDispatcher())
+        sink = RoomEventSink(
+            fakes.tx, fakes.messages, fakes.runs, fakes.sync, refresher, models, alerts, notifier, scope,
+        )
+    }
+
+    private fun envelope(seq: Long, type: String, data: String) =
+        EventEnvelope.parse("""{"seq":$seq,"ts":"2026-12-22T10:00:00Z","type":"$type","data":$data}""")
+
+    private suspend fun feed(seq: Long, type: String, data: String) {
+        val env = envelope(seq, type, data)
+        sink.apply(env, env.decode())
+    }
+
+    private suspend fun seedAnswer(text: String = "", status: String = "pending") {
+        fakes.messages.upsert(
+            MessageEntity("a1", "c1", "assistant", text, status, "m", runId = "r1", createdAt = "2026-12-22T10:00:00Z"),
+        )
+        fakes.runs.upsert(RunEntity("r1", "c1", "a1", "queued", "", "queued"))
+    }
+
+    private fun quote(s: String) = "\"" + s.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
+
+    private suspend fun feedDelta(seq: Long, offset: Int, text: String) =
+        feed(
+            seq, "run.delta",
+            """{"run_id":"r1","assistant_message_id":"a1","offset":$offset,"text":${quote(text)}}""",
+        )
+
+    @Test
+    fun aStatusThatOutrunsThePostAnswerIsKeptInAShadowRun() = runTest {
+        // measured live: an image message's queued/loading_model events arrived before the 202 created any row
+        feed(1, "run.status", """{"run_id":"r1","assistant_message_id":"a1","stage":"queued","detail":"Fotoğraf için q kullanılacak."}""")
+        feed(2, "run.status", """{"run_id":"r1","assistant_message_id":"a1","stage":"loading_model","detail":"Model yükleniyor."}""")
+        val shadow = fakes.runs.get("r1")!!
+        assertEquals("loading_model", shadow.stage)
+        assertEquals("running", shadow.state)
+        assertEquals("", shadow.conversationId) // the POST answer fills it in
+        assertEquals("a1", shadow.assistantMessageId)
+    }
+
+    @Test
+    fun deltasMergeInCodePointsAndAdvanceLastSeq() = runTest {
+        seedAnswer()
+        feedDelta(1, 0, "a$smile")
+        feedDelta(2, 2, "b")
+        assertEquals("a${smile}b", fakes.messages.get("a1")!!.text)
+        assertEquals(2L, sink.lastSeq())
+    }
+
+    @Test
+    fun overlappingAndReplayedDeltasAreIdempotent() = runTest {
+        seedAnswer()
+        feedDelta(1, 0, "hello")
+        feedDelta(2, 3, "lo world") // overlaps two code points
+        assertEquals("hello world", fakes.messages.get("a1")!!.text)
+        feedDelta(2, 3, "lo world BAD") // same seq again: ignored entirely
+        assertEquals("hello world", fakes.messages.get("a1")!!.text)
+        feedDelta(1, 0, "hello") // an older seq
+        assertEquals(2L, sink.lastSeq())
+    }
+
+    @Test
+    fun aGapFetchesTheRunAndContinues() = runTest {
+        seedAnswer("ab")
+        refresher.run = RunDto("r1", textSoFar = "abcd${smile}")
+        feedDelta(5, 5, "ef") // local length 2, saved text has 5 code points: offset 5 now fits
+        assertEquals(listOf("run:r1"), refresher.calls)
+        assertEquals("abcd${smile}ef", fakes.messages.get("a1")!!.text)
+        assertEquals(5L, sink.lastSeq())
+    }
+
+    @Test
+    fun aGapThatTheSavedTextAlreadyCoversKeepsTheSavedText() = runTest {
+        seedAnswer("ab")
+        refresher.run = RunDto("r1", textSoFar = "abcdef")
+        feedDelta(5, 4, "ef")
+        assertEquals("abcdef", fakes.messages.get("a1")!!.text)
+    }
+
+    @Test
+    fun aFailedResyncReadLeavesLastSeqAlone() = runTest {
+        seedAnswer("ab")
+        refresher.failFetch = java.io.IOException("offline")
+        try {
+            feedDelta(5, 9, "x")
+            throw AssertionError("expected the IOException to propagate")
+        } catch (_: java.io.IOException) {
+        }
+        assertNull(sink.lastSeq())
+        assertEquals("ab", fakes.messages.get("a1")!!.text)
+    }
+
+    @Test
+    fun aVanishedRunIsSkippedButTheSeqAdvances() = runTest {
+        seedAnswer("ab")
+        refresher.failFetch = ApiException(404, "run_not_found", "yok")
+        feedDelta(5, 9, "x")
+        assertEquals("ab", fakes.messages.get("a1")!!.text)
+        assertEquals(5L, sink.lastSeq())
+    }
+
+    @Test
+    fun deltaForAnUnknownMessageOnlyAdvancesTheSeq() = runTest {
+        feedDelta(3, 0, "x")
+        assertNull(fakes.messages.get("a1"))
+        assertEquals(3L, sink.lastSeq())
+    }
+
+    @Test
+    fun statusUpdatesTheRunAndSourcesTheMessage() = runTest {
+        seedAnswer()
+        feed(1, "run.status", """{"run_id":"r1","assistant_message_id":"a1","stage":"searching","detail":"web"}""")
+        assertEquals("searching", fakes.runs.get("r1")!!.stage)
+        assertEquals("web", fakes.runs.get("r1")!!.detail)
+        assertEquals("running", fakes.runs.get("r1")!!.state)
+        feed(
+            2, "run.sources",
+            """{"run_id":"r1","assistant_message_id":"a1","sources":""" +
+                """[{"n":1,"title":"T","url":"https://x.test/","domain":"x.test","read_status":"full"}]}""",
+        )
+        val sources = decodeSources(fakes.messages.get("a1")!!.sourcesJson)
+        assertEquals(1, sources.size)
+        assertEquals("x.test", sources[0].domain)
+    }
+
+    @Test
+    fun doneSetsStatusKeepsFinishReasonAndRefreshes() = runTest {
+        seedAnswer("partial")
+        refresher.open = "c1"
+        feed(1, "run.done", """{"run_id":"r1","assistant_message_id":"a1","usage":null,"finish_reason":"length"}""")
+        val m = fakes.messages.get("a1")!!
+        assertEquals("done", m.status)
+        assertEquals("length", m.finishReason)
+        assertEquals("done", fakes.runs.get("r1")!!.state)
+        assertEquals("done", fakes.runs.get("r1")!!.stage)
+        assertTrue("conv:c1" in refresher.calls)
+        assertTrue("models" in refresher.calls)
+        assertEquals(listOf<Pair<String?, RunErrorData?>>("c1" to null), finished)
+    }
+
+    @Test
+    fun errorAndCancelSetTheStatusAndTheError() = runTest {
+        seedAnswer("partial")
+        feed(
+            1, "run.error",
+            """{"run_id":"r1","assistant_message_id":"a1","code":"stream_interrupted","message":"x"}""",
+        )
+        var m = fakes.messages.get("a1")!!
+        assertEquals("error", m.status)
+        assertEquals("stream_interrupted", m.errorCode)
+        assertEquals("partial", m.text)
+        assertEquals("error", fakes.runs.get("r1")!!.state)
+
+        seedAnswer("x")
+        feed(2, "run.error", """{"run_id":"r1","assistant_message_id":"a1","code":"cancelled","message":"İptal"}""")
+        m = fakes.messages.get("a1")!!
+        assertEquals("cancelled", m.status)
+        assertEquals("cancelled", fakes.runs.get("r1")!!.state)
+        assertEquals("cancelled", finished.last().second!!.code)
+    }
+
+    @Test
+    fun runEndingForAnUnknownMessageRefreshesTheOpenConversation() = runTest {
+        refresher.open = "c9"
+        feed(1, "run.done", """{"run_id":"rX","assistant_message_id":"aX","finish_reason":"stop"}""")
+        assertTrue("conv:c9" in refresher.calls)
+        assertEquals(1L, sink.lastSeq())
+    }
+
+    @Test
+    fun conversationUpdatedRefreshesThatConversation() = runTest {
+        feed(1, "conversation.updated", """{"conversation_id":"c2"}""")
+        assertEquals(listOf("conv:c2"), refresher.calls)
+    }
+
+    @Test
+    fun modelEventsGoToTheInMemoryState() = runTest {
+        feed(1, "model.state", """{"name":"qwen","state":"loading"}""")
+        assertEquals(ModelState.LOADING, models.models.value.single().state)
+        feed(2, "model.loading", """{"name":"qwen","state":"loading","stage":"Ağırlıklar okunuyor","elapsed_s":4.5}""")
+        assertEquals("Ağırlıklar okunuyor", models.models.value.single().loadingStage)
+        feed(3, "model.state", """{"name":"qwen","state":"ready"}""")
+        val m = models.models.value.single()
+        assertEquals(ModelState.READY, m.state)
+        assertNull(m.loadingStage)
+        assertTrue("models" in refresher.calls)
+        assertEquals(3L, sink.lastSeq())
+    }
+
+    @Test
+    fun alertsGoToTheInMemoryStateAndTheNotifier() = runTest {
+        feed(1, "monitor.alert", """{"alert_id":"al1","level":"critical","title":"GPU sıcak","body":"91 C"}""")
+        assertEquals(listOf("al1"), alerts.alerts.value.map { it.id })
+        assertEquals(AlertLevel.CRITICAL, raised.single().level)
+        feed(2, "monitor.resolved", """{"alert_id":"al1","level":"critical","title":"GPU sıcak","body":""}""")
+        assertTrue(alerts.alerts.value.isEmpty())
+        assertEquals(listOf("al1"), resolved)
+    }
+
+    @Test
+    fun unknownEventsAndToolProposalsOnlyAdvanceTheSeq() = runTest {
+        feed(7, "tool.proposal", """{"proposal_id":"p1"}""")
+        feed(8, "future.thing", "{}")
+        assertEquals(8L, sink.lastSeq())
+        assertTrue(fakes.messages.rows.value.isEmpty())
+    }
+
+    @Test
+    fun syncResetJumpsToLatestSeqAndReloads() = runTest {
+        refresher.open = "c1"
+        feed(1, "run.status", """{"run_id":"r1","assistant_message_id":"a1","stage":"queued","detail":""}""")
+        feed(2, "sync.reset", """{"latest_seq":900}""")
+        assertEquals(900L, sink.lastSeq())
+        assertEquals(listOf("list", "conv:c1", "models", "alerts"), refresher.calls)
+        sink.reset(1000)
+        assertEquals(1000L, sink.lastSeq())
+    }
+
+    @Test
+    fun aThrowingEventLeavesNoPartialWrite() = runTest {
+        seedAnswer("ab")
+        val before = fakes.messages.rows.value
+        refresher.failFetch = java.io.IOException("x")
+        runCatching { feedDelta(4, 9, "z") }
+        assertFalse(fakes.sync.value == 4L)
+        assertEquals(before, fakes.messages.rows.value)
+    }
+
+    // ---- findings 3, 4 (events that outrun the 202, lost gaps) ----
+
+    @Test
+    fun sourcesAndDeltasForAnUnknownMessageLeaveAShadowRunForCommit() = runTest {
+        feed(1, "run.sources", """{"run_id":"r9","assistant_message_id":"a9","sources":[]}""")
+        val run = fakes.runs.get("r9")!!
+        assertEquals("", run.conversationId)
+        assertEquals("running", run.state)
+        feed(2, "run.delta", """{"run_id":"r8","assistant_message_id":"a8","offset":0,"text":"x"}""")
+        assertEquals("", fakes.runs.get("r8")!!.conversationId)
+        assertEquals(2L, sink.lastSeq())
+        assertTrue(refresher.calls.none { it == "conv:" })
+    }
+
+    @Test
+    fun doneAndErrorForAnUnknownRunWriteATerminalShadowAndNeverRefreshABlankConversation() = runTest {
+        feed(1, "run.done", """{"run_id":"r9","assistant_message_id":"a9","finish_reason":"stop"}""")
+        assertEquals("done", fakes.runs.get("r9")!!.state)
+        assertEquals("", fakes.runs.get("r9")!!.conversationId)
+        feed(2, "run.error", """{"run_id":"r8","assistant_message_id":"a8","code":"boom","message":"x"}""")
+        assertEquals("error", fakes.runs.get("r8")!!.state)
+        feed(3, "run.error", """{"run_id":"r7","assistant_message_id":"a7","code":"cancelled","message":""}""")
+        assertEquals("cancelled", fakes.runs.get("r7")!!.state)
+        assertTrue(refresher.calls.none { it == "conv:" })
+        assertEquals(listOf<String?>(null, null, null), finished.map { it.first })
+    }
+
+    @Test
+    fun aLateStatusDoesNotReviveAFinishedShadowRun() = runTest {
+        feed(1, "run.done", """{"run_id":"r9","assistant_message_id":"a9"}""")
+        feed(2, "run.status", """{"run_id":"r9","assistant_message_id":"a9","stage":"generating","detail":""}""")
+        assertEquals("done", fakes.runs.get("r9")!!.state)
+    }
+
+    @Test
+    fun aFailedReloadAfterSyncResetKeepsTheFlagAndTheNextConnectRepeatsIt() = runTest {
+        refresher.open = "c1"
+        refresher.failList = java.io.IOException("offline")
+        sink.reset(500)
+        assertEquals(500L, sink.lastSeq())
+        assertTrue(fakes.sync.needsResync)
+        // events that arrive meanwhile advance the cursor but keep the flag
+        feed(501, "conversation.updated", """{"conversation_id":"c1"}""")
+        assertTrue(fakes.sync.needsResync)
+        refresher.failList = null
+        refresher.calls.clear()
+        sink.onConnected()
+        assertEquals(listOf("list", "conv:c1", "models", "alerts"), refresher.calls)
+        assertFalse(fakes.sync.needsResync)
+        refresher.calls.clear()
+        sink.onConnected() // nothing left to do
+        assertTrue(refresher.calls.isEmpty())
+    }
+
+    @Test
+    fun syncResetReloadsTheConversationsOfRunsThatWereStillActive() = runTest {
+        fakes.runs.upsert(RunEntity("r5", "c5", "a5", "generating", "", "running"))
+        refresher.open = "c1"
+        sink.reset(10)
+        assertEquals(listOf("list", "conv:c1", "conv:c5", "models", "alerts"), refresher.calls)
+    }
+
+    @Test
+    fun aDeltaGapWhoseRunIsGoneSchedulesAConversationReload() = runTest {
+        seedAnswer("ab")
+        refresher.failFetch = ApiException(404, "run_not_found", "x")
+        feedDelta(4, 9, "z")
+        assertEquals(listOf("run:r1", "conv:c1"), refresher.calls)
+        assertEquals(4L, sink.lastSeq())
+    }
+
+    @Test
+    fun anEmptyLogIsARealCursorAndNotFirstRun() = runTest {
+        assertNull(sink.lastSeq())
+        sink.reset(0)
+        assertEquals(0L, sink.lastSeq())
+    }
+}
