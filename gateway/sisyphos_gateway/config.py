@@ -1,0 +1,37 @@
+import os
+from dataclasses import dataclass
+from pathlib import Path
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+
+
+@dataclass(frozen=True)
+class Settings:
+    state_dir: Path
+    upstream_url: str = "http://127.0.0.1:11435"
+    capabilities_file: Path = PROJECT_ROOT / "capabilities.yaml"
+    model_disk: Path = Path("/mnt/2tb_ssd/gguf_models")
+    max_upload_bytes: int = 20 * 1024 * 1024
+    event_max_rows: int = 50_000
+    event_max_days: int = 7
+    monitor_interval: float = 10.0
+    auth_cache_seconds: float = 5.0
+    ws_recheck_seconds: float = 30.0
+    busy_retry_seconds: float = 5.0
+    busy_retry_limit: int = 12
+
+    @property
+    def db_path(self) -> Path:
+        return self.state_dir / "gateway.sqlite"
+
+    @property
+    def uploads_dir(self) -> Path:
+        return self.state_dir / "uploads"
+
+    @classmethod
+    def from_env(cls) -> "Settings":
+        return cls(
+            state_dir=Path(os.getenv("SISYPHOS_STATE", "/var/lib/sisyphos-gateway")),
+            upstream_url=os.getenv("SISYPHOS_UPSTREAM", "http://127.0.0.1:11435"),
+            model_disk=Path(os.getenv("SISYPHOS_MODEL_DISK", "/mnt/2tb_ssd/gguf_models")),
+        )

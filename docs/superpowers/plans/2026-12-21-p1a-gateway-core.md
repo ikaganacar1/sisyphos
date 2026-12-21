@@ -278,6 +278,16 @@ def test_device_lookup_and_revoke(store):
     assert store.revoke_device("pixel") is False
 
 
+def test_transaction_commits_or_rolls_back(store):
+    with store.transaction():
+        store.create_conversation(title="kalır")
+    with pytest.raises(RuntimeError):
+        with store.transaction():
+            store.create_conversation(title="gider")
+            raise RuntimeError
+    assert [c["title"] for c in store.list_conversations()[0]] == ["kalır"]
+
+
 def test_new_conversation_has_default_title(store):
     assert store.create_conversation()["title"] == DEFAULT_TITLE
 
@@ -343,6 +353,7 @@ Rollback journal (not WAL): see the WAL note in Sisyphos-Deep-Research.md §8.
 import json
 import sqlite3
 import threading
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -444,13 +455,25 @@ class Store:
         path.parent.mkdir(parents=True, exist_ok=True)
         self._conn = sqlite3.connect(path, check_same_thread=False, isolation_level=None, timeout=5)
         self._conn.row_factory = sqlite3.Row
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()  # re-entrant: store methods run inside transaction()
         with self._lock:
             self._conn.execute("PRAGMA foreign_keys = ON")
             self._conn.executescript(SCHEMA)
 
     def close(self) -> None:
         self._conn.close()
+
+    @contextmanager
+    def transaction(self):
+        """Group several store calls into one atomic write. Keep the body synchronous (no await)."""
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                yield
+            except BaseException:
+                self._conn.execute("ROLLBACK")
+                raise
+            self._conn.execute("COMMIT")
 
     def _one(self, sql, params=()):
         with self._lock:
@@ -604,7 +627,7 @@ class Store:
 - [ ] **Step 5: Run the tests**
 
 Run: `.venv/bin/pytest tests/test_store.py -q`
-Expected: `7 passed`
+Expected: `8 passed`
 
 - [ ] **Step 6: Commit**
 
@@ -836,7 +859,7 @@ Append inside `class Store` in `gateway/sisyphos_gateway/store.py`:
 - [ ] **Step 4: Run the tests**
 
 Run: `.venv/bin/pytest tests/test_store.py -q`
-Expected: `12 passed`
+Expected: `13 passed`
 
 - [ ] **Step 5: Commit**
 
@@ -1033,7 +1056,9 @@ git commit -m "gateway: authenticate devices by forwarded client certificate" -m
 
 ### Task 5: Event bus (log, fan-out, replay rules)
 
-Replay rules (spec §5.2): `last_seq == high` → nothing to send. `last_seq > high` or older than the oldest stored event → `None`, which the WebSocket turns into `sync.reset`. A subscriber whose queue fills up is dropped and marked `overflowed`, and its socket is closed so the phone reconnects and replays.
+Replay rules (spec §5.2): `last_seq == high` → nothing to send. `last_seq > high`, older than the oldest stored event, or more than `max_rows` behind → `None`, which the WebSocket turns into `sync.reset`. The last rule matters because pruning runs hourly, so between prunes the log can hold more than `max_rows` events and a capped replay would silently skip some. `seq` values are contiguous (deletes only trim the low end), so `high - last_seq` is the exact backlog size.
+
+`publish()` stores an event and then delivers it. `deliver()` is separate so a caller can store an event inside a larger transaction (Task 13) and fan it out after the commit. A subscriber whose queue fills up is dropped and marked `overflowed`, and its socket is closed so the phone reconnects and replays. Call `publish()` and `deliver()` only on the event-loop thread.
 
 **Files:**
 - Create: `gateway/sisyphos_gateway/events.py`
@@ -1056,6 +1081,19 @@ async def test_publish_reaches_subscriber_and_log(tmp_path):
     event = bus.publish("x", {"a": 1})
     assert await subscription.queue.get() == event
     assert bus.replay(0) == [event]
+    assert bus.subscriber_count == 1
+    bus.unsubscribe(subscription)
+    assert bus.subscriber_count == 0
+
+
+@pytest.mark.anyio
+async def test_deliver_fans_out_an_already_stored_event(tmp_path):
+    store = Store(tmp_path / "db.sqlite")
+    bus = EventBus(store)
+    subscription = bus.subscribe()
+    event = store.append_event("x", {})
+    assert bus.deliver(event) is event
+    assert await subscription.queue.get() == event
 
 
 def test_replay_rules(tmp_path):
@@ -1065,8 +1103,8 @@ def test_replay_rules(tmp_path):
     assert bus.replay(events[2]["seq"]) == events[3:]
     assert bus.replay(events[4]["seq"]) == []
     assert bus.replay(events[4]["seq"] + 10) is None
+    assert bus.replay(0) is None  # 5 behind with max_rows=2: a capped replay would skip events
     bus.prune()
-    assert bus.replay(0) is None
     assert bus.replay(events[2]["seq"]) == events[3:]
 
 
@@ -1097,7 +1135,10 @@ Expected: FAIL, `ModuleNotFoundError: No module named 'sisyphos_gateway.events'`
 
 `gateway/sisyphos_gateway/events.py`:
 ```python
-"""Ordered event log with live fan-out to WebSocket subscribers (spec §5.2)."""
+"""Ordered event log with live fan-out to WebSocket subscribers (spec §5.2).
+
+Call publish() and deliver() only on the event-loop thread: asyncio queues are not thread-safe.
+"""
 
 import asyncio
 
@@ -1119,7 +1160,10 @@ class EventBus:
         self._subscriptions: set[Subscription] = set()
 
     def publish(self, type_: str, data: dict) -> dict:
-        event = self._store.append_event(type_, data)
+        return self.deliver(self._store.append_event(type_, data))
+
+    def deliver(self, event: dict) -> dict:
+        """Fan out an event that is already in the log."""
         for subscription in list(self._subscriptions):
             try:
                 subscription.queue.put_nowait(event)
@@ -1147,7 +1191,7 @@ class EventBus:
             return None
         if last_seq == high:
             return []
-        if last_seq + 1 < low:
+        if last_seq + 1 < low or high - last_seq > self._max_rows:
             return None
         return self._store.events_after(last_seq, limit=self._max_rows)
 
@@ -1162,7 +1206,7 @@ class EventBus:
 - [ ] **Step 4: Run the tests**
 
 Run: `.venv/bin/pytest tests/test_events.py -q`
-Expected: `4 passed`
+Expected: `5 passed`
 
 - [ ] **Step 5: Commit**
 
@@ -1176,7 +1220,16 @@ git commit -m "gateway: event bus with ordered log, fan-out and replay rules" -m
 
 ### Task 6: Upstream client and the fake panel
 
-`Upstream` is the only code that talks to `127.0.0.1:11435`. Facts about the real panel this mirrors: `/api/status` returns `{"<model>": {"value": "<state>"}}`, `/api/overview` returns `{"gpus": [{"index": "0", "temperature": "43", "used": "1730", "total": "24576", "utilization": "3", "power": "25.5", ...}], "active": [...]}` with numbers as strings, `/api/loading` returns `{"online": bool, "items": [{"model", "state": "starting|ready|failed", "stage", "elapsed_s", ...}]}`, `/api/config` returns `{"models": [{"name", "backend", "embeddings", ...}]}`, `/api/tuning?model=` returns `{}` or the live overrides, and `POST /api/models/load|unload` needs `X-Llama-Swap-Admin: 1` and body `{"model": name}` (`admin/app.py:116,328`).
+`Upstream` is the only code that talks to `127.0.0.1:11435`. Facts about the real panel this mirrors (`admin/app.py`, `admin/loading.py`):
+
+- `/api/status` returns `{"<model>": {"value": "<state>"}}`. Values can also be plain strings, and llama-swap's `running` means ready.
+- `/api/overview` returns `{"gpus": [{"index": "0", "temperature": "43", "used": "1730", "total": "24576", "utilization": "3", "power": "25.5", ...}], "active": [...]}` with numbers as strings.
+- `/api/loading` returns `{"online": bool, "items": [{"model", "state": "starting|ready|failed|stopped", "stage", "elapsed_s", "started_at": <epoch seconds>, ...}]}`. Finished records stay listed for 30 s.
+- `/api/config` returns `{"models": [{"name", "backend", "embeddings", ...}]}`. `muse-fast`, `muse-agent` and `muse-throughput` are real vLLM model entries, not round-robin selectors.
+- `/api/tuning?model=` returns `{}` or the live overrides. Tuning can override numeric fields such as `max_tokens`, never `stream`.
+- `POST /api/models/load|unload` needs `X-Llama-Swap-Admin: 1` and body `{"model": name}`. Load blocks until the model is healthy.
+- `/v1/chat/completions` passes the backend's SSE body through unchanged. Only a `503` **with** `Retry-After` means the panel's own connection pool is full, which is worth retrying. A router connection failure is `502`, a timeout `504`, and a backend's own `503` (for example while a model starts) arrives without `Retry-After`.
+- A reasoning model streams its thinking in `delta.reasoning_content` (or `delta.reasoning`). Only `delta.content` is the answer.
 
 **Files:**
 - Create: `gateway/sisyphos_gateway/upstream.py`, `gateway/tests/fake_upstream.py`
@@ -1193,6 +1246,10 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
 
+def sse(data: dict) -> str:
+    return "data: " + json.dumps(data) + "\n\n"
+
+
 class FakeUpstream:
     """In-process stand-in for the panel on 11435. Tests mutate its attributes."""
 
@@ -1204,7 +1261,9 @@ class FakeUpstream:
         ]
         self.states = {"muse-fast": "ready", "qwen3.8-27b": "unloaded", "embedding-gemma2": "unloaded"}
         self.tuning: dict[str, dict] = {}
+        self.reasoning: list[str] = []
         self.reply = ["Mer", "haba", "!"]
+        self.cut_after: int | None = None  # end the stream after this many content pieces, with no finish
         self.delay = 0.0
         self.busy_times = 0
         self.fail_with: tuple[int, str] | None = None
@@ -1259,18 +1318,22 @@ class FakeUpstream:
             self.requests.append(body)
             if self.busy_times > 0:
                 self.busy_times -= 1
-                return JSONResponse({"error": {"message": "İstek kapasitesi dolu."}}, 503)
+                return JSONResponse({"error": {"message": "İstek kapasitesi dolu."}}, 503, headers={"Retry-After": "5"})
             if self.fail_with:
                 status, message = self.fail_with
                 return JSONResponse({"error": {"message": message}}, status)
 
             async def stream():
-                for piece in self.reply:
+                for piece in self.reasoning:
+                    yield sse({"choices": [{"delta": {"reasoning_content": piece}}]})
+                for index, piece in enumerate(self.reply):
+                    if self.cut_after is not None and index == self.cut_after:
+                        return
                     if self.delay:
                         await asyncio.sleep(self.delay)
-                    yield "data: " + json.dumps({"choices": [{"delta": {"content": piece}}]}) + "\n\n"
-                usage = {"prompt_tokens": 10, "completion_tokens": len(self.reply)}
-                yield "data: " + json.dumps({"choices": [], "usage": usage}) + "\n\n"
+                    yield sse({"choices": [{"delta": {"content": piece}}]})
+                yield sse({"choices": [{"delta": {}, "finish_reason": "stop"}]})
+                yield sse({"choices": [], "usage": {"prompt_tokens": 10, "completion_tokens": len(self.reply)}})
                 yield "data: [DONE]\n\n"
 
             return StreamingResponse(stream(), media_type="text/event-stream")
@@ -1288,6 +1351,8 @@ import pytest
 from sisyphos_gateway.upstream import Upstream, UpstreamError
 from tests.fake_upstream import FakeUpstream
 
+CHAT = {"model": "muse-fast", "messages": []}
+
 
 @pytest.fixture
 def fake():
@@ -1301,33 +1366,66 @@ async def upstream(fake):
     await client.aclose()
 
 
-@pytest.mark.anyio
-async def test_status_is_flattened(upstream):
-    assert (await upstream.status())["muse-fast"] == "ready"
+async def collect(upstream, info):
+    return [piece async for piece in upstream.chat_stream(CHAT, info)]
 
 
 @pytest.mark.anyio
-async def test_chat_stream_yields_text_and_usage(upstream, fake):
-    usage = {}
-    pieces = [piece async for piece in upstream.chat_stream({"model": "muse-fast", "messages": []}, usage)]
-    assert "".join(pieces) == "Merhaba!"
-    assert usage["completion_tokens"] == 3
+async def test_status_is_flattened_and_normalised(upstream, fake):
+    fake.states["qwen3.8-27b"] = "running"
+    states = await upstream.status()
+    assert (states["muse-fast"], states["qwen3.8-27b"]) == ("ready", "ready")
+
+
+@pytest.mark.anyio
+async def test_chat_stream_yields_text_and_reports_the_finish(upstream, fake):
+    info = {}
+    assert "".join(await collect(upstream, info)) == "Merhaba!"
+    assert info["usage"]["completion_tokens"] == 3 and info["finish_reason"] == "stop"
+    assert info["reasoning"] is False
     assert fake.requests[-1]["stream"] is True
 
 
 @pytest.mark.anyio
-async def test_busy_upstream_raises_busy(upstream, fake):
+async def test_reasoning_is_not_part_of_the_answer(upstream, fake):
+    fake.reasoning = ["Önce düşüneyim"]
+    fake.reply = []
+    info = {}
+    assert await collect(upstream, info) == []
+    assert info["reasoning"] is True
+
+
+@pytest.mark.anyio
+async def test_stream_without_a_finish_is_interrupted(upstream, fake):
+    fake.cut_after = 1
+    pieces = []
+    with pytest.raises(UpstreamError) as error:
+        async for piece in upstream.chat_stream(CHAT, {}):
+            pieces.append(piece)
+    assert pieces == ["Mer"] and error.value.code == "stream_interrupted"
+
+
+@pytest.mark.anyio
+async def test_capacity_503_is_busy(upstream, fake):
     fake.busy_times = 1
     with pytest.raises(UpstreamError) as error:
-        [piece async for piece in upstream.chat_stream({"model": "muse-fast", "messages": []}, {})]
+        await collect(upstream, {})
     assert error.value.code == "upstream_busy"
+
+
+@pytest.mark.anyio
+async def test_503_without_retry_after_is_a_model_error(upstream, fake):
+    fake.fail_with = (503, "Model başlatılıyor")
+    with pytest.raises(UpstreamError) as error:
+        await collect(upstream, {})
+    assert (error.value.code, error.value.message) == ("model_error", "Model başlatılıyor")
 
 
 @pytest.mark.anyio
 async def test_model_error_keeps_message(upstream, fake):
     fake.fail_with = (500, "CUDA out of memory")
     with pytest.raises(UpstreamError) as error:
-        [piece async for piece in upstream.chat_stream({"model": "muse-fast", "messages": []}, {})]
+        await collect(upstream, {})
     assert (error.value.code, error.value.message) == ("model_error", "CUDA out of memory")
 
 
@@ -1364,6 +1462,7 @@ from collections.abc import AsyncIterator
 import httpx
 
 UNREACHABLE = "Sisyphos paneline (11435) ulaşılamıyor."
+STATE_ALIASES = {"running": "ready"}
 
 
 class UpstreamError(Exception):
@@ -1375,7 +1474,8 @@ class UpstreamError(Exception):
 
 
 def state_value(value) -> str:
-    return str(value.get("value", "unknown")) if isinstance(value, dict) else str(value)
+    state = str(value.get("value", "unknown")) if isinstance(value, dict) else str(value)
+    return STATE_ALIASES.get(state, state)
 
 
 def error_message(text: str) -> str:
@@ -1390,6 +1490,15 @@ def error_message(text: str) -> str:
         if data.get("detail"):
             return str(data["detail"])[:500]
     return text[:500]
+
+
+def classify(status: int, headers, text: str) -> UpstreamError:
+    """Only the panel's own pool-full answer (503 + Retry-After) is worth retrying."""
+    if status == 503 and headers.get("retry-after"):
+        return UpstreamError("upstream_busy", "Model sunucusu dolu.", status)
+    if status == 504:
+        return UpstreamError("upstream_timeout", "Model sunucusu zaman aşımına uğradı.", status)
+    return UpstreamError("model_error", error_message(text), status)
 
 
 class Upstream:
@@ -1441,42 +1550,59 @@ class Upstream:
         if response.status_code >= 400:
             raise UpstreamError("model_action_failed", error_message(response.text), response.status_code)
 
-    async def chat_stream(self, payload: dict, usage_out: dict) -> AsyncIterator[str]:
-        """Yield content pieces of a streamed chat completion. Fills `usage_out` when the engine reports it."""
+    async def chat_stream(self, payload: dict, info: dict) -> AsyncIterator[str]:
+        """Yield the answer's content pieces of a streamed chat completion.
+
+        Fills `info` with `usage` (may stay None), `finish_reason` and `reasoning` (whether thinking
+        text was seen). Raises UpstreamError("stream_interrupted") if the stream ends without
+        `[DONE]` or a finish_reason.
+        """
         body = {**payload, "stream": True, "stream_options": {"include_usage": True}}
+        info.update(usage=None, finish_reason=None, reasoning=False)
+        finished = False
         try:
             async with self._client.stream("POST", "/v1/chat/completions", json=body) as response:
                 if response.status_code >= 400:
                     text = (await response.aread()).decode(errors="replace")
-                    if response.status_code == 503:
-                        raise UpstreamError("upstream_busy", "Model sunucusu dolu.", 503)
-                    raise UpstreamError("model_error", error_message(text), response.status_code)
+                    raise classify(response.status_code, response.headers, text)
                 async for line in response.aiter_lines():
                     if not line.startswith("data:"):
                         continue
                     data = line[5:].strip()
                     if data == "[DONE]":
-                        return
-                    chunk = json.loads(data)
+                        finished = True
+                        break
+                    try:
+                        chunk = json.loads(data)
+                    except ValueError:
+                        continue
                     if chunk.get("error"):
                         error = chunk["error"]
-                        raise UpstreamError("model_error", str(error.get("message", error)) if isinstance(error, dict) else str(error))
+                        message = error.get("message", error) if isinstance(error, dict) else error
+                        raise UpstreamError("model_error", str(message)[:500])
                     if chunk.get("usage"):
-                        usage_out.update(chunk["usage"])
+                        info["usage"] = chunk["usage"]
                     for choice in chunk.get("choices") or []:
-                        piece = (choice.get("delta") or {}).get("content")
-                        if piece:
-                            yield piece
+                        delta = choice.get("delta") or {}
+                        if delta.get("reasoning_content") or delta.get("reasoning"):
+                            info["reasoning"] = True
+                        if choice.get("finish_reason"):
+                            info["finish_reason"] = choice["finish_reason"]
+                            finished = True
+                        if delta.get("content"):
+                            yield delta["content"]
         except httpx.TimeoutException as exc:
             raise UpstreamError("upstream_timeout", "Model sunucusu zaman aşımına uğradı.") from exc
         except httpx.HTTPError as exc:
             raise UpstreamError("upstream_unreachable", UNREACHABLE) from exc
+        if not finished:
+            raise UpstreamError("stream_interrupted", "Model akışı yarıda kesildi.")
 ```
 
 - [ ] **Step 5: Run the tests**
 
 Run: `.venv/bin/pytest tests/test_upstream.py -q`
-Expected: `6 passed`
+Expected: `9 passed`
 
 - [ ] **Step 6: Commit**
 
@@ -1489,6 +1615,8 @@ git commit -m "gateway: upstream client for the 11435 panel with an in-process f
 ---
 
 ### Task 7: Capability registry and model catalog
+
+The panel keeps a finished loading record for 30 s, so a watcher must not mistake the previous load's `ready` or `failed` for the current one. Every lookup therefore takes `since` (epoch seconds when this load began) and ignores records whose `started_at` is older. Terminal states are `ready`, `failed` and `stopped`.
 
 **Files:**
 - Create: `gateway/capabilities.yaml`, `gateway/sisyphos_gateway/models.py`
@@ -1513,6 +1641,7 @@ models:
 `gateway/tests/test_models.py`:
 ```python
 import asyncio
+import time
 
 import httpx
 import pytest
@@ -1527,13 +1656,18 @@ from tests.fake_upstream import FakeUpstream
 CAPS = Capabilities(default_text="muse-fast", default_vision="qwen3.8-27b", vision={"qwen3.8-27b": False})
 
 
+def job(state: str, stage: str, started_at: float) -> dict:
+    return {"model": "qwen3.8-27b", "state": state, "stage": stage, "elapsed_s": 5, "started_at": started_at}
+
+
 @pytest.fixture
 def fake():
     return FakeUpstream()
 
 
 @pytest.fixture
-async def catalog(fake):
+async def catalog(fake, monkeypatch):
+    monkeypatch.setattr("sisyphos_gateway.models.LOADING_POLL_SECONDS", 0.01)
     upstream = Upstream("http://panel", transport=httpx.ASGITransport(app=fake.app))
     yield ModelCatalog(upstream, CAPS)
     await upstream.aclose()
@@ -1548,13 +1682,13 @@ def test_load_capabilities(tmp_path):
 @pytest.mark.anyio
 async def test_list_hides_embeddings_and_marks_vision(catalog, fake):
     fake.tuning["muse-fast"] = {"temperature": 0.3}
-    fake.loading_items = [{"model": "qwen3.8-27b", "state": "starting", "stage": "Ağırlıklar okunuyor", "elapsed_s": 12}]
+    fake.loading_items = [job("starting", "Ağırlıklar okunuyor", time.time())]
     items = {item["name"]: item for item in await catalog.list()}
     assert set(items) == {"muse-fast", "qwen3.8-27b"}
     assert items["muse-fast"]["tuning_active"] is True and items["muse-fast"]["state"] == "ready"
     assert items["qwen3.8-27b"]["capabilities"] == {"text": True, "vision": True}
     assert items["qwen3.8-27b"]["verified"] is False
-    assert items["qwen3.8-27b"]["loading"] == {"stage": "Ağırlıklar okunuyor", "elapsed_s": 12}
+    assert items["qwen3.8-27b"]["loading"] == {"stage": "Ağırlıklar okunuyor", "elapsed_s": 5}
 
 
 @pytest.mark.anyio
@@ -1578,16 +1712,36 @@ def test_choose_without_vision_model_fails():
 
 
 @pytest.mark.anyio
-async def test_watch_loading_relays_stage_changes(catalog, fake, tmp_path, monkeypatch):
-    monkeypatch.setattr("sisyphos_gateway.models.LOADING_POLL_SECONDS", 0.01)
+async def test_watch_loading_relays_stage_changes(catalog, fake, tmp_path):
     bus = EventBus(Store(tmp_path / "db.sqlite"))
-    fake.loading_items = [{"model": "qwen3.8-27b", "state": "starting", "stage": "KV belleği", "elapsed_s": 5}]
-    watcher = asyncio.create_task(catalog.watch_loading(bus, "qwen3.8-27b"))
+    since = time.time()
+    fake.loading_items = [job("starting", "KV belleği", since)]
+    watcher = asyncio.create_task(catalog.watch_loading(bus, "qwen3.8-27b", since))
     await asyncio.sleep(0.05)
-    fake.loading_items = [{"model": "qwen3.8-27b", "state": "ready", "stage": "Model hazır", "elapsed_s": 9}]
-    await asyncio.wait_for(watcher, 1)
-    stages = [e["data"]["stage"] for e in bus.replay(0)]
-    assert stages == ["KV belleği", "Model hazır"]
+    fake.loading_items = [job("ready", "Model hazır", since)]
+    assert await asyncio.wait_for(watcher, 1) == "ready"
+    assert [e["data"]["stage"] for e in bus.replay(0)] == ["KV belleği", "Model hazır"]
+
+
+@pytest.mark.anyio
+async def test_watch_loading_ignores_the_previous_load(catalog, fake, tmp_path):
+    bus = EventBus(Store(tmp_path / "db.sqlite"))
+    fake.loading_items = [job("failed", "Başlatma başarısız", time.time() - 100)]
+    watcher = asyncio.create_task(catalog.watch_loading(bus, "qwen3.8-27b", time.time()))
+    await asyncio.sleep(0.05)
+    assert bus.replay(0) == [] and not watcher.done()
+    watcher.cancel()
+
+
+@pytest.mark.anyio
+async def test_load_failed_since(catalog, fake):
+    now = time.time()
+    fake.loading_items = [job("failed", "Başlatma başarısız", now)]
+    assert await catalog.load_failed_since("qwen3.8-27b", now) is True
+    fake.loading_items = [job("failed", "Başlatma başarısız", now - 100)]
+    assert await catalog.load_failed_since("qwen3.8-27b", now) is False
+    fake.loading_items = [job("stopped", "Yükleme durduruldu", now)]
+    assert await catalog.load_failed_since("qwen3.8-27b", now) is False
 ```
 
 - [ ] **Step 3: Run to see them fail**
@@ -1612,6 +1766,8 @@ from .upstream import UpstreamError
 
 LOADING_POLL_SECONDS = 1.0
 LOADING_WATCH_LIMIT_SECONDS = 1800
+LOADING_TERMINAL = ("ready", "failed", "stopped")
+CLOCK_SLACK_SECONDS = 2.0  # the panel stamps started_at on the same host, after our request
 
 
 @dataclass(frozen=True)
@@ -1668,32 +1824,51 @@ class ModelCatalog:
             return self.capabilities.default_vision, True
         return model, False
 
-    async def watch_loading(self, bus, name: str) -> None:
-        """Publish `model.loading` whenever the panel reports a new stage, until ready or failed."""
+    async def _job(self, name: str, since: float) -> dict | None:
+        """The panel's loading record for a load of `name` that began at or after `since`."""
+        try:
+            items = (await self._upstream.loading()).get("items", [])
+        except UpstreamError:
+            return None
+        return next((item for item in items if item["model"] == name
+                     and float(item.get("started_at") or 0) >= since - CLOCK_SLACK_SECONDS), None)
+
+    async def watch_loading(self, bus, name: str, since: float) -> str | None:
+        """Publish `model.loading` on each stage change of the load that began at `since`.
+
+        Returns its terminal state (ready/failed/stopped), or None if it never finished in time.
+        """
         loop = asyncio.get_running_loop()
         deadline = loop.time() + LOADING_WATCH_LIMIT_SECONDS
         last = None
         while loop.time() < deadline:
-            try:
-                items = (await self._upstream.loading()).get("items", [])
-            except UpstreamError:
-                items = []
-            job = next((item for item in items if item["model"] == name), None)
+            job = await self._job(name, since)
             if job is not None:
                 current = (job["state"], job["stage"])
                 if current != last:
                     last = current
                     bus.publish("model.loading", {"name": name, "state": job["state"], "stage": job["stage"],
                                                   "elapsed_s": job["elapsed_s"]})
-                if job["state"] in ("ready", "failed"):
-                    return
+                if job["state"] in LOADING_TERMINAL:
+                    return job["state"]
             await asyncio.sleep(LOADING_POLL_SECONDS)
+        return None
+
+    async def load_failed_since(self, name: str, since: float, attempts: int = 3) -> bool:
+        """Whether the panel recorded a failed start of `name` after `since`. It notices within about 1 s."""
+        for attempt in range(attempts):
+            job = await self._job(name, since)
+            if job is not None and job["state"] in LOADING_TERMINAL:
+                return job["state"] == "failed"
+            if attempt < attempts - 1:
+                await asyncio.sleep(LOADING_POLL_SECONDS)
+        return False
 ```
 
 - [ ] **Step 5: Run the tests**
 
 Run: `.venv/bin/pytest tests/test_models.py -q`
-Expected: `6 passed`
+Expected: `8 passed`
 
 - [ ] **Step 6: Commit**
 
@@ -1889,8 +2064,10 @@ async def test_same_model_shares_slots_and_other_model_waits():
              for model, name in (("a", 1), ("a", 2), ("a", 3), ("b", 4))]
     await asyncio.sleep(0.01)
     assert order == [("in", 1), ("in", 2)]
+    assert gate.busy_model == "a"
     release.set()
     await asyncio.gather(*tasks)
+    assert gate.busy_model is None
     entered_b = order.index(("in", 4))
     assert all(order.index(("out", n)) < entered_b for n in (1, 2, 3))
 
@@ -1932,6 +2109,11 @@ class ModelGate:
 
     def _free_for(self, model: str) -> bool:
         return self._count == 0 or (self._model == model and self._count < self._per_model)
+
+    @property
+    def busy_model(self) -> str | None:
+        """The model runs are using right now, or None when the gate is idle."""
+        return self._model if self._count else None
 
     @asynccontextmanager
     async def slot(self, model: str):
@@ -2152,7 +2334,7 @@ git commit -m "gateway: validate and normalise photo, PDF and text uploads" -m "
 
 ### Task 11: Monitor and alert rules
 
-Rules are code constants (spec §9 table): `gpu_hot` (≥ 85 °C held 60 s, warning), `router_down` (panel unreachable held 60 s, critical), `model_load_failed` (immediate, warning), `disk_low` (< 20 GiB free on the model disk, immediate, warning). `inflight` in the snapshot is the gateway's own running-run count, because the panel has no request counter endpoint.
+Rules are code constants (spec §9 table): `gpu_hot` (≥ 85 °C held 60 s, warning), `router_down` (panel unreachable held 60 s, critical), `model_load_failed` (immediate, warning), `disk_low` (< 20 GiB free on the model disk, immediate, warning). `gateway_inflight` in the snapshot counts only the gateway's own runs. The panel has no request counter, and AURA's traffic does not pass through the gateway.
 
 **Files:**
 - Create: `gateway/sisyphos_gateway/monitor.py`
@@ -2209,7 +2391,7 @@ async def test_gpu_hot_needs_sixty_seconds_and_resolves(rig):
     assert [e["type"] for e in rig.store.events_after(0)] == ["monitor.alert", "monitor.resolved"]
     snapshot = rig.monitor.snapshot
     assert snapshot["gpus"][0]["temp_c"] == 60.0 and snapshot["gpus"][0]["mem_total_mib"] == 24576.0
-    assert snapshot["inflight"] == 2 and snapshot["router_online"] is True
+    assert snapshot["gateway_inflight"] == 2 and snapshot["router_online"] is True
     assert snapshot["running"] == [{"model": "muse-fast", "state": "ready"}]
 
 
@@ -2300,7 +2482,7 @@ class Monitor:
         self._clock = clock
         self._disk_usage = disk_usage
         self._since: dict[tuple[str, str], float] = {}
-        self.snapshot = {"gpus": [], "running": [], "inflight": 0, "router_online": False, "alerts": [],
+        self.snapshot = {"gpus": [], "running": [], "gateway_inflight": 0, "router_online": False, "alerts": [],
                          "sampled_at": None}
 
     async def run(self) -> None:
@@ -2343,7 +2525,7 @@ class Monitor:
         self.snapshot = {
             "gpus": gpus,
             "running": [{"model": name, "state": state} for name, state in states.items() if state not in IDLE_STATES],
-            "inflight": self._runs_active(),
+            "gateway_inflight": self._runs_active(),
             "router_online": online,
             "alerts": [alert_view(a) for a in self._store.open_alerts()],
             "sampled_at": utcnow(),
@@ -2522,7 +2704,10 @@ async def require_model(state, name: str | None) -> None:
 
 @router.get("/conversations")
 async def list_conversations(cursor: str | None = None, state=Depends(app_state), _=Depends(current_device)):
-    items, next_cursor = state.store.list_conversations(cursor)
+    try:
+        items, next_cursor = state.store.list_conversations(cursor)
+    except ValueError as exc:
+        raise ApiError(400, "invalid_cursor", "Sayfa imleci geçersiz.") from exc
     return {"items": [conversation_view(c) for c in items], "next_cursor": next_cursor}
 
 
@@ -2536,6 +2721,10 @@ async def create_conversation(body: ConversationIn, state=Depends(app_state), _=
 async def get_conversation(conversation_id: str, before: str | None = None, state=Depends(app_state),
                      _=Depends(current_device)):
     conversation = existing(state, conversation_id)
+    if before is not None:
+        anchor = state.store.get_message(before)
+        if anchor is None or anchor["conversation_id"] != conversation_id:
+            raise ApiError(404, "message_not_found", "Mesaj bulunamadı.")
     messages = state.store.list_messages(conversation_id, before=before, limit=PAGE + 1)
     has_more = len(messages) > PAGE
     return {"conversation": conversation_view(conversation),
@@ -2775,6 +2964,15 @@ def test_validation_errors_use_the_envelope(client, device):
     assert response.json() == {"error": {"code": "invalid_request", "message": "İstek geçersiz."}}
 
 
+def test_bad_cursor_and_unknown_before(client, device):
+    headers = device["headers"]
+    conversation = new_conversation(client, headers)
+    bad_cursor = client.get("/api/v1/conversations?cursor=no-separator", headers=headers)
+    assert bad_cursor.status_code == 400 and bad_cursor.json()["error"]["code"] == "invalid_cursor"
+    unknown = client.get(f"/api/v1/conversations/{conversation['id']}?before=NOPE", headers=headers)
+    assert unknown.status_code == 404 and unknown.json()["error"]["code"] == "message_not_found"
+
+
 def test_unknown_route_uses_the_envelope(client, device):
     response = client.get("/api/v1/nope", headers=device["headers"])
     assert response.status_code == 404 and response.json()["error"]["code"] == "not_found"
@@ -2798,7 +2996,7 @@ def test_purge_removes_file_and_row(ctx, tmp_path):
 - [ ] **Step 5: Run the tests**
 
 Run: `.venv/bin/pytest tests/test_api_basics.py -q`
-Expected: `7 passed`
+Expected: `8 passed`
 
 - [ ] **Step 6: Run the whole suite**
 
@@ -2817,10 +3015,18 @@ git commit -m "gateway: app factory, error envelope, hello and conversation rout
 
 ### Task 13: RunManager, message and run routes
 
+Rules this task implements (spec §5.3, §11):
+
+- **Idempotency first.** A repeated `client_msg_id` from the same device returns the stored ids before any other check, so a retry still succeeds when the panel is down. The same key with a different conversation or text is `409 idempotency_conflict`.
+- **Atomic writes.** The user message, the pending assistant message and the run are created in one transaction. A terminal state (`done`, `error`, `cancelled`) and its `run.done`/`run.error` event are written in one transaction, and only once: a second terminal write is a no-op. The event is fanned out after the commit.
+- **One run at a time per conversation.** Runs of the same conversation wait in FIFO order, and a run's history holds only the messages before its own user message. Runs of different conversations still share the model gate.
+- **Honest endings.** A stream that ends without a finish is `stream_interrupted` and keeps the partial text. An answer with no content is `empty_completion`. A model error right after a cold start becomes `model_load_failed` only when the panel recorded a failed start for this load.
+- **Cancellation.** A done-callback finishes a run whose task was cancelled before its first step ran, so no run stays `queued`.
+
 **Files:**
 - Modify: `gateway/sisyphos_gateway/runs.py` (replace the stub entirely)
 - Create: `gateway/sisyphos_gateway/routes/runs.py`
-- Modify: `gateway/sisyphos_gateway/routes/conversations.py` (add the message route), `gateway/sisyphos_gateway/api.py` (register `runs` router)
+- Modify: `gateway/sisyphos_gateway/routes/conversations.py` (add the message route), `gateway/sisyphos_gateway/api.py` (register the runs router)
 - Test: `gateway/tests/test_messages.py`
 
 - [ ] **Step 1: Write the failing tests**
@@ -2830,8 +3036,11 @@ git commit -m "gateway: app factory, error envelope, hello and conversation rout
 import io
 import time
 
+import httpx
+from fastapi.testclient import TestClient
 from PIL import Image
 
+from sisyphos_gateway.api import create_app
 from sisyphos_gateway.store import Store
 from tests.helpers import new_conversation, wait_run
 
@@ -2839,6 +3048,16 @@ from tests.helpers import new_conversation, wait_run
 def send(client, headers, conversation_id, client_msg_id="msg-0001", **body):
     payload = {"client_msg_id": client_msg_id, "text": "Selam", **body}
     return client.post(f"/api/v1/conversations/{conversation_id}/messages", json=payload, headers=headers)
+
+
+def run_for(client, headers, **conversation):
+    created = new_conversation(client, headers, **conversation)
+    return wait_run(client, headers, send(client, headers, created["id"]).json()["run_id"])
+
+
+def failed_job(started_at: float) -> dict:
+    return {"model": "qwen3.8-27b", "state": "failed", "stage": "Başlatma başarısız", "elapsed_s": 3,
+            "started_at": started_at}
 
 
 def test_message_streams_and_persists(client, device, fake):
@@ -2860,9 +3079,25 @@ def test_same_client_msg_id_is_idempotent(client, device, fake):
     conversation = new_conversation(client, headers)
     first = send(client, headers, conversation["id"]).json()
     wait_run(client, headers, first["run_id"])
-    second = send(client, headers, conversation["id"]).json()
-    assert first == second
+    assert send(client, headers, conversation["id"]).json() == first
     assert len(fake.requests) == 1
+
+
+def test_same_client_msg_id_with_other_text_conflicts(client, device):
+    headers = device["headers"]
+    conversation = new_conversation(client, headers)
+    wait_run(client, headers, send(client, headers, conversation["id"]).json()["run_id"])
+    response = send(client, headers, conversation["id"], text="Başka bir şey")
+    assert response.status_code == 409 and response.json()["error"]["code"] == "idempotency_conflict"
+
+
+def test_retry_does_not_depend_on_the_model_check(client, device, fake):
+    headers = device["headers"]
+    conversation = new_conversation(client, headers)
+    first = send(client, headers, conversation["id"], model="muse-fast").json()
+    wait_run(client, headers, first["run_id"])
+    fake.models = []  # the panel no longer lists any model
+    assert send(client, headers, conversation["id"], model="muse-fast").json() == first
 
 
 def test_history_is_sent_with_the_next_message(client, device, fake):
@@ -2874,36 +3109,63 @@ def test_history_is_sent_with_the_next_message(client, device, fake):
     assert roles == [("user", "Selam"), ("assistant", "Merhaba!"), ("user", "Nasılsın?")]
 
 
-def test_busy_upstream_is_retried(client, device, fake):
-    fake.busy_times = 2
+def test_runs_in_one_conversation_are_serialised(client, device, fake):
+    fake.delay = 0.05
     headers = device["headers"]
     conversation = new_conversation(client, headers)
-    run = wait_run(client, headers, send(client, headers, conversation["id"]).json()["run_id"])
+    first = send(client, headers, conversation["id"], "msg-0001", text="Birinci").json()
+    second = send(client, headers, conversation["id"], "msg-0002", text="İkinci").json()
+    wait_run(client, headers, first["run_id"])
+    wait_run(client, headers, second["run_id"])
+    assert [m["content"] for m in fake.requests[0]["messages"][1:]] == ["Birinci"]
+    assert [m["content"] for m in fake.requests[1]["messages"][1:]] == ["Birinci", "Merhaba!", "İkinci"]
+
+
+def test_busy_upstream_is_retried(client, device, fake):
+    fake.busy_times = 2
+    run = run_for(client, device["headers"])
     assert run["state"] == "done" and len(fake.requests) == 3
 
 
 def test_busy_upstream_gives_up(client, device, fake):
     fake.busy_times = 10
-    headers = device["headers"]
-    conversation = new_conversation(client, headers)
-    run = wait_run(client, headers, send(client, headers, conversation["id"]).json()["run_id"])
+    run = run_for(client, device["headers"])
     assert run["state"] == "error" and run["error"]["code"] == "upstream_busy"
 
 
 def test_model_error_is_reported(client, device, fake):
     fake.fail_with = (500, "CUDA out of memory")
-    headers = device["headers"]
-    conversation = new_conversation(client, headers)
-    run = wait_run(client, headers, send(client, headers, conversation["id"]).json()["run_id"])
+    run = run_for(client, device["headers"])
     assert run["error"] == {"code": "model_error", "message": "CUDA out of memory"}
 
 
-def test_cold_model_failure_is_reported_as_load_failure(client, device, fake):
+def test_failed_cold_start_is_a_load_failure(client, device, fake, monkeypatch):
+    monkeypatch.setattr("sisyphos_gateway.models.LOADING_POLL_SECONDS", 0.01)
     fake.fail_with = (502, "Model başlatılamadı")
-    headers = device["headers"]
-    conversation = new_conversation(client, headers, model="qwen3.8-27b")
-    run = wait_run(client, headers, send(client, headers, conversation["id"]).json()["run_id"])
+    fake.loading_items = [failed_job(time.time())]
+    run = run_for(client, device["headers"], model="qwen3.8-27b")
     assert run["error"] == {"code": "model_load_failed", "message": "Model başlatılamadı"}
+
+
+def test_cold_start_error_without_a_failed_load_stays_a_model_error(client, device, fake, monkeypatch):
+    monkeypatch.setattr("sisyphos_gateway.models.LOADING_POLL_SECONDS", 0.01)
+    fake.fail_with = (502, "llama-swap servisine erişilemiyor.")
+    fake.loading_items = [failed_job(time.time() - 100)]  # an older load, not this one
+    run = run_for(client, device["headers"], model="qwen3.8-27b")
+    assert run["error"]["code"] == "model_error"
+
+
+def test_reasoning_only_reply_is_an_empty_completion(client, device, fake):
+    fake.reasoning = ["Düşünüyorum"]
+    fake.reply = []
+    run = run_for(client, device["headers"])
+    assert run["state"] == "error" and run["error"]["code"] == "empty_completion"
+
+
+def test_interrupted_stream_keeps_partial_text(client, device, fake):
+    fake.cut_after = 2
+    run = run_for(client, device["headers"])
+    assert (run["state"], run["error"]["code"], run["text_so_far"]) == ("error", "stream_interrupted", "Merhaba")
 
 
 def test_cancel_running_run(client, device, fake):
@@ -2913,10 +3175,25 @@ def test_cancel_running_run(client, device, fake):
     run_id = send(client, headers, conversation["id"]).json()["run_id"]
     time.sleep(0.1)
     assert client.post(f"/api/v1/runs/{run_id}/cancel", headers=headers).json() == {"ok": True}
-    run = wait_run(client, headers, run_id)
-    assert run["state"] == "cancelled"
+    assert wait_run(client, headers, run_id)["state"] == "cancelled"
     again = client.post(f"/api/v1/runs/{run_id}/cancel", headers=headers)
     assert again.status_code == 409 and again.json()["error"]["code"] == "run_finished"
+
+
+def test_cancel_before_the_task_starts(client, device, ctx):
+    conversation = ctx.store.create_conversation()
+    owner = ctx.store.list_devices()[0]
+
+    async def submit_and_cancel():
+        _, run_id = await ctx.runs.submit(conversation=conversation, device=owner, client_msg_id="msg-0001",
+                                          text="Selam", model=None, web=False, attachment_ids=[])
+        assert ctx.runs.cancel(run_id) is True  # no await since create_task: the task has not run yet
+        return run_id
+
+    run_id = client.portal.call(submit_and_cancel)
+    assert wait_run(client, device["headers"], run_id)["state"] == "cancelled"
+    assert ctx.runs.active_count == 0
+    assert [e["type"] for e in ctx.store.events_after(0)].count("run.error") == 1
 
 
 def test_unknown_attachment_is_rejected(client, device):
@@ -2950,11 +3227,6 @@ def test_photo_switches_to_vision_model(client, device, fake, ctx):
 
 
 def test_interrupted_runs_are_marked_on_startup(settings, fake):
-    import httpx
-    from fastapi.testclient import TestClient
-
-    from sisyphos_gateway.api import create_app
-
     store = Store(settings.db_path)
     conversation = store.create_conversation()
     user = store.add_message(conversation["id"], "user", "soru")
@@ -2982,21 +3254,27 @@ Expected: FAIL, 404 responses for `/messages` and `/runs` (routes not registered
 
 import asyncio
 import logging
+import sqlite3
 import time
+import weakref
 from pathlib import Path
 from urllib.parse import urlsplit
 
 from .errors import ApiError
 from .gate import ModelGate
 from .prompt import Attachment, build_messages
-from .store import DEFAULT_TITLE
+from .store import DEFAULT_TITLE, TERMINAL_RUN_STATES
 from .upstream import UpstreamError
 
 LOG = logging.getLogger(__name__)
 FLUSH_SECONDS = 0.1
 CHECKPOINT_SECONDS = 2.0
+HISTORY_LIMIT = 200
 TITLE_CHARS = 60
 RESTARTED = ("gateway_restarted", "Gateway yeniden başladığı için cevap yarıda kaldı.")
+CANCELLED = ("cancelled", "İptal edildi.")
+EMPTY_AFTER_REASONING = "Model yalnızca düşünme metni üretti, cevap boş kaldı."
+EMPTY = "Model boş cevap döndürdü."
 
 
 def title_from(text: str) -> str:
@@ -3012,8 +3290,9 @@ class RunManager:
         self._catalog = catalog
         self._settings = settings
         self._search = search
-        self._gate = ModelGate(per_model=2)
+        self.gate = ModelGate(per_model=2)
         self._tasks: dict[str, asyncio.Task] = {}
+        self._conversation_locks: weakref.WeakValueDictionary = weakref.WeakValueDictionary()
         self._closing = False
 
     @property
@@ -3026,24 +3305,35 @@ class RunManager:
 
     async def submit(self, *, conversation: dict, device: dict, client_msg_id: str, text: str,
                      model: str | None, web: bool, attachment_ids: list[str]) -> tuple[str, str]:
-        # No await between the idempotency check and the inserts, so requests on the
-        # event loop cannot interleave here.
-        existing = self._store.find_message_by_client_id(device["id"], client_msg_id)
-        if existing:
-            return existing["id"], self._store.run_for_user_message(existing["id"])["id"]
+        replayed = self._replayed(conversation, device, client_msg_id, text)
+        if replayed:
+            return replayed
+        if model is not None and not await self._catalog.exists(model):
+            raise ApiError(404, "model_not_found", "Model bulunamadı.")
         uploads = [self._owned_upload(upload_id, device) for upload_id in attachment_ids]
         chosen, switched = self._catalog.choose(model or conversation["model"],
                                                 any(u["kind"] == "image" for u in uploads))
-        user = self._store.add_message(conversation["id"], "user", text, model=chosen,
-                                       attachments=[u["id"] for u in uploads], device_id=device["id"],
-                                       client_msg_id=client_msg_id)
-        assistant = self._store.add_message(conversation["id"], "assistant", "", model=chosen, status="pending")
-        run = self._store.create_run(conversation_id=conversation["id"], user_message_id=user["id"],
-                                     assistant_message_id=assistant["id"], model=chosen, web=web)
         title = title_from(text) if conversation["title"] == DEFAULT_TITLE else None
-        self._store.update_conversation(conversation["id"], title=title)
+        try:
+            with self._store.transaction():
+                user = self._store.add_message(conversation["id"], "user", text, model=chosen,
+                                               attachments=[u["id"] for u in uploads], device_id=device["id"],
+                                               client_msg_id=client_msg_id)
+                assistant = self._store.add_message(conversation["id"], "assistant", "", model=chosen,
+                                                    status="pending")
+                run = self._store.create_run(conversation_id=conversation["id"], user_message_id=user["id"],
+                                             assistant_message_id=assistant["id"], model=chosen, web=web)
+                self._store.update_conversation(conversation["id"], title=title)
+        except sqlite3.IntegrityError:
+            # A concurrent request with the same client_msg_id committed first (we awaited above).
+            replayed = self._replayed(conversation, device, client_msg_id, text)
+            if replayed:
+                return replayed
+            raise
         self._bus.publish("conversation.updated", {"conversation_id": conversation["id"]})
-        self._tasks[run["id"]] = asyncio.create_task(self._execute(run, switched))
+        task = asyncio.create_task(self._execute(run, switched))
+        self._tasks[run["id"]] = task
+        task.add_done_callback(lambda done, run=run: self._task_done(run, done))
         return user["id"], run["id"]
 
     def cancel(self, run_id: str) -> bool:
@@ -3067,53 +3357,72 @@ class RunManager:
                 "model": run["model"], "state": run["state"], "stage": run["stage"], "text_so_far": message["text"],
                 "sources": message["sources"], "error": error}
 
+    def _replayed(self, conversation: dict, device: dict, client_msg_id: str, text: str) -> tuple[str, str] | None:
+        existing = self._store.find_message_by_client_id(device["id"], client_msg_id)
+        if existing is None:
+            return None
+        if existing["conversation_id"] != conversation["id"] or existing["text"] != text:
+            raise ApiError(409, "idempotency_conflict", "Bu mesaj kimliği başka bir mesaj için kullanılmış.")
+        return existing["id"], self._store.run_for_user_message(existing["id"])["id"]
+
     def _owned_upload(self, upload_id: str, device: dict) -> dict:
         upload = self._store.get_upload(upload_id)
         if upload is None or upload["device_id"] != device["id"]:
             raise ApiError(404, "upload_not_found", "Ek bulunamadı.")
         return upload
 
+    def _task_done(self, run: dict, task: asyncio.Task) -> None:
+        self._tasks.pop(run["id"], None)
+        if task.cancelled():
+            # Also covers a task cancelled before its first step, when _execute never ran.
+            # _finish is a no-op if _execute already recorded the outcome.
+            if self._closing:
+                self._finish(run, "error", *RESTARTED)
+            else:
+                self._finish(run, "cancelled", *CANCELLED)
+
     async def _execute(self, run: dict, switched: bool) -> None:
         progress = {"text": ""}
         watcher = None
+        loading_since = None
         try:
             self._status(run, "queued", "")
-            async with self._gate.slot(run["model"]):
+            lock = self._conversation_locks.setdefault(run["conversation_id"], asyncio.Lock())
+            async with lock, self.gate.slot(run["model"]):
                 if switched:
                     self._status(run, "queued", f"Fotoğraf için {run['model']} kullanılacak.")
                 if await self._model_state(run["model"]) != "ready":
+                    loading_since = time.time()
                     self._status(run, "loading_model", "Model yükleniyor.")
-                    watcher = asyncio.create_task(self._catalog.watch_loading(self._bus, run["model"]))
+                    watcher = asyncio.create_task(self._catalog.watch_loading(self._bus, run["model"], loading_since))
                 user = self._store.get_message(run["user_message_id"])
-                history = [m for m in self._store.list_messages(run["conversation_id"], limit=200)
-                           if m["status"] == "done" and m["id"] not in (run["user_message_id"],
-                                                                        run["assistant_message_id"])]
+                history = [m for m in self._store.list_messages(run["conversation_id"], before=user["id"],
+                                                                limit=HISTORY_LIMIT) if m["status"] == "done"]
                 sources = await self._gather_sources(run, user, history) if run["web"] else []
                 attachments = [self._attachment(upload_id) for upload_id in user["attachments"]]
                 messages = build_messages(history, user["text"], attachments, sources)
-                usage = await self._generate(run, messages, progress, watcher)
-            self._store.update_message(run["assistant_message_id"], text=progress["text"], status="done")
-            self._store.update_run(run["id"], state="done", stage="done", usage=usage, finished=True)
-            self._bus.publish("run.done", {"run_id": run["id"], "message_id": run["assistant_message_id"],
-                                           "usage": usage})
+                info = await self._generate(run, messages, progress, watcher)
+            if not progress["text"].strip():
+                raise UpstreamError("empty_completion", EMPTY_AFTER_REASONING if info["reasoning"] else EMPTY)
+            self._finish(run, "done", text=progress["text"], usage=info["usage"])
         except asyncio.CancelledError:
             if self._closing:
-                self._finish(run, "error", *RESTARTED, progress["text"])
+                self._finish(run, "error", *RESTARTED, text=progress["text"])
             else:
-                self._finish(run, "cancelled", "cancelled", "İptal edildi.", progress["text"])
+                self._finish(run, "cancelled", *CANCELLED, text=progress["text"])
             raise
         except (UpstreamError, ApiError) as exc:
             code = exc.code
-            if watcher is not None and not progress["text"] and code == "model_error":
-                code = "model_load_failed"  # the model never produced a token after a cold start (spec §11)
-            self._finish(run, "error", code, exc.message, progress["text"])
+            if (code == "model_error" and loading_since is not None and not progress["text"]
+                    and await self._catalog.load_failed_since(run["model"], loading_since)):
+                code = "model_load_failed"
+            self._finish(run, "error", code, exc.message, text=progress["text"])
         except Exception:
             LOG.exception("run %s failed", run["id"])
-            self._finish(run, "error", "internal_error", "Beklenmeyen bir hata oluştu.", progress["text"])
+            self._finish(run, "error", "internal_error", "Beklenmeyen bir hata oluştu.", text=progress["text"])
         finally:
             if watcher is not None:
                 watcher.cancel()
-            self._tasks.pop(run["id"], None)
 
     async def _model_state(self, model: str) -> str:
         try:
@@ -3138,14 +3447,15 @@ class RunManager:
                           image=image)
 
     async def _generate(self, run: dict, messages: list[dict], progress: dict, watcher) -> dict:
+        """Stream the answer into progress["text"]. Returns the stream info (usage, finish_reason, reasoning)."""
         limit = self._settings.busy_retry_limit
         for attempt in range(limit + 1):
-            usage, buffer, started = {}, "", False
+            info, buffer, started = {}, "", False
             if watcher is None:
                 self._status(run, "generating", "")
             last_flush = last_checkpoint = time.monotonic()
             try:
-                async for piece in self._upstream.chat_stream({"model": run["model"], "messages": messages}, usage):
+                async for piece in self._upstream.chat_stream({"model": run["model"], "messages": messages}, info):
                     if not started:
                         started = True
                         if watcher is not None:
@@ -3162,8 +3472,10 @@ class RunManager:
                         last_checkpoint = now
                 if buffer:
                     self._delta(run, buffer)
-                return usage
+                return info
             except UpstreamError as exc:
+                if buffer:
+                    self._delta(run, buffer)  # the phone must see exactly the text that is saved
                 if exc.code != "upstream_busy" or progress["text"] or attempt == limit:
                     raise
                 self._status(run, "queued", "Model sunucusu dolu, yeniden denenecek.")
@@ -3177,12 +3489,21 @@ class RunManager:
     def _delta(self, run: dict, text: str) -> None:
         self._bus.publish("run.delta", {"run_id": run["id"], "message_id": run["assistant_message_id"], "text": text})
 
-    def _finish(self, run: dict, state: str, code: str, message: str, text: str | None = None) -> None:
-        self._store.update_message(run["assistant_message_id"], text=text, status=state)
-        self._store.update_run(run["id"], state=state, stage=state, error_code=code, error_message=message,
-                               finished=True)
-        self._bus.publish("run.error", {"run_id": run["id"], "message_id": run["assistant_message_id"],
-                                        "code": code, "message": message})
+    def _finish(self, run: dict, state: str, code: str | None = None, message: str | None = None, *,
+                text: str | None = None, usage: dict | None = None) -> None:
+        """Record a terminal state and its event in one transaction. Later calls for the same run do nothing."""
+        with self._store.transaction():
+            if self._store.get_run(run["id"])["state"] in TERMINAL_RUN_STATES:
+                return
+            self._store.update_message(run["assistant_message_id"], text=text, status=state)
+            self._store.update_run(run["id"], state=state, stage=state, error_code=code, error_message=message,
+                                   usage=usage, finished=True)
+            ids = {"run_id": run["id"], "message_id": run["assistant_message_id"]}
+            if state == "done":
+                event = self._store.append_event("run.done", {**ids, "usage": usage})
+            else:
+                event = self._store.append_event("run.error", {**ids, "code": code, "message": message})
+        self._bus.deliver(event)
 ```
 
 - [ ] **Step 4: Add the routes**
@@ -3218,7 +3539,7 @@ async def cancel_run(run_id: str, state=Depends(app_state), _=Depends(current_de
     return {"ok": True}
 ```
 
-Append to `gateway/sisyphos_gateway/routes/conversations.py`:
+Append to `gateway/sisyphos_gateway/routes/conversations.py` (the model check lives in `RunManager.submit`, after the idempotency check):
 ```python
 class MessageIn(BaseModel):
     client_msg_id: str = Field(min_length=8, max_length=64)
@@ -3234,7 +3555,6 @@ async def post_message(conversation_id: str, body: MessageIn, state=Depends(app_
     conversation = existing(state, conversation_id)
     if not body.text.strip():
         raise ApiError(422, "empty_message", "Mesaj boş olamaz.")
-    await require_model(state, body.model)
     message_id, run_id = await state.runs.submit(
         conversation=conversation, device=device, client_msg_id=body.client_msg_id, text=body.text,
         model=body.model, web=body.web, attachment_ids=body.attachments)
@@ -3252,7 +3572,7 @@ from .routes import conversations, hello, runs as run_routes
 - [ ] **Step 5: Run the tests**
 
 Run: `.venv/bin/pytest tests/test_messages.py -q`
-Expected: `12 passed`
+Expected: `19 passed`
 
 - [ ] **Step 6: Run the whole suite**
 
@@ -3264,7 +3584,7 @@ Expected: all pass.
 ```bash
 cd /mnt/2tb_ssd/sisyphos
 git add gateway/sisyphos_gateway/runs.py gateway/sisyphos_gateway/routes/runs.py gateway/sisyphos_gateway/routes/conversations.py gateway/sisyphos_gateway/api.py gateway/tests/test_messages.py
-git commit -m "gateway: run manager with idempotent messages, retries and cancel" -m "Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
+git commit -m "gateway: run manager with atomic, idempotent runs, retries and cancel" -m "Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
 ```
 
 ---
@@ -3406,6 +3726,8 @@ git commit -m "gateway: upload route with size limit and content validation" -m 
 ```python
 import time
 
+from tests.helpers import new_conversation
+
 
 def test_list_models(client, device):
     body = client.get("/api/v1/models", headers=device["headers"]).json()
@@ -3429,6 +3751,24 @@ def test_unknown_model_and_action(client, device):
     assert client.post("/api/v1/models/muse-fast/restart", headers=device["headers"]).status_code == 404
 
 
+def test_model_actions_are_refused_while_a_model_generates(client, device, fake):
+    fake.delay = 0.3
+    headers = device["headers"]
+    conversation = new_conversation(client, headers)
+    run_id = client.post(f"/api/v1/conversations/{conversation['id']}/messages",
+                         json={"client_msg_id": "msg-0001", "text": "Selam"}, headers=headers).json()["run_id"]
+    deadline = time.monotonic() + 2
+    while client.get(f"/api/v1/runs/{run_id}", headers=headers).json()["stage"] != "generating":
+        assert time.monotonic() < deadline
+        time.sleep(0.01)
+    load_other = client.post("/api/v1/models/qwen3.8-27b/load", headers=headers)
+    unload_busy = client.post("/api/v1/models/muse-fast/unload", headers=headers)
+    assert (load_other.status_code, load_other.json()["error"]["code"]) == (409, "model_busy")
+    assert unload_busy.status_code == 409
+    assert fake.actions == []
+    client.post(f"/api/v1/runs/{run_id}/cancel", headers=headers)
+
+
 def test_monitor_snapshot(client, device, ctx):
     client.portal.call(ctx.monitor.tick)
     snapshot = client.get("/api/v1/monitor/snapshot", headers=device["headers"]).json()
@@ -3442,9 +3782,12 @@ Expected: FAIL with 404s.
 
 - [ ] **Step 3: Implement**
 
+Manual load and unload share the run gate (Astra review): loading another model while one is generating, or unloading the model that is generating, is refused with `409 model_busy`. A load holds a gate slot until the panel reports the model healthy, so no run on a third model starts a swap in the middle of it. AURA's traffic bypasses the gateway, so this cannot protect it.
+
 `gateway/sisyphos_gateway/routes/models.py`:
 ```python
 import asyncio
+import time
 
 from fastapi import APIRouter, Depends
 
@@ -3466,9 +3809,14 @@ async def list_models(state=Depends(app_state), _=Depends(current_device)):
 
 async def perform(state, action: str, name: str) -> None:
     state.bus.publish("model.state", {"name": name, "state": PENDING_STATE[action]})
-    watcher = asyncio.create_task(state.catalog.watch_loading(state.bus, name)) if action == "load" else None
+    watcher = None
     try:
-        await state.upstream.model_action(action, name)
+        if action == "load":
+            watcher = asyncio.create_task(state.catalog.watch_loading(state.bus, name, time.time()))
+            async with state.runs.gate.slot(name):
+                await state.upstream.model_action(action, name)
+        else:
+            await state.upstream.model_action(action, name)
     except UpstreamError as exc:
         state.bus.publish("model.state", {"name": name, "state": "failed", "message": exc.message})
         return
@@ -3484,6 +3832,9 @@ async def model_action(name: str, action: str, state=Depends(app_state), _=Depen
         raise ApiError(404, "unknown_action", "Bilinmeyen işlem.")
     if not await state.catalog.exists(name):
         raise ApiError(404, "model_not_found", "Model bulunamadı.")
+    busy = state.runs.gate.busy_model
+    if (action == "load" and busy not in (None, name)) or (action == "unload" and busy == name):
+        raise ApiError(409, "model_busy", f"{busy} şu an cevap üretiyor. Bitince tekrar deneyin.")
     task = asyncio.create_task(perform(state, action, name))
     state.background.add(task)
     task.add_done_callback(state.background.discard)
@@ -3515,7 +3866,7 @@ from .routes import (conversations, hello, models as model_routes, monitor as mo
 - [ ] **Step 4: Run the tests**
 
 Run: `.venv/bin/pytest tests/test_models_api.py -q`
-Expected: `4 passed`
+Expected: `5 passed`
 
 - [ ] **Step 5: Commit**
 
@@ -3529,7 +3880,7 @@ git commit -m "gateway: model control and monitor snapshot routes" -m "Co-Author
 
 ### Task 16: WebSocket event stream
 
-Protocol (spec §5.2): the socket is accepted first, then authenticated. On failure it is closed with `4401` (not paired) or `4403` (revoked), so the app can tell the cases apart. The first client message must be `{"type": "hello", "data": {"last_seq": N, "app_version": "..."}}` within 10 s, otherwise close `4400`. The server replays missed events or sends one `sync.reset`, then streams live events. Every `ws_recheck_seconds` it re-checks revocation and closes `4403`. A subscriber that overflowed is closed with `4408` so the app reconnects and replays.
+Protocol (spec §5.2): the socket is accepted first, then authenticated. On failure it is closed with `4401` (not paired) or `4403` (revoked), so the app can tell the cases apart. The first client message must be `{"type": "hello", "data": {"last_seq": N, "app_version": "..."}}` within 10 s, otherwise close `4400`. The server replays missed events or sends one `sync.reset`, then streams live events. Every `ws_recheck_seconds` it re-checks revocation and closes `4403`, during the replay as well. A send that takes over 10 s ends the connection. A subscriber that overflowed is closed with `4408` so the app reconnects and replays.
 
 **Files:**
 - Create: `gateway/sisyphos_gateway/routes/events.py`
@@ -3640,6 +3991,7 @@ from ..errors import ApiError
 
 router = APIRouter()
 HELLO_TIMEOUT_SECONDS = 10
+SEND_TIMEOUT_SECONDS = 10
 CLOSE_CODES = {401: 4401, 403: 4403}
 
 
@@ -3670,6 +4022,21 @@ async def events(websocket: WebSocket):
     except ApiError as exc:
         await websocket.close(code=CLOSE_CODES.get(exc.status, 4401), reason=exc.code)
         return
+    fingerprint = fingerprint_from_header(websocket.headers.get("x-client-cert"))
+    recheck = state.settings.ws_recheck_seconds
+    next_check = time.monotonic() + recheck
+
+    def revoked() -> bool:
+        """Re-check revocation every `recheck` seconds, also while a long backlog is replayed."""
+        nonlocal next_check
+        if time.monotonic() < next_check:
+            return False
+        next_check = time.monotonic() + recheck
+        return state.auth.is_revoked(fingerprint)
+
+    async def send(event: dict) -> None:
+        await asyncio.wait_for(websocket.send_json(event), SEND_TIMEOUT_SECONDS)
+
     # Subscribe before replaying so nothing published in between is lost; seq dedupes the overlap.
     subscription = state.bus.subscribe()
     reader = getter = None
@@ -3683,17 +4050,17 @@ async def events(websocket: WebSocket):
         backlog = state.bus.replay(last_seq)
         if backlog is None:
             reset = state.bus.reset_event()
-            await websocket.send_json(reset)
+            await send(reset)
             sent = reset["seq"]
         else:
             sent = last_seq
             for event in backlog:
-                await websocket.send_json(event)
+                await send(event)
                 sent = event["seq"]
+                if revoked():
+                    await websocket.close(code=4403, reason="device_revoked")
+                    return
 
-        fingerprint = fingerprint_from_header(websocket.headers.get("x-client-cert"))
-        recheck = state.settings.ws_recheck_seconds
-        next_check = time.monotonic() + recheck
         reader = asyncio.create_task(read_until_disconnect(websocket))
         while True:
             getter = getter or asyncio.create_task(subscription.queue.get())
@@ -3704,18 +4071,16 @@ async def events(websocket: WebSocket):
             if getter in done:
                 event, getter = getter.result(), None
                 if event["seq"] > sent:
-                    await websocket.send_json(event)
+                    await send(event)
                     sent = event["seq"]
             if subscription.overflowed and subscription.queue.empty():
                 await websocket.close(code=4408, reason="overflow")
                 return
-            if time.monotonic() >= next_check:
-                if state.auth.is_revoked(fingerprint):
-                    await websocket.close(code=4403, reason="device_revoked")
-                    return
-                next_check = time.monotonic() + recheck
-    except (WebSocketDisconnect, RuntimeError, OSError):
-        pass
+            if revoked():
+                await websocket.close(code=4403, reason="device_revoked")
+                return
+    except (WebSocketDisconnect, RuntimeError, OSError, asyncio.TimeoutError):
+        pass  # the client went away or stopped reading
     finally:
         for task in (reader, getter):
             if task is not None:
@@ -3941,6 +4306,18 @@ Append a short "Smoke result" note under this task with the date and what happen
 
 ---
 
+**Smoke result (2026-12-21):** Run against the live panel with AURA idle and a throwaway state dir.
+- `/hello`, the 401 without headers, `/models` and `/monitor/snapshot` (two RTX 3090s) all answered as specified.
+- `Qwen3.5-4B-Q8_0` cold-started and answered `4`. The event order was `queued → loading_model → model.state loading → model.loading → model.state ready → generating → delta → done`.
+- The test card upload switched the run to `qwen3.8-27b`. It loaded in about 112 s, streaming ten `model.loading` stages, then read "SISYPHOS 4217" and named the red shape, so `verified: true` was committed.
+- The unload went through the gateway (`unloading → unloaded`). A second, concurrent unload got `409 model_busy`.
+- The gateway log had no errors, and shutdown was clean.
+- Noted, not fixed:
+  - `model.loading.state` carries the panel's job words (`starting`).
+  - The panel config has a second entry `embeddinggemma-2-F16` without the `embeddings` flag, so it is listed as a chat model. This is a panel config issue, and `admin/` was not touched.
+
+---
+
 ### Task 19: Astra review checkpoint (controller only)
 
 - [ ] **Step 1: Send Astra a read-only review request**
@@ -3957,3 +4334,48 @@ Expected: the header shows `sandbox: read-only`. Exit 0.
 - [ ] **Step 2: Triage the findings with Kağan**
 
 Present each finding with your own position (accept / reject + why). Fix accepted ones with TDD in follow-up commits. The API contract freezes after this step, and P2 (search) and P3 (Android) start from it.
+
+---
+
+## Amendments after implementation review
+
+Tasks 1–11 were reviewed after implementation. These fixes landed as separate commits and are not repeated in the task text above:
+
+- `store.py`: `transaction()` survives a failing COMMIT and nests (inner calls join the outer one); alert open/resolve run in a transaction, with a partial unique index on open alerts; a revoked device's name can be reused (partial unique index); `messages` has `seq INTEGER PRIMARY KEY` so order survives VACUUM; `before` is scoped to its conversation; a malformed cursor raises `ValueError`; `event_bounds` reads under one lock.
+- `upstream.py`: an HTTP error after the stream opened is `stream_interrupted`; non-dict JSON chunks are skipped.
+- `prompt.py`: closing `</kaynak`/`</belge` inside bodies are neutralised (U+2215) and `<`/`>` escaped in attributes; web sources move from the system message to the last user turn (the rule sentence stays in the system message); a turn that alone exceeds the budget raises `ApiError(413, "context_too_large")`.
+- `gate.py`: strict FIFO waiter queue with synchronous release, so a stream of same-model runs cannot starve another model and a double cancel cannot wedge the gate.
+- `uploads.py`: images over 40 MP are rejected before decoding (`image_too_large`), JPEG decodes via `draft()`; PDF extraction stops at `MAX_TEXT_CHARS` or 300 pages and sets `meta["truncated"]`; encrypted PDFs get `encrypted_pdf`; text is accepted for any `text/*` MIME, or octet-stream with an allow-listed extension, decoded with `utf-8-sig`, NUL anywhere rejected.
+- `monitor.py`: the disk check runs in a thread and an unreadable disk opens `disk_low` instead of aborting the tick; overview and status are fetched separately (`router_down` names the failing layer); stale `gpu_hot` holds are cleared and alerts for vanished GPUs resolved; a `loading()` error skips the `model_load_failed` rules; non-finite numbers and malformed rows are skipped; `disk_low` resolves at 22 GiB (hysteresis); snapshot gains `disk_free_bytes`.
+- `api.py` / `deps.py` (Task 12): unexpected exceptions return the 500 envelope (`internal_error`) without echoing the exception; `UpstreamError` on REST returns 502 (503 for `upstream_busy`); the lifespan cleans up on every path (background tasks cancelled and awaited, then run manager, upstream, store — each step isolated); housekeeping logs and continues; `current_device` records `last_seen_at` at most once per 60 s; HTTPException headers (e.g. `Allow`) are kept; an empty conversation PATCH is `422 empty_patch`.
+- `runs.py` (Task 13): history holds only answered turns (`answered_turns`: a user message plus its finished, non-empty reply), so a failed or cancelled turn never yields two consecutive user turns; buffered deltas are flushed on every exit; a failing `_finish` or task cannot strand a run; watcher errors are logged; an unknown model state is treated as ready; deleting a conversation cancels its runs, and a submit racing a delete gets `404 conversation_not_found`.
+- Uploads (Task 14): an ASGI middleware refuses oversized upload bodies (by `Content-Length`, and by counting bytes for chunked bodies) before they are spooled; files are written to a temp name with mode 0600, then renamed after the DB insert, so a failure leaves no orphan; the uploads directory is 0700.
+- Model routes (Task 15): one manual model action at a time (`409 model_busy`); unload of the generating model is refused with 409 per spec, and an accepted unload holds the gate under the sentinel key `unload:<name>`, which excludes every run; `queued` is published while waiting for the gate and the pending state only once inside; every action ends with a terminal `model.state` (`failed` on shutdown or unexpected error); `model_action` uses an 1800 s read timeout.
+- WebSocket and entry point (Tasks 16–17): `hello.last_seq` must be a non-negative int (else 4400); reader-task errors are retrieved and logged; uvicorn runs with `ws_max_size=65536` and `timeout_graceful_shutdown=10`; `devtools` validates the device name, writes the header file 0600 and refuses the production state directory without `--allow-production`.
+
+- Contract fixes from the whole-branch review (spec §5 updated to match): explicit `user_message_id`/`assistant_message_id` in the message POST, the run view and every `run.*` event; messages carry `run_id` and `error`; run-triggered loads publish `model.state`; one model-state vocabulary on REST and events (`starting→loading`, `stopping→unloading`, `stopped→unloaded`); fixed Turkish upstream messages (raw panel text only logged); `GET /hello` returns `latest_seq`; idempotent replay precedes the conversation check; a failing search provider does not fail the run; the photo-switch status is sent at submit; uploads refuse requests without certificate headers before reading the body; the auth cache is bounded; opening `<kaynak`/`<belge` tags are neutralised too, and a documents rule joins the system message.
+
+### Deferred (noted, not done in P1a)
+
+- Soft-deleted conversations, messages, runs and resolved alerts are never hard-deleted.
+- A run has no wall-clock cap or `max_tokens`; a looping model holds the gate until cancelled.
+- A `model_load_failed` alert resolves about 30–40 s after opening, because the panel drops finished job records.
+
+- Astra's contract review (Task 19) findings 1–11, applied in `339f2ff` and `da0fc08`: delta `offset` and `text_length` (code points) with the client merge rule in spec §5.2.1; durable deltas (text and `run.delta` in one transaction, the 2 s checkpoint removed); the idempotency fingerprint covers conversation, text, requested model, `web` and ordered attachments; one state vocabulary plus `unknown`, also for `model.loading`; `model.state ready` on stream open and `failed` only for `model_load_failed`; `finish_reason` persisted and exposed; non-JSON SSE `data:` is `stream_interrupted`; `Source.read_status`; pair-trimmed history; one `empty_message` code; a load timeout checks the real state; PATCH racing DELETE is 404.
+
+- Review of those commits, fixed in `28046f4` and `65d6f07`: schema versioning through `PRAGMA user_version` (`SCHEMA_VERSION = 1`, ordered migrations in one transaction, idempotent `ADD COLUMN`, a newer database refuses to open); a NULL `request_hash` (pre-migration row) is compared by conversation and text; a run that owned a cold load and ended without `ready` publishes the model's real state (on cancel from a detached task); a timed-out manual load publishes `ready`, `loading` or `failed` by the real state, and still publishes the shutdown failure when cancelled; source views carry `read_status`.
+
+- Astra's final check approved the freeze and left three findings, fixed in `b8b64f5` and `bf6820f`: every failed manual load (also the panel's own 900 s timeout, which arrives as HTTP 503) re-checks the real state; a model still `loading` is followed by `ModelCatalog.settle` for at most 30 min and ends in its settled state or `unknown`, also after a run that owned the load (detached, cancelled on shutdown); `on_open` only on HTTP 200, any other non-error status is `upstream_error`. The contract is frozen (spec §5 header).
+
+### For the P2 plan (from Astra's review)
+
+- Replace `gather(...) -> list[Source]` with a `SearchResult {sources, warnings, query}` and a typed stage-callback Protocol, so partial failures ("2 of 4 pages unreadable") are stored with the message, not only sent as a transient `run.status`.
+- Budget sources after the user turn and attachments: trim source text to the remaining budget instead of letting `web: true` turn an answerable question into `context_too_large`; `run.sources` lists only the sources actually given to the model.
+- Run the query-rewrite call under the run's existing gate slot (never acquire the gate again from inside), and note that panel tuning can override its 48-token limit.
+
+### P1b follow-ups
+
+- Verify against the real router that `model.state ready` on stream open is honest: llama-swap must not send response headers before the model is healthy (Astra could confirm the panel waits for upstream headers, not llama-swap itself). Check the event order of one cold-load run through the deployed gateway.
+- Any local process can reach `127.0.0.1:11450` and present a copied certificate PEM. Keep 11450 off Docker bridges, and consider a shared-secret header that only Nginx sends, or a unix socket.
+- Nginx must set `client_max_body_size` (about 21 MB) on the upload location, as a third limit in front of the gateway's middleware and route checks.
+- Dev devices created with `devtools` never expire; revoke them after use.
