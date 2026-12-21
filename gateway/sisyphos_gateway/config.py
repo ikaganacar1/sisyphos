@@ -33,5 +33,6 @@ class Settings:
         return cls(
             state_dir=Path(os.getenv("SISYPHOS_STATE", "/var/lib/sisyphos-gateway")),
             upstream_url=os.getenv("SISYPHOS_UPSTREAM", "http://127.0.0.1:11435"),
+            capabilities_file=Path(os.getenv("SISYPHOS_CAPABILITIES", str(PROJECT_ROOT / "capabilities.yaml"))),
             model_disk=Path(os.getenv("SISYPHOS_MODEL_DISK", "/mnt/2tb_ssd/gguf_models")),
         )
