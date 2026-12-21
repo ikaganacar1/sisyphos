@@ -209,6 +209,22 @@ class ChatViewModelTest {
     }
 
     @Test
+    fun typingKeepsTheDraftVersionButReplacementsBumpIt() {
+        // The composer shows the ViewModel's draft only when draftVersion moves (found live: shared text and a
+        // restored draft never reached the field).
+        val vm = vm(null)
+        vm.setDraft("mer")
+        assertEquals(0, vm.state.value.draftVersion)
+        vm.appendDraft("paylaşılan")
+        assertEquals("mer\npaylaşılan", vm.state.value.draft)
+        assertEquals(1, vm.state.value.draftVersion)
+        backend.failCreate = true
+        vm.send() // cleared (2), then restored (3)
+        assertEquals("mer\npaylaşılan", vm.state.value.draft)
+        assertEquals(3, vm.state.value.draftVersion)
+    }
+
+    @Test
     fun blankDraftOrBusyRunDoesNotSend() {
         val vm = vm()
         vm.setDraft("   ")

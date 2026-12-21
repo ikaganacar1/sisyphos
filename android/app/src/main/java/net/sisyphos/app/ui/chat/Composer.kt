@@ -65,10 +65,11 @@ fun Composer(
     onAttach: () -> Unit,
     onRemoveAttachment: (Long) -> Unit,
 ) {
-    // The field keeps its own text so typing never waits for the ViewModel; a cleared draft clears it.
+    // The field keeps its own text so typing never waits for the ViewModel. A draft the ViewModel replaced
+    // (cleared on send, restored after a failed send, text shared from another app) bumps draftVersion.
     var text by rememberSaveable { mutableStateOf(state.draft) }
-    LaunchedEffect(state.draft) {
-        if (state.draft.isEmpty() && text.isNotEmpty()) text = ""
+    LaunchedEffect(state.draftVersion) {
+        if (state.draftVersion > 0) text = state.draft
     }
     Column(
         Modifier

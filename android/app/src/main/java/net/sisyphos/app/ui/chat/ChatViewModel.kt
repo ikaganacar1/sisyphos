@@ -96,6 +96,8 @@ data class ChatUiState(
     val models: List<ModelInfo> = emptyList(),
     val web: Boolean = false,
     val draft: String = "",
+    /** Bumped only when the ViewModel itself replaces the draft (send, restore, share), never by typing. */
+    val draftVersion: Int = 0,
     val attachments: List<AttachmentUi> = emptyList(),
     val items: List<ChatItem> = emptyList(),
     /** The run to stop, while one is in flight. */
@@ -121,7 +123,13 @@ class ChatViewModel(
     private val prepare: suspend (uri: String) -> PreparedFile,
 ) : ViewModel() {
     private val conversationId = MutableStateFlow(initialConversationId)
-    private val draft = MutableStateFlow("")
+    /** The draft and how many times the ViewModel replaced it; one flow, so the two never disagree. */
+    private data class Draft(val text: String = "", val version: Int = 0)
+
+    private val draft = MutableStateFlow(Draft())
+
+    /** A change the composer did not make itself: the field has to show it. */
+    private fun replaceDraft(transform: (String) -> String) = draft.update { Draft(transform(it.text), it.version + 1) }
     private val web = MutableStateFlow(false)
     private val attachments = MutableStateFlow<List<AttachmentUi>>(emptyList())
     private val chosenModel = MutableStateFlow<String?>(null)
@@ -181,7 +189,7 @@ class ChatViewModel(
     // ---- intents ----
 
     fun setDraft(text: String) {
-        draft.value = text
+        draft.update { it.copy(text = text) }
     }
 
     fun toggleWeb() = web.update { !it }
@@ -197,16 +205,16 @@ class ChatViewModel(
     private var sending = false
 
     fun send() {
-        val text = draft.value.trim()
+        val text = draft.value.text.trim()
         if (sending || text.isEmpty() || state.value.running || attachments.value.any { it.uploading }) return
-        val sentDraft = draft.value
+        val sentDraft = draft.value.text
         val sentAttachments = attachments.value
         val files = sentAttachments.mapNotNull { it.uploadId }
         val webOn = web.value
         val model = state.value.model
         // Cleared before the (slow) create, otherwise a second tap would create a second conversation.
         sending = true
-        draft.value = ""
+        replaceDraft { "" }
         attachments.value = emptyList()
         viewModelScope.launch {
             try {
@@ -218,7 +226,7 @@ class ChatViewModel(
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    if (draft.value.isEmpty()) draft.value = sentDraft
+                    replaceDraft { it.ifEmpty { sentDraft } }
                     if (attachments.value.isEmpty()) attachments.value = sentAttachments
                     events.send(ChatEvent.Error(ChatError.CREATE))
                     return@launch
@@ -272,7 +280,7 @@ class ChatViewModel(
 
     /** Puts shared text in front of what is typed; it is never sent by itself. */
     fun appendDraft(text: String) {
-        draft.update { if (it.isBlank()) text else it + "\n" + text }
+        replaceDraft { if (it.isBlank()) text else it + "\n" + text }
     }
 
     private fun addAttachment(load: suspend () -> PreparedFile) {
@@ -345,7 +353,7 @@ class ChatViewModel(
 
     private fun build(
         r: Remote,
-        text: String,
+        text: Draft,
         webOn: Boolean,
         files: List<AttachmentUi>,
         picked: String?,
@@ -364,13 +372,14 @@ class ChatViewModel(
             modelState = info?.state,
             models = r.models,
             web = webOn,
-            draft = text,
+            draft = text.text,
+            draftVersion = text.version,
             attachments = files,
             items = items,
             activeRunId = live?.runId,
             running = busy,
             hasMore = more,
-            canSend = text.isNotBlank() && !busy && files.none { it.uploading },
+            canSend = text.text.isNotBlank() && !busy && files.none { it.uploading },
         )
     }
 
