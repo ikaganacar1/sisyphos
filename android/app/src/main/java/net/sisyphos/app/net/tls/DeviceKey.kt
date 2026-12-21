@@ -1,0 +1,68 @@
+package net.sisyphos.app.net.tls
+
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.security.keystore.StrongBoxUnavailableException
+import java.security.KeyPairGenerator
+import java.security.KeyStore
+import java.security.PrivateKey
+import java.security.PublicKey
+import java.security.spec.ECGenParameterSpec
+
+/** Alias of the device key inside AndroidKeyStore, and the alias the TLS key manager offers (A5, A6). */
+const val DEVICE_KEY_ALIAS = "sisyphos-device"
+
+/** Where the EC P-256 device key lives. Tests use an in-memory implementation. */
+interface KeyProvider {
+    fun publicKey(): PublicKey
+    fun privateKey(): PrivateKey
+    fun exists(): Boolean
+    fun create()
+    fun delete()
+}
+
+/**
+ * The real provider: a non-exportable EC P-256 key in AndroidKeyStore (A5). StrongBox is tried first and
+ * dropped when the device has none. BouncyCastle is never registered as a JCA provider anywhere.
+ */
+class AndroidKeyStoreProvider(private val alias: String = DEVICE_KEY_ALIAS) : KeyProvider {
+
+    private fun keyStore(): KeyStore = KeyStore.getInstance(KEYSTORE).apply { load(null) }
+
+    override fun exists(): Boolean = keyStore().containsAlias(alias)
+
+    override fun publicKey(): PublicKey =
+        keyStore().getCertificate(alias)?.publicKey ?: error("No device key '$alias'")
+
+    override fun privateKey(): PrivateKey =
+        keyStore().getKey(alias, null) as? PrivateKey ?: error("No device key '$alias'")
+
+    override fun create() {
+        try {
+            generate(strongBox = true)
+        } catch (_: StrongBoxUnavailableException) {
+            generate(strongBox = false)
+        }
+    }
+
+    override fun delete() {
+        val store = keyStore()
+        if (store.containsAlias(alias)) store.deleteEntry(alias)
+    }
+
+    private fun generate(strongBox: Boolean) {
+        val spec = KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_SIGN)
+            .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
+            .setDigests(KeyProperties.DIGEST_SHA256)
+            .setIsStrongBoxBacked(strongBox)
+            .build()
+        KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, KEYSTORE).apply {
+            initialize(spec)
+            generateKeyPair()
+        }
+    }
+
+    private companion object {
+        const val KEYSTORE = "AndroidKeyStore"
+    }
+}
