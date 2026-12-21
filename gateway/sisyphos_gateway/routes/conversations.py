@@ -106,7 +106,8 @@ class MessageIn(BaseModel):
 async def post_message(conversation_id: str, body: MessageIn, state=Depends(app_state),
                        device: dict = Depends(current_device)):
     fingerprint = request_hash(conversation_id, body.text, body.model, body.web, body.attachments)
-    replayed = state.runs.replay(conversation_id, device, body.client_msg_id, fingerprint)  # before any other check
+    # Before any other check, so a replay works even after the conversation was deleted.
+    replayed = state.runs.replay(conversation_id, device, body.client_msg_id, fingerprint, body.text)
     if replayed:
         return replayed
     conversation = existing(state, conversation_id)
