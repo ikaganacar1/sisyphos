@@ -1,8 +1,11 @@
 """Build OpenAI chat messages for a run within a token budget (spec §6, §7.1, §8)."""
 
 import base64
+import re
 from dataclasses import dataclass
 from datetime import date
+
+from .errors import ApiError
 
 CHARS_PER_TOKEN = 3
 IMAGE_TOKEN_ALLOWANCE = 1000
@@ -34,8 +37,16 @@ def estimate_tokens(text: str) -> int:
     return len(text) // CHARS_PER_TOKEN + 1
 
 
+_CLOSING_TAG = re.compile(r"<\s*/\s*(kaynak|belge)", re.IGNORECASE)
+
+
+def _neutralise(text: str) -> str:
+    """Stop page or document text from closing the wrapper tag it sits in."""
+    return _CLOSING_TAG.sub(lambda m: "<\u2215" + m.group(1), text)
+
+
 def _attr(value: str) -> str:
-    return value.replace('"', "'").replace("\n", " ")
+    return value.replace('"', "'").replace("\n", " ").replace("<", "\u2039").replace(">", "\u203a")
 
 
 def render_sources(sources) -> str:
@@ -43,18 +54,21 @@ def render_sources(sources) -> str:
     for source in sources:
         date_attr = f' tarih="{_attr(source.published)}"' if source.published else ""
         blocks.append(f'<kaynak n="{source.n}" baslik="{_attr(source.title)}" url="{_attr(source.url)}"{date_attr}>\n'
-                      f"{source.text}\n</kaynak>")
-    return SOURCES_RULE + "\n\n" + "\n\n".join(blocks)
+                      f"{_neutralise(source.text)}\n</kaynak>")
+    return "\n\n".join(blocks)
 
 
 def build_messages(history: list[dict], user_text: str, attachments=(), sources=(),
                    budget_tokens: int = 24_000, today: date | None = None) -> list[dict]:
     system = SYSTEM_PROMPT.format(today=(today or date.today()).isoformat())
     if sources:
-        system += "\n\n" + render_sources(sources)
+        system += "\n\n" + SOURCES_RULE
     text = user_text
     for document in (a for a in attachments if a.kind != "image"):
-        text += f'\n\n<belge ad="{_attr(document.name)}">\n{document.text or "(Bu dosyadan metin çıkarılamadı.)"}\n</belge>'
+        body = _neutralise(document.text or "(Bu dosyadan metin çıkarılamadı.)")
+        text += f'\n\n<belge ad="{_attr(document.name)}">\n{body}\n</belge>'
+    if sources:
+        text = render_sources(sources) + "\n\n" + text
     images = [a for a in attachments if a.kind == "image" and a.image]
     if images:
         content = [{"type": "text", "text": text}] + [
@@ -64,6 +78,8 @@ def build_messages(history: list[dict], user_text: str, attachments=(), sources=
     else:
         content = text
     remaining = budget_tokens - estimate_tokens(system) - estimate_tokens(text) - IMAGE_TOKEN_ALLOWANCE * len(images)
+    if remaining < 0:
+        raise ApiError(413, "context_too_large", "Mesaj ve ekler modelin bağlam sınırını aşıyor.")
     kept = []
     for message in reversed(history):
         if message["role"] not in ("user", "assistant") or not message["text"]:
