@@ -5,7 +5,13 @@ import httpx
 from fastapi.testclient import TestClient
 from PIL import Image
 
+import asyncio
+
+import pytest
+
 from sisyphos_gateway.api import create_app
+from sisyphos_gateway.runs import answered_turns
+from sisyphos_gateway.errors import ApiError
 from sisyphos_gateway.store import Store
 from tests.helpers import new_conversation, wait_run
 
@@ -204,3 +210,201 @@ def test_interrupted_runs_are_marked_on_startup(settings, fake):
         saved = app.state.ctx.store.get_run(run["id"])
         assert (saved["state"], saved["error_code"]) == ("error", "gateway_restarted")
         assert app.state.ctx.store.get_message(assistant["id"])["text"] == "yarım"
+
+
+# --- review fixes -----------------------------------------------------------------------------------------------
+
+def msg(role, text, status="done"):
+    return {"role": role, "text": text, "status": status}
+
+
+def test_answered_turns_keeps_only_complete_pairs():
+    pairs = [msg("user", "a"), msg("assistant", "A"), msg("user", "b"), msg("assistant", "", "error"),
+             msg("user", "c"), msg("assistant", "C", "cancelled"), msg("user", "d"), msg("assistant", "D")]
+    assert [m["text"] for m in answered_turns(pairs)] == ["a", "A", "d", "D"]
+    assert answered_turns([msg("assistant", "orphan"), msg("user", "a"), msg("assistant", "A")]) == [
+        msg("user", "a"), msg("assistant", "A")]
+    assert answered_turns([msg("user", "a"), msg("assistant", "", "done")]) == []
+    assert answered_turns([msg("user", "a")]) == []
+    assert answered_turns([]) == []
+
+
+def test_history_after_a_failed_run_has_no_dangling_user_turn(client, device, fake):
+    headers = device["headers"]
+    conversation = new_conversation(client, headers)
+    fake.cut_after = 1
+    failed = wait_run(client, headers, send(client, headers, conversation["id"], "msg-0001", text="bir").json()["run_id"])
+    assert failed["error"]["code"] == "stream_interrupted"
+    fake.cut_after = None
+    wait_run(client, headers, send(client, headers, conversation["id"], "msg-0002", text="iki").json()["run_id"])
+    assert [(m["role"], m["content"]) for m in fake.requests[-1]["messages"][1:]] == [("user", "iki")]
+    assert fake.requests[-1]["messages"][0]["role"] == "system"
+
+
+def test_history_after_success_then_failure_keeps_the_answered_turn(client, device, fake):
+    headers = device["headers"]
+    conversation = new_conversation(client, headers)
+    wait_run(client, headers, send(client, headers, conversation["id"], "msg-0001", text="bir").json()["run_id"])
+    fake.cut_after = 1
+    wait_run(client, headers, send(client, headers, conversation["id"], "msg-0002", text="x").json()["run_id"])
+    fake.cut_after = None
+    wait_run(client, headers, send(client, headers, conversation["id"], "msg-0003", text="iki").json()["run_id"])
+    assert [(m["role"], m["content"]) for m in fake.requests[-1]["messages"][1:]] == [
+        ("user", "bir"), ("assistant", "Merhaba!"), ("user", "iki")]
+
+
+def run_deltas(ctx, run_id):
+    return "".join(e["data"]["text"] for e in ctx.store.events_after(0)
+                   if e["type"] == "run.delta" and e["data"]["run_id"] == run_id)
+
+
+def test_cancel_mid_stream_flushes_buffered_text(client, device, ctx):
+    async def endless(payload, info):  # the in-process fake cannot stream incrementally, so stall by hand
+        for piece in ("Mer", "ha", "ba"):
+            yield piece
+        await asyncio.sleep(30)
+
+    ctx.runs._upstream.chat_stream = endless
+    headers = device["headers"]
+    conversation = new_conversation(client, headers)
+    run_id = send(client, headers, conversation["id"]).json()["run_id"]
+    time.sleep(0.3)  # all three pieces arrived within one 100 ms flush window, so they are still buffered
+    assert run_deltas(ctx, run_id) == ""
+    client.post(f"/api/v1/runs/{run_id}/cancel", headers=headers)
+    run = wait_run(client, headers, run_id)
+    assert (run["state"], run["text_so_far"]) == ("cancelled", "Merhaba")
+    assert run_deltas(ctx, run_id) == "Merhaba"
+
+
+def test_failing_finish_does_not_strand_the_run(client, device, ctx):
+    original = ctx.runs._finish
+    calls = []
+
+    def flaky(*args, **kwargs):
+        calls.append(args[1:3])
+        if len(calls) <= 2:
+            raise RuntimeError("disk gone")
+        return original(*args, **kwargs)
+
+    ctx.runs._finish = flaky
+    run = run_for(client, device["headers"])
+    assert run["state"] == "error" and run["error"]["code"] == "internal_error"
+    assert ctx.runs.active_count == 0
+
+
+def test_unknown_model_state_skips_the_loading_stage(client, device, fake, ctx):
+    fake.fail_paths = {"/api/status"}
+    headers = device["headers"]
+    conversation = new_conversation(client, headers)
+    run = wait_run(client, headers, send(client, headers, conversation["id"], model="qwen3.8-27b").json()["run_id"])
+    assert run["state"] == "done"
+    stages = [e["data"]["stage"] for e in ctx.store.events_after(0) if e["type"] == "run.status"]
+    assert "loading_model" not in stages
+
+
+def test_deleting_a_conversation_cancels_its_runs(client, device, fake, ctx):
+    fake.delay = 0.5
+    headers = device["headers"]
+    conversation = new_conversation(client, headers)
+    other = new_conversation(client, headers)
+    run_id = send(client, headers, conversation["id"]).json()["run_id"]
+    other_run = send(client, headers, other["id"], "msg-0002").json()["run_id"]
+    time.sleep(0.1)
+    started = time.monotonic()
+    assert client.delete(f"/api/v1/conversations/{conversation['id']}", headers=headers).status_code == 204
+    assert wait_run(client, headers, run_id)["state"] == "cancelled"
+    assert time.monotonic() - started < 0.4  # the 1.5 s stream was not read to the end
+    assert wait_run(client, headers, other_run)["state"] == "done"
+
+
+def test_submit_into_a_conversation_deleted_while_awaiting(client, device, ctx):
+    conversation = ctx.store.create_conversation()
+    owner = ctx.store.list_devices()[0]
+    original = ctx.runs._catalog.exists
+
+    async def exists_then_delete(name):
+        ctx.store.delete_conversation(conversation["id"])
+        return await original(name)
+
+    ctx.runs._catalog.exists = exists_then_delete
+
+    async def go():
+        with pytest.raises(ApiError) as caught:
+            await ctx.runs.submit(conversation=conversation, device=owner, client_msg_id="msg-0001", text="x",
+                                  model="muse-fast", web=False, attachment_ids=[])
+        return caught.value.code
+
+    assert client.portal.call(go) == "conversation_not_found"
+
+
+def test_concurrent_submits_with_one_client_msg_id_make_one_run(client, device, ctx, fake):
+    conversation = ctx.store.create_conversation()
+    owner = ctx.store.list_devices()[0]
+
+    async def go():
+        return await asyncio.gather(*[ctx.runs.submit(conversation=conversation, device=owner,
+                                                      client_msg_id="same-id-01", text="x", model="muse-fast",
+                                                      web=False, attachment_ids=[]) for _ in range(5)])
+
+    results = client.portal.call(go)
+    assert len(set(results)) == 1
+    wait_run(client, device["headers"], results[0][1])
+    assert len(fake.requests) == 1
+
+
+def test_cancel_while_waiting_on_the_gate(client, device, ctx, fake):
+    fake.delay = 0.3
+    headers = device["headers"]
+    first, second = new_conversation(client, headers), new_conversation(client, headers)
+    run_a = send(client, headers, first["id"], "msg-0001").json()["run_id"]
+    run_b = send(client, headers, second["id"], "msg-0002", model="qwen3.8-27b").json()["run_id"]
+    time.sleep(0.1)
+    assert client.get(f"/api/v1/runs/{run_b}", headers=headers).json()["state"] == "queued"
+    client.post(f"/api/v1/runs/{run_b}/cancel", headers=headers)
+    assert wait_run(client, headers, run_b)["state"] == "cancelled"
+    assert wait_run(client, headers, run_a)["state"] == "done"
+    assert ctx.runs.gate.busy_model is None and ctx.runs.active_count == 0
+
+
+def test_cancel_during_the_retry_sleep(client, device, ctx, fake):
+    ctx.runs._settings = type("S", (), {"busy_retry_limit": 5, "busy_retry_seconds": 30})()
+    fake.busy_times = 10
+    headers = device["headers"]
+    conversation = new_conversation(client, headers)
+    run_id = send(client, headers, conversation["id"]).json()["run_id"]
+    time.sleep(0.2)
+    client.post(f"/api/v1/runs/{run_id}/cancel", headers=headers)
+    assert wait_run(client, headers, run_id, 2)["state"] == "cancelled"
+    assert ctx.runs.gate.busy_model is None
+
+
+def test_oversized_turn_reports_context_too_large(client, device, ctx, fake):
+    owner = ctx.store.list_devices()[0]
+    path = ctx.settings.uploads_dir / "BIG.txt"
+    path.write_text("x")
+    ctx.store.add_upload(upload_id="BIG", device_id=owner["id"], kind="text", mime="text/plain", path=str(path),
+                         size=1, text="kelime " * 20_000, meta={"name": "big.txt"})
+    headers = device["headers"]
+    conversation = new_conversation(client, headers)
+    run = wait_run(client, headers, send(client, headers, conversation["id"], attachments=["BIG"]).json()["run_id"])
+    assert run["state"] == "error" and run["error"]["code"] == "context_too_large"
+    assert fake.requests == [] and ctx.runs.gate.busy_model is None
+
+
+def test_shutdown_with_a_run_in_flight_is_gateway_restarted(settings, fake):
+    from tests.certs import auth_headers, make_cert
+    fake.delay = 1
+    app = create_app(settings, upstream_transport=httpx.ASGITransport(app=fake.app), background=False)
+    with TestClient(app) as test_client:
+        cert = make_cert("p")
+        app.state.ctx.store.add_device("p", cert["sha256"], cert["serial"])
+        headers = auth_headers(cert)
+        conversation = new_conversation(test_client, headers)
+        run_id = send(test_client, headers, conversation["id"]).json()["run_id"]
+        time.sleep(0.3)
+    store = Store(settings.db_path)
+    try:
+        saved = store.get_run(run_id)
+        assert (saved["state"], saved["error_code"]) == ("error", "gateway_restarted")
+    finally:
+        store.close()

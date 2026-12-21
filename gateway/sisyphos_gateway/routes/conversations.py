@@ -79,6 +79,7 @@ async def patch_conversation(conversation_id: str, body: ConversationIn, state=D
 async def delete_conversation(conversation_id: str, state=Depends(app_state), _=Depends(current_device)):
     if not state.store.delete_conversation(conversation_id):
         raise ApiError(404, "conversation_not_found", "Sohbet bulunamadı.")
+    state.runs.cancel_conversation(conversation_id)
     return Response(status_code=204)
 
 

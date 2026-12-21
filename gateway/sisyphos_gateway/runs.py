@@ -30,6 +30,16 @@ def title_from(text: str) -> str:
     return line if len(line) <= TITLE_CHARS else line[: TITLE_CHARS - 1].rstrip() + "…"
 
 
+def answered_turns(messages: list[dict]) -> list[dict]:
+    """Keep only user messages directly followed by a finished, non-empty assistant reply, and that reply."""
+    kept = []
+    for user, reply in zip(messages, messages[1:]):
+        if (user["role"] == "user" and reply["role"] == "assistant" and reply["status"] == "done"
+                and reply["text"].strip()):
+            kept.extend((user, reply))
+    return kept
+
+
 class RunManager:
     def __init__(self, *, store, bus, upstream, catalog, settings, search):
         self._store = store
@@ -39,7 +49,7 @@ class RunManager:
         self._settings = settings
         self._search = search
         self.gate = ModelGate(per_model=2)
-        self._tasks: dict[str, asyncio.Task] = {}
+        self._tasks: dict[str, tuple[asyncio.Task, str]] = {}  # run id -> (task, conversation id)
         self._conversation_locks: weakref.WeakValueDictionary = weakref.WeakValueDictionary()
         self._closing = False
 
@@ -64,6 +74,8 @@ class RunManager:
         title = title_from(text) if conversation["title"] == DEFAULT_TITLE else None
         try:
             with self._store.transaction():
+                if self._store.get_conversation(conversation["id"]) is None:  # deleted while we awaited
+                    raise ApiError(404, "conversation_not_found", "Sohbet bulunamadı.")
                 user = self._store.add_message(conversation["id"], "user", text, model=chosen,
                                                attachments=[u["id"] for u in uploads], device_id=device["id"],
                                                client_msg_id=client_msg_id)
@@ -80,20 +92,27 @@ class RunManager:
             raise
         self._bus.publish("conversation.updated", {"conversation_id": conversation["id"]})
         task = asyncio.create_task(self._execute(run, switched))
-        self._tasks[run["id"]] = task
+        self._tasks[run["id"]] = (task, conversation["id"])
         task.add_done_callback(lambda done, run=run: self._task_done(run, done))
         return user["id"], run["id"]
 
     def cancel(self, run_id: str) -> bool:
-        task = self._tasks.get(run_id)
-        if task is None:
+        entry = self._tasks.get(run_id)
+        if entry is None:
             return False
-        task.cancel()
+        entry[0].cancel()
         return True
+
+    def cancel_conversation(self, conversation_id: str) -> int:
+        """Cancel every active run of a conversation. Returns how many were cancelled."""
+        targets = [task for task, owner in self._tasks.values() if owner == conversation_id]
+        for task in targets:
+            task.cancel()
+        return len(targets)
 
     async def shutdown(self) -> None:
         self._closing = True
-        tasks = list(self._tasks.values())
+        tasks = [task for task, _ in self._tasks.values()]
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
@@ -128,6 +147,15 @@ class RunManager:
                 self._finish(run, "error", *RESTARTED)
             else:
                 self._finish(run, "cancelled", *CANCELLED)
+            return
+        error = task.exception()
+        if error is None:
+            return
+        LOG.error("run %s task failed", run["id"], exc_info=error)
+        try:
+            self._finish(run, "error", "internal_error", "Beklenmeyen bir hata oluştu.")
+        except Exception:
+            LOG.exception("run %s could not be marked failed", run["id"])
 
     async def _execute(self, run: dict, switched: bool) -> None:
         progress = {"text": ""}
@@ -139,13 +167,14 @@ class RunManager:
             async with lock, self.gate.slot(run["model"]):
                 if switched:
                     self._status(run, "queued", f"Fotoğraf için {run['model']} kullanılacak.")
-                if await self._model_state(run["model"]) != "ready":
+                if await self._model_state(run["model"]) not in ("ready", "unknown"):
                     loading_since = time.time()
                     self._status(run, "loading_model", "Model yükleniyor.")
                     watcher = asyncio.create_task(self._catalog.watch_loading(self._bus, run["model"], loading_since))
+                    watcher.add_done_callback(self._watcher_done)
                 user = self._store.get_message(run["user_message_id"])
-                history = [m for m in self._store.list_messages(run["conversation_id"], before=user["id"],
-                                                                limit=HISTORY_LIMIT) if m["status"] == "done"]
+                history = answered_turns(self._store.list_messages(run["conversation_id"], before=user["id"],
+                                                                   limit=HISTORY_LIMIT))
                 sources = await self._gather_sources(run, user, history) if run["web"] else []
                 attachments = [self._attachment(upload_id) for upload_id in user["attachments"]]
                 messages = build_messages(history, user["text"], attachments, sources)
@@ -171,6 +200,11 @@ class RunManager:
         finally:
             if watcher is not None:
                 watcher.cancel()
+
+    @staticmethod
+    def _watcher_done(task: asyncio.Task) -> None:
+        if not task.cancelled() and task.exception() is not None:
+            LOG.error("loading watcher failed", exc_info=task.exception())
 
     async def _model_state(self, model: str) -> str:
         try:
@@ -221,9 +255,11 @@ class RunManager:
                 if buffer:
                     self._delta(run, buffer)
                 return info
-            except UpstreamError as exc:
+            except BaseException as exc:  # includes CancelledError
                 if buffer:
                     self._delta(run, buffer)  # the phone must see exactly the text that is saved
+                if not isinstance(exc, UpstreamError):
+                    raise
                 if exc.code != "upstream_busy" or progress["text"] or attempt == limit:
                     raise
                 self._status(run, "queued", "Model sunucusu dolu, yeniden denenecek.")
@@ -241,7 +277,8 @@ class RunManager:
                 text: str | None = None, usage: dict | None = None) -> None:
         """Record a terminal state and its event in one transaction. Later calls for the same run do nothing."""
         with self._store.transaction():
-            if self._store.get_run(run["id"])["state"] in TERMINAL_RUN_STATES:
+            current = self._store.get_run(run["id"])
+            if current is None or current["state"] in TERMINAL_RUN_STATES:
                 return
             self._store.update_message(run["assistant_message_id"], text=text, status=state)
             self._store.update_run(run["id"], state=state, stage=state, error_code=code, error_message=message,
