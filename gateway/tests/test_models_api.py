@@ -238,9 +238,9 @@ def test_load_timeout_with_a_model_still_loading_publishes_loading(client, devic
 
     monkeypatch.setattr(Upstream, "model_action", timed_out)
     client.post("/api/v1/models/qwen3.8-27b/load", headers=device["headers"])
-    wait_for(lambda: len(model_states(ctx)) >= 2)
+    wait_for(lambda: model_states(ctx) == ["loading"])
     time.sleep(0.1)
-    assert model_states(ctx) == ["loading", "loading"]
+    assert model_states(ctx) == ["loading"]  # no `failed`, and the pending `loading` is not repeated
 
 
 def test_cancel_during_the_load_timeout_recheck_still_publishes_failed(settings, fake, monkeypatch):
@@ -282,12 +282,16 @@ def test_load_503_with_a_loading_model_is_followed_until_ready(client, device, f
     monkeypatch.setattr(ModelCatalog, "settle", quick)
     fake.action_fail_status = 503
     fake.states["qwen3.8-27b"] = "loading"
+    fake.loading_items = [{"model": "qwen3.8-27b", "state": "starting", "stage": "KV belleği", "elapsed_s": 5,
+                           "started_at": time.time()}]
     client.post("/api/v1/models/qwen3.8-27b/load", headers=device["headers"])
     wait_for(lambda: model_states(ctx)[-1:] == ["loading"])
     time.sleep(0.1)
-    assert model_states(ctx) == ["loading", "loading"]
+    assert model_states(ctx) == ["loading"]  # the pending `loading` is not repeated after the 503
     # a second manual action is still refused while the panel is loading
     assert client.post("/api/v1/models/qwen3.8-27b/unload", headers=device["headers"]).status_code == 409
     fake.states["qwen3.8-27b"] = "ready"
     wait_for(lambda: model_states(ctx)[-1:] == ["ready"])
-    assert model_states(ctx) == ["loading", "loading", "ready"]
+    assert model_states(ctx) == ["loading", "ready"]
+    stages = [e["data"]["stage"] for e in ctx.store.events_after(0) if e["type"] == "model.loading"]
+    assert stages == ["KV belleği"]  # one loading watcher, not two

@@ -27,7 +27,6 @@ async def perform(state, action: str, name: str) -> None:
     gate = state.runs.gate
     key = name if action == "load" else f"unload:{name}"  # the sentinel excludes every run, even on `name`
     watcher = None
-    started = time.time()
     try:
         if gate.busy_model not in (None, key):
             state.bus.publish("model.state", {"name": name, "state": "queued"})
@@ -45,9 +44,9 @@ async def perform(state, action: str, name: str) -> None:
         if current == "ready":  # a slow but successful load: the panel's own timeout is not a failure
             state.bus.publish("model.state", {"name": name, "state": "ready"})
             return
-        if current == "loading":  # the panel is still loading: follow it until it settles
-            state.bus.publish("model.state", {"name": name, "state": "loading"})
-            await state.catalog.settle(state.bus, name, since=started)  # the gate slot is already released
+        if current == "loading":  # still loading: `loading` is already published, follow it until it settles
+            # The gate slot is released by now; the stage watcher keeps running until `finally`.
+            await state.catalog.settle(state.bus, name)
             return
         state.bus.publish("model.state", {"name": name, "state": "failed", "message": exc.message})
         return

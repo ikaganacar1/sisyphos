@@ -74,31 +74,22 @@ class ModelCatalog:
         except UpstreamError:
             return "unknown"
 
-    async def settle(self, bus, name: str, *, timeout_s: float = 1800.0, interval_s: float = 2.0,
-                     since: float | None = None) -> None:
+    async def settle(self, bus, name: str, *, timeout_s: float = 1800.0, interval_s: float = 2.0) -> None:
         """Follow a model the panel reports as `loading` and publish exactly one `model.state` when it settles.
 
         The caller has already published `loading`, so it is never repeated here. `unknown` is published if
-        the deadline passes while the model is still loading. With `since`, `model.loading` stage events keep
-        flowing meanwhile. Raises nothing but CancelledError.
+        the deadline passes while the model is still loading. Raises nothing but CancelledError.
         """
-        watcher = asyncio.create_task(self.watch_loading(bus, name, since)) if since is not None else None
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout_s
         try:
-            loop = asyncio.get_running_loop()
-            deadline = loop.time() + timeout_s
-            try:
+            state = await self.state_of(name)
+            while state == "loading" and loop.time() < deadline:
+                await asyncio.sleep(interval_s)
                 state = await self.state_of(name)
-                while state == "loading" and loop.time() < deadline:
-                    await asyncio.sleep(interval_s)
-                    state = await self.state_of(name)
-                if state == "loading":
-                    state = "unknown"
-                bus.publish("model.state", {"name": name, "state": state})
-            except Exception:
-                LOG.exception("could not settle the state of %s", name)
-        finally:
-            if watcher is not None:
-                watcher.cancel()
+            bus.publish("model.state", {"name": name, "state": "unknown" if state == "loading" else state})
+        except Exception:
+            LOG.exception("could not settle the state of %s", name)
 
     async def exists(self, name: str) -> bool:
         return any(m["name"] == name and not m["embeddings"] for m in await self._upstream.config_models())
