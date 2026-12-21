@@ -150,7 +150,7 @@ def test_the_searxng_script_pins_the_image_and_locks_the_container_down():
 
 def test_the_searxng_settings_are_private_and_json_enabled():
     script = SEARXNG.read_text()
-    assert "keep_only: [duckduckgo, bing, startpage]" in script
+    assert "keep_only: [duckduckgo, bing]" in script and "- name: bing\n    disabled: false" in script
     assert "limiter: false" in script and "formats: [html, json]" in script
     write = script[script.index("write_settings()"):script.index("check_answer()")]
     assert "umask 077" in write and write.index("umask 077") < write.index("settings.yml.new")

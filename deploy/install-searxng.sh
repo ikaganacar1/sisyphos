@@ -24,7 +24,10 @@ write_settings() {  # $1 = secret_key; the file is created under umask 077, then
         cat > "$DIR/settings.yml.new" <<YAML
 use_default_settings:
   engines:
-    keep_only: [duckduckgo, bing, startpage]
+    keep_only: [duckduckgo, bing]
+engines:
+  - name: bing
+    disabled: false
 general:
   instance_name: sisyphos
   contact_url: "https://github.com/ikaganacar1/sisyphos"
@@ -47,8 +50,11 @@ YAML
 check_answer() {  # stdin: SearXNG's JSON answer; succeeds when it has a `results` list, and reports what it saw
     python3 -I -c '
 import json, sys
-data = json.load(sys.stdin)
-if not isinstance(data.get("results"), list):
+try:
+    data = json.load(sys.stdin)
+except ValueError:
+    sys.exit(1)  # not up yet: an empty or partial answer
+if not isinstance(data, dict) or not isinstance(data.get("results"), list):
     sys.exit(1)
 print("results: %d, unresponsive_engines: %s" % (len(data["results"]), data.get("unresponsive_engines", [])))
 if not data["results"]:
