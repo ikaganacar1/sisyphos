@@ -20,8 +20,14 @@ def uvicorn_options(environ: Mapping[str, str]) -> dict:
     return {**common, "host": "127.0.0.1", "port": int(environ.get("SISYPHOS_PORT", "11450"))}
 
 
-def run() -> None:
+def configure_logging() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    for name in ("httpx", "httpcore"):  # one INFO line per request would fill the journal and expose URLs (E12)
+        logging.getLogger(name).setLevel(logging.WARNING)
+
+
+def run() -> None:
+    configure_logging()
     uvicorn.run(create_app(Settings.from_env()), **uvicorn_options(os.environ))
 
 

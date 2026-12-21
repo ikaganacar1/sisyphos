@@ -20,7 +20,9 @@ from .monitor import Monitor
 from .routes import (conversations, events as event_routes, hello, models as model_routes,
                      monitor as monitor_routes, runs as run_routes, uploads as upload_routes)
 from .runs import RunManager
-from .search import NullSearch
+from .reader import Reader
+from .search import NullSearch, WebSearch
+from .searxng import SearxngClient
 from .state import AppState
 from .store import Store, iso
 from .upstream import Upstream, UpstreamError
@@ -106,14 +108,19 @@ def create_app(settings: Settings, *, upstream_transport=None, search=None, back
         settings.uploads_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         settings.uploads_dir.chmod(0o700)
         store = Store(settings.db_path)
-        upstream = runs = None
+        upstream = runs = searxng = reader = None
         tasks: list[asyncio.Task] = []
         try:
             bus = EventBus(store, settings.event_max_rows, settings.event_max_days)
             upstream = Upstream(settings.upstream_url, transport=upstream_transport)
             catalog = ModelCatalog(upstream, load_capabilities(settings.capabilities_file))
+            provider = search
+            if provider is None and settings.searxng_url:
+                searxng = SearxngClient(settings.searxng_url)
+                reader = Reader()
+                provider = WebSearch(searxng, reader, upstream, catalog.capabilities, model_ready=catalog.is_ready)
             runs = RunManager(store=store, bus=bus, upstream=upstream, catalog=catalog, settings=settings,
-                              search=search or NullSearch())
+                              search=provider or NullSearch())
             monitor = Monitor(upstream=upstream, store=store, bus=bus, settings=settings,
                               runs_active=lambda: runs.active_count)
             app.state.ctx = AppState(settings=settings, store=store, bus=bus,
@@ -142,6 +149,12 @@ def create_app(settings: Settings, *, upstream_transport=None, search=None, back
                 await asyncio.gather(*pending, return_exceptions=True)
             except Exception:
                 LOG.exception("background action shutdown failed")
+            for closable in (searxng, reader):
+                if closable is not None:
+                    try:
+                        await closable.aclose()
+                    except Exception:
+                        LOG.exception("web search close failed")
             if upstream is not None:
                 try:
                     await upstream.aclose()

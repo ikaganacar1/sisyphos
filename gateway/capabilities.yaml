@@ -2,7 +2,13 @@
 # Set verified: true only after a real photo test on this server (spec §6, §15.2).
 default_text: muse-fast
 default_vision: qwen3.8-27b
+# quick: extra request keys for short helper calls (the web query rewrite), so a thinking model answers at once.
 models:
+  muse-fast:
+    quick:
+      chat_template_kwargs: {reasoning_effort: low}
   qwen3.8-27b:
     vision: true
     verified: true
+    quick:
+      chat_template_kwargs: {enable_thinking: false}

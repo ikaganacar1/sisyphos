@@ -12,6 +12,7 @@ Environment=SISYPHOS_UDS=/run/sisyphos-gateway/gateway.sock
 Environment=SISYPHOS_CAPABILITIES=/etc/sisyphos/capabilities.yaml
 Environment=SISYPHOS_UPSTREAM=http://127.0.0.1:11435
 Environment=SISYPHOS_MODEL_DISK=/mnt/2tb_ssd/gguf_models
+Environment=SISYPHOS_SEARXNG=http://127.0.0.1:8890
 ExecStart=/opt/sisyphos-gateway/current/bin/sisyphos-gateway
 StateDirectory=sisyphos-gateway
 StateDirectoryMode=0700
@@ -39,6 +40,10 @@ LockPersonality=yes
 SystemCallArchitectures=native
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 CapabilityBoundingSet=
+# SSRF backstop below the page reader's own address checks: private, CGNAT, link-local and site-local ranges are
+# unreachable. It also covers the extractor child, which runs in this cgroup. Loopback stays allowed (the panel on
+# 127.0.0.1:11435, SearXNG on 127.0.0.1:8890, systemd-resolved on 127.0.0.53).
+IPAddressDeny=10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 169.254.0.0/16 fc00::/7 fe80::/10 fec0::/10
 
 [Install]
 WantedBy=multi-user.target

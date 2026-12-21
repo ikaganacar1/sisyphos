@@ -82,6 +82,12 @@ main() {
             --no-build-isolation "$SRC/gateway"
         "$target/bin/python" -I -m pip check
         "$target/bin/python" -I -c "import sisyphos_gateway.api, sisyphos_gateway.pair, sisyphos_gateway.edge"
+        # The extractor child must start from this release: a plain text of 250+ characters comes back as JSON.
+        local sample
+        sample="$(printf 'Sisyphos smoke test sentence. %.0s' {1..10})"
+        printf '%s' "$sample" | "$target/bin/python" -I -m sisyphos_gateway.extract text http://example.invalid/ \
+            | "$target/bin/python" -I -c 'import json, sys; assert "text" in json.loads(sys.stdin.read())' \
+            || die "extractor smoke test failed"
         touch "$target/.complete"
     fi
 

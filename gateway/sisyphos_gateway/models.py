@@ -1,8 +1,10 @@
 """Model capability registry, model DTOs and the loading-stage relay (spec §6)."""
 
 import asyncio
+import copy
+import json
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import yaml
@@ -30,6 +32,25 @@ class Capabilities:
     default_text: str
     default_vision: str | None
     vision: dict[str, bool]  # vision-capable model -> verified with a real photo on this server
+    quick: dict[str, dict] = field(default_factory=dict)  # model -> extra payload keys for short, no-thinking calls
+
+    def quick_options(self, name: str) -> dict:
+        """Payload keys that make `name` answer briefly without thinking (a copy; {} for unknown models)."""
+        return copy.deepcopy(self.quick.get(name, {}))
+
+
+def _quick_options(name: str, value) -> dict:
+    """Only `chat_template_kwargs` (a mapping) is passed on; any other key is ignored with a warning."""
+    if not isinstance(value, dict):
+        raise ValueError(f"models.{name}.quick must be a mapping")
+    kept = {}
+    for key, item in value.items():
+        if key == "chat_template_kwargs" and isinstance(item, dict):
+            kept[key] = item
+        else:
+            LOG.warning("models.%s.quick: ignoring %r (only a chat_template_kwargs mapping is allowed)", name, key)
+    json.dumps(kept)  # must be usable in a request body
+    return kept
 
 
 def load_capabilities(path: Path) -> Capabilities:
@@ -37,7 +58,10 @@ def load_capabilities(path: Path) -> Capabilities:
     entries = data.get("models") or {}
     vision = {name: bool(entry.get("verified", False))
               for name, entry in entries.items() if entry and entry.get("vision")}
-    return Capabilities(default_text=data["default_text"], default_vision=data.get("default_vision"), vision=vision)
+    quick = {name: _quick_options(name, entry["quick"])
+             for name, entry in entries.items() if entry and "quick" in entry}
+    return Capabilities(default_text=data["default_text"], default_vision=data.get("default_vision"), vision=vision,
+                        quick=quick)
 
 
 class ModelCatalog:
@@ -73,6 +97,11 @@ class ModelCatalog:
             return (await self._upstream.status()).get(name, "unknown")
         except UpstreamError:
             return "unknown"
+
+    async def is_ready(self, name: str) -> bool:
+        """Whether a request for `name` would not trigger a cold load. Same rule as the run's loading_model stage:
+        anything but a known not-ready state counts as ready."""
+        return await self.state_of(name) in ("ready", "unknown")
 
     async def settle(self, bus, name: str, *, timeout_s: float = 1800.0, interval_s: float = 2.0) -> None:
         """Follow a model the panel reports as `loading` and publish exactly one `model.state` when it settles.

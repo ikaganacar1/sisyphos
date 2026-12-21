@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 
 from .errors import ApiError
 from .gate import ModelGate
-from .prompt import Attachment, build_messages
+from .prompt import Attachment, build_messages, fit_sources, source_budget
 from .store import DEFAULT_TITLE, TERMINAL_RUN_STATES
 from .upstream import UpstreamError
 
@@ -214,7 +214,11 @@ class RunManager:
                                                                    limit=HISTORY_LIMIT))
                 sources = await self._gather_sources(run, user, history) if run["web"] else []
                 attachments = [self._attachment(upload_id) for upload_id in user["attachments"]]
+                if sources:
+                    sources = fit_sources(sources, source_budget(user["text"], attachments))
                 messages = build_messages(history, user["text"], attachments, sources)
+                if sources:  # only what the model sees, and only once the prompt could be built
+                    self._publish_sources(run, sources)
                 info = await self._generate(run, messages, progress, watcher)
             if not progress["text"].strip():
                 raise UpstreamError("empty_completion", EMPTY_AFTER_REASONING if info["reasoning"] else EMPTY)
@@ -294,12 +298,13 @@ class RunManager:
             LOG.exception("run %s: web search failed, answering without sources", run["id"])
             self._status(run, "searching", "Web araması yapılamadı, cevap web olmadan üretiliyor.")
             return []
-        if sources:
-            views = [{"n": s.n, "title": s.title, "url": s.url, "domain": urlsplit(s.url).hostname or "",
-                      "published": s.published, "read_status": s.read_status} for s in sources]
-            self._store.update_message(run["assistant_message_id"], sources=views)
-            self._bus.publish("run.sources", {**self._event_ids(run), "sources": views})
         return sources
+
+    def _publish_sources(self, run: dict, sources) -> None:
+        views = [{"n": s.n, "title": s.title, "url": s.url, "domain": urlsplit(s.url).hostname or "",
+                  "published": s.published, "read_status": s.read_status} for s in sources]
+        self._store.update_message(run["assistant_message_id"], sources=views)
+        self._bus.publish("run.sources", {**self._event_ids(run), "sources": views})
 
     def _attachment(self, upload_id: str) -> Attachment:
         upload = self._store.get_upload(upload_id)

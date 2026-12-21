@@ -12,6 +12,7 @@ dependencies = [
   "pypdf>=5",
   "python-multipart>=0.0.9",
   "segno>=1.6",
+  "trafilatura>=2.0",
 ]
 
 [project.optional-dependencies]
