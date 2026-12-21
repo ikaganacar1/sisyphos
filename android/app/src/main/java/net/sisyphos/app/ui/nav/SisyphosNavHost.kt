@@ -10,9 +10,11 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
+import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavDestination.Companion.hierarchy
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavHostController
@@ -26,7 +28,10 @@ import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.Settings
 import net.sisyphos.app.R
-import net.sisyphos.app.pairing.PairingPlaceholderScreen
+import net.sisyphos.app.AppContainer
+import net.sisyphos.app.pairing.EnrollClient
+import net.sisyphos.app.pairing.PairingScreen
+import net.sisyphos.app.pairing.PairingViewModel
 import net.sisyphos.app.ui.conversations.ConversationsPlaceholderScreen
 import net.sisyphos.app.ui.models.ModelsPlaceholderScreen
 import net.sisyphos.app.ui.server.ServerPlaceholderScreen
@@ -42,10 +47,19 @@ private val Tabs = listOf(
 )
 
 @Composable
-fun SisyphosNavHost(hasChain: Boolean) {
+fun SisyphosNavHost(container: AppContainer, debugQr: String?) {
     val nav = rememberNavController()
-    NavHost(navController = nav, startDestination = startRoute(hasChain)) {
-        composable(Routes.PAIRING) { PairingPlaceholderScreen() }
+    // Decided once: unpairing later sends the user back through this graph's own navigation.
+    val start = remember { startRoute(container.isPaired) }
+    NavHost(navController = nav, startDestination = start) {
+        composable(Routes.PAIRING) {
+            val vm: PairingViewModel = viewModel(
+                factory = PairingViewModel.Factory(container.keyProvider, EnrollClient(), container.chainStore::save),
+            )
+            PairingScreen(vm, debugQr) {
+                nav.navigate(Routes.MAIN) { popUpTo(Routes.PAIRING) { inclusive = true } }
+            }
+        }
         composable(Routes.MAIN) { MainScaffold() }
     }
 }

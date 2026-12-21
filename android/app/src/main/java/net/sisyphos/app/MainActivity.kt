@@ -6,6 +6,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import net.sisyphos.app.pairing.DebugPayload
 import net.sisyphos.app.ui.nav.SisyphosNavHost
 import net.sisyphos.app.ui.theme.SisyphosTheme
 
@@ -17,9 +18,10 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
         )
         val container = (application as SisyphosApp).container
+        val debugQr = DebugPayload.fromIntent(intent) // always null in release builds
         setContent {
             SisyphosTheme {
-                SisyphosNavHost(hasChain = container.hasChain)
+                SisyphosNavHost(container, debugQr)
             }
         }
     }

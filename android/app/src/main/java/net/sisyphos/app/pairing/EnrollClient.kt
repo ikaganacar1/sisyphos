@@ -31,20 +31,26 @@ class EnrollException(val reason: Reason, message: String, cause: Throwable? = n
     enum class Reason { NETWORK, TLS, CA_MISMATCH, REFUSED, EXPIRED, TOO_LARGE, INVALID_RESPONSE, INVALID_CHAIN }
 }
 
+/** What [PairingViewModel] needs from enrollment; [EnrollClient] is the real one, tests use a fake. */
+interface Enroller {
+    fun enroll(payload: QrPayload, keys: KeyProvider): List<X509Certificate>
+    fun cancel()
+}
+
 /**
  * Enrollment as the phone does it (A7), mirroring `enroll.fetch_ca`, `enroll.enroll` and `enroll._check_chain`.
  * Calls block: run them off the main thread. [cancel] aborts the call in flight.
  */
-class EnrollClient {
+class EnrollClient : Enroller {
     @Volatile
     private var current: Call? = null
 
-    fun cancel() {
+    override fun cancel() {
         current?.cancel()
     }
 
     /** Returns `[device certificate, pinned CA]`, checked against the QR payload and the device key. */
-    fun enroll(payload: QrPayload, keys: KeyProvider): List<X509Certificate> {
+    override fun enroll(payload: QrPayload, keys: KeyProvider): List<X509Certificate> {
         val (host, port) = QrPayload.hostPort(payload.enroll)
             ?: throw EnrollException(EnrollException.Reason.INVALID_RESPONSE, "Eşleştirme adresi geçersiz.")
         val base = HttpUrl.Builder().scheme("https").host(host).port(port).build()

@@ -1,11 +1,26 @@
 package net.sisyphos.app
 
+import android.content.Context
+import net.sisyphos.app.net.tls.AndroidKeyStoreProvider
+import net.sisyphos.app.net.tls.ChainStore
+import net.sisyphos.app.net.tls.KeyProvider
+import java.io.File
+
 /**
- * PLACEHOLDER (Task 1). Later tasks replace this with the real manual-DI container (chain store,
- * API client, database, settings, events client...). Until then it only reports whether a device
- * certificate chain is stored, and nothing stores one yet.
+ * Manual DI container. Holds what pairing needs for now (device key, certificate chain); later tasks add the
+ * API client, database, settings and events client.
  */
-class AppContainer {
-    /** Replaced by the real ChainStore lookup in Task 3/4. */
-    val hasChain: Boolean = false
+class AppContainer(context: Context) {
+    val keyProvider: KeyProvider = AndroidKeyStoreProvider()
+    val chainStore = ChainStore(File(context.filesDir, "pki"))
+
+    /** True when both the device key and the issued chain are in place. */
+    val isPaired: Boolean
+        get() = chainStore.isPaired() && keyProvider.exists()
+
+    /** Forgets the pairing: deletes the chain first (so `isPaired` flips at once), then the key. */
+    fun unpair() {
+        chainStore.clear()
+        keyProvider.delete()
+    }
 }

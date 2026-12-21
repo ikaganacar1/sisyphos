@@ -8,6 +8,52 @@
     <string name="nav_settings">Ayarlar</string>
 
     <string name="pairing_title">Eşleştirme</string>
-    <string name="pairing_placeholder">Sunucuyla eşleşmek için QR kodunu tarayın.</string>
     <string name="placeholder_soon">Bu ekran yakında.</string>
+
+    <string name="pairing_step_1">Adım 1 / 2</string>
+    <string name="pairing_step_2">Adım 2 / 2</string>
+    <string name="pairing_done_label">Tamamlandı</string>
+    <string name="pairing_scan_title">Sunucuyla eşleştir</string>
+    <string name="pairing_scan_status">Kamera açık · QR aranıyor</string>
+    <string name="pairing_scan_hint_before">Sunucuda</string>
+    <string name="pairing_scan_command">sudo sisyphos-pair add --name &lt;cihaz&gt;</string>
+    <string name="pairing_scan_hint_after">çalıştırın ve ev Wi-Fi\'sinden QR\'ı okutun.</string>
+    <string name="pairing_scan_window">Eşleştirme penceresi 120 sn açık kalır ve yalnız ev ağında çalışır.</string>
+    <string name="pairing_torch">Feneri aç / kapat</string>
+    <string name="pairing_back">Geri</string>
+    <string name="pairing_camera_rationale_title">Kamera izni gerekli</string>
+    <string name="pairing_camera_rationale">Sunucunun gösterdiği eşleştirme QR kodunu okumak için kamerayı kullanırız. Görüntü kaydedilmez ve telefondan çıkmaz.</string>
+    <string name="pairing_camera_allow">Kameraya izin ver</string>
+    <string name="pairing_camera_settings">Ayarları aç</string>
+    <string name="pairing_camera_error">Kamera açılamadı.</string>
+
+    <string name="pairing_device_name">Cihaz adı</string>
+    <string name="pairing_key_summary">Anahtar özeti</string>
+    <string name="pairing_same_question">Terminaldeki ile aynı mı?</string>
+    <string name="pairing_same_body_1">Aynıysa terminalde</string>
+    <string name="pairing_same_body_2">yazıp Enter\'a basın. Farklıysa</string>
+    <string name="pairing_same_body_3">yazın; bu cihaz eklenmez.</string>
+    <string name="pairing_terminal_line">%1$s · anahtar özeti %2$s · onaylıyor musun? [e/H]</string>
+    <string name="pairing_confirm_button">Eşleştir</string>
+    <string name="pairing_progress">İlerleme</string>
+    <string name="pairing_progress_qr">QR okundu</string>
+    <string name="pairing_progress_key">Anahtar üretildi</string>
+    <string name="pairing_progress_keystore">Android Keystore</string>
+    <string name="pairing_progress_waiting">Terminalde onay bekleniyor</string>
+    <string name="pairing_progress_saving">Sertifika kaydediliyor</string>
+    <string name="pairing_enrolling">Eşleştiriliyor…</string>
+    <string name="pairing_cancel">İptal</string>
+
+    <string name="pairing_failed_title">Eşleştirilemedi</string>
+    <string name="pairing_rescan">Tekrar tara</string>
+
+    <string name="pairing_success_title">Eşleştirildi</string>
+    <string name="pairing_success_body">%1$s artık bu sunucuya bağlanabilir. Anahtar telefondan dışarı çıkmaz.</string>
+    <string name="pairing_row_device">Cihaz</string>
+    <string name="pairing_row_cert">Sertifika</string>
+    <string name="pairing_row_cert_value">%1$s tarihine kadar</string>
+    <string name="pairing_row_public">Genel uç</string>
+    <string name="pairing_row_lan">LAN ucu</string>
+    <string name="pairing_to_chats">Sohbetlere geç</string>
+    <string name="pairing_settings_note">Sürekli bağlı kalma ve bildirimler Ayarlar\'dadır.</string>
 </resources>

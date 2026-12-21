@@ -53,7 +53,10 @@ class AndroidKeyStoreProvider(private val alias: String = DEVICE_KEY_ALIAS) : Ke
     private fun generate(strongBox: Boolean) {
         val spec = KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_SIGN)
             .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
-            .setDigests(KeyProperties.DIGEST_SHA256)
+            // DIGEST_NONE is required next to SHA-256: for TLS client authentication Conscrypt signs the
+            // handshake hash of an AndroidKeyStore EC key through NONEwithECDSA over a pre-hashed digest,
+            // and the handshake fails if the key does not allow it. CSR signing still uses SHA256withECDSA.
+            .setDigests(KeyProperties.DIGEST_SHA256, KeyProperties.DIGEST_NONE)
             .setIsStrongBoxBacked(strongBox)
             .build()
         KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, KEYSTORE).apply {
