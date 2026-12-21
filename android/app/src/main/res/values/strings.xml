@@ -56,4 +56,26 @@
     <string name="pairing_row_lan">LAN ucu</string>
     <string name="pairing_to_chats">Sohbetlere geç</string>
     <string name="pairing_settings_note">Sürekli bağlı kalma ve bildirimler Ayarlar\'dadır.</string>
+
+    <string name="repair_title">Cihaz iptal edildi</string>
+    <string name="repair_body">Sunucu bu cihazı artık kabul etmiyor. Devam etmek için yeniden eşleştirmeniz gerekir.</string>
+    <string name="repair_button">Yeniden eşleştir</string>
+
+    <string name="channel_connection">Bağlantı</string>
+    <string name="channel_connection_desc">Sunucuya sürekli bağlantıyı gösteren kalıcı bildirim.</string>
+    <string name="channel_alerts">Sunucu uyarıları</string>
+    <string name="channel_alerts_desc">Sıcaklık, bellek ve model hatası gibi sunucu uyarıları.</string>
+    <string name="channel_answers">Yanıt hazır</string>
+    <string name="channel_answers_desc">Uygulama açık değilken biten yanıtlar.</string>
+
+    <string name="notify_answer_ready">Yanıt hazır</string>
+    <string name="notify_answer_failed">Yanıt alınamadı</string>
+    <string name="notify_answer_open">Sohbeti açmak için dokunun.</string>
+    <string name="notify_alert_critical">Kritik</string>
+    <string name="notify_alert_warning">Uyarı</string>
+    <string name="notify_state_connecting">Bağlanıyor…</string>
+    <string name="notify_state_public">Bağlı · genel uç</string>
+    <string name="notify_state_lan">Bağlı · ev ağı</string>
+    <string name="notify_state_offline">Bağlantı yok · yeniden deneniyor</string>
+    <string name="notify_state_repair">Yeniden eşleştirme gerekli</string>
 </resources>

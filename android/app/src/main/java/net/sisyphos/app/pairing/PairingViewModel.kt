@@ -48,6 +48,8 @@ class PairingViewModel(
     private val enroller: Enroller,
     private val saveChain: (device: X509Certificate, ca: X509Certificate) -> Unit,
     private val io: CoroutineDispatcher = Dispatchers.IO,
+    /** Persists the endpoints of the QR once the chain is stored (the connection layer reads them). */
+    private val saveEndpoints: (QrPayload) -> Unit = {},
 ) : ViewModel() {
     private val _state = MutableStateFlow<PairingState>(PairingState.Scanning())
     val state: StateFlow<PairingState> = _state.asStateFlow()
@@ -87,7 +89,10 @@ class PairingViewModel(
         job = viewModelScope.launch {
             try {
                 val chain = withContext(io) { enroller.enroll(current.payload, keys) }
-                withContext(io) { saveChain(chain[0], chain[1]) }
+                withContext(io) {
+                    saveChain(chain[0], chain[1])
+                    saveEndpoints(current.payload)
+                }
                 _state.value = PairingState.Done(
                     deviceName = current.payload.name,
                     keySummary = current.keySummary,
@@ -148,10 +153,11 @@ class PairingViewModel(
         private val keys: KeyProvider,
         private val enroller: Enroller,
         private val saveChain: (X509Certificate, X509Certificate) -> Unit,
+        private val saveEndpoints: (QrPayload) -> Unit = {},
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T =
-            PairingViewModel(keys, enroller, saveChain) as T
+            PairingViewModel(keys, enroller, saveChain, saveEndpoints = saveEndpoints) as T
     }
 
     private companion object {

@@ -130,6 +130,7 @@ class EventsClient(
     private enum class Outcome { Retry, Now, NeedsPairing }
 
     private suspend fun connectOnce(): Outcome {
+        if (!selector.isConfigured) return Outcome.NeedsPairing // paired, but no endpoints stored: pair again
         var seq = sink.lastSeq()
         if (seq == 0L) {
             seq = latestSeq()

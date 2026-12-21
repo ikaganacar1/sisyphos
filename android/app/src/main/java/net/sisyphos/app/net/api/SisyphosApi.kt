@@ -10,7 +10,6 @@ import okhttp3.Callback
 import okhttp3.HttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -21,7 +20,7 @@ import okhttp3.Response
  * [ApiException]; transport failures surface as [IOException]. Cancelling the coroutine cancels the call.
  * `base` is evaluated per request so the endpoint selector can switch between public and LAN addresses.
  */
-class SisyphosApi(private val client: OkHttpClient, private val base: () -> HttpUrl) {
+class SisyphosApi(private val client: Call.Factory, private val base: () -> HttpUrl) {
 
     suspend fun hello(): Hello = get(listOf("hello"), Hello.serializer())
 

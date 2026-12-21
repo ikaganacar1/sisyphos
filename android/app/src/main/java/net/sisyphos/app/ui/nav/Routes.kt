@@ -2,6 +2,7 @@ package net.sisyphos.app.ui.nav
 
 object Routes {
     const val PAIRING = "pairing"
+    const val REPAIR = "repair"
     const val MAIN = "main"
     const val CHATS = "chats"
     const val MODELS = "models"

@@ -36,6 +36,11 @@ class ModelsState {
     /** `default_text` and `default_vision` of the last `GET /models`. */
     val defaults: StateFlow<Pair<String?, String?>> = _defaults.asStateFlow()
 
+    fun clear() {
+        _models.value = emptyList()
+        _defaults.value = null to null
+    }
+
     fun replaceAll(response: ModelsResponse) {
         _models.value = response.items.map {
             ModelInfo(

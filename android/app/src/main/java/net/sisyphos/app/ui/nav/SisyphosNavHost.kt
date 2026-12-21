@@ -9,6 +9,17 @@ import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.ContextCompat
+import kotlinx.coroutines.flow.first
+import net.sisyphos.app.net.events.ConnectionState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
@@ -51,22 +62,39 @@ fun SisyphosNavHost(container: AppContainer, debugQr: String?) {
     val nav = rememberNavController()
     // Decided once: unpairing later sends the user back through this graph's own navigation.
     val start = remember { startRoute(container.isPaired) }
+    val connection by container.connectionState.collectAsState()
+    LaunchedEffect(connection) {
+        // The server revoked this device (4401/4403 or device_revoked over REST): only re-pairing helps.
+        val route = nav.currentDestination?.route
+        if (connection is ConnectionState.NeedsPairing && route != Routes.REPAIR && route != Routes.PAIRING) {
+            nav.navigate(Routes.REPAIR) { popUpTo(nav.graph.findStartDestination().id) { inclusive = true } }
+        }
+    }
     NavHost(navController = nav, startDestination = start) {
         composable(Routes.PAIRING) {
             val vm: PairingViewModel = viewModel(
-                factory = PairingViewModel.Factory(container.keyProvider, EnrollClient(), container.chainStore::save),
+                factory = PairingViewModel.Factory(
+                    container.keyProvider, EnrollClient(), container.chainStore::save, container::onPaired,
+                ),
             )
             PairingScreen(vm, debugQr) {
                 nav.navigate(Routes.MAIN) { popUpTo(Routes.PAIRING) { inclusive = true } }
             }
         }
-        composable(Routes.MAIN) { MainScaffold() }
+        composable(Routes.REPAIR) {
+            RepairScreen {
+                container.unpair()
+                nav.navigate(Routes.PAIRING) { popUpTo(Routes.REPAIR) { inclusive = true } }
+            }
+        }
+        composable(Routes.MAIN) { MainScaffold(container) }
     }
 }
 
 @Composable
-private fun MainScaffold() {
+private fun MainScaffold(container: AppContainer) {
     val tabNav = rememberNavController()
+    AskNotificationPermissionOnce(container)
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         bottomBar = { BottomBar(tabNav) },
@@ -109,6 +137,22 @@ private fun BottomBar(nav: NavHostController) {
                     unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
                 ),
             )
+        }
+    }
+}
+
+/** Asks for POST_NOTIFICATIONS the first time the main screen shows (Android 13+); never again after that. */
+@Composable
+private fun AskNotificationPermissionOnce(container: AppContainer) {
+    val context = LocalContext.current
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
+    LaunchedEffect(Unit) {
+        val needed = Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        if (needed && !container.settings.notificationPermissionAsked.first()) {
+            container.settings.setNotificationPermissionAsked(true)
+            launcher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
     }
 }

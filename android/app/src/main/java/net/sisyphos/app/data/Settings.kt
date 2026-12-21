@@ -17,6 +17,13 @@ class Settings(private val store: DataStore<Preferences>) {
     val answerNotifications: Flow<Boolean> = store.data.map { it[NOTIFY_ANSWERS] ?: true }
     val deviceName: Flow<String?> = store.data.map { it[DEVICE_NAME] }
 
+    /** The `host:port` pairs of the pairing QR, stored when pairing succeeds. */
+    val publicEndpoint: Flow<String?> = store.data.map { it[PUBLIC_ENDPOINT] }
+    val lanEndpoint: Flow<String?> = store.data.map { it[LAN_ENDPOINT] }
+
+    /** True once the POST_NOTIFICATIONS prompt has been shown (it is asked once, on the first main screen). */
+    val notificationPermissionAsked: Flow<Boolean> = store.data.map { it[NOTIFY_ASKED] ?: false }
+
     suspend fun setLastEndpoint(value: String?) = put(LAST_ENDPOINT, value)
     suspend fun setKeepConnected(value: Boolean) {
         store.edit { it[KEEP_CONNECTED] = value }
@@ -29,6 +36,27 @@ class Settings(private val store: DataStore<Preferences>) {
     }
     suspend fun setDeviceName(value: String?) = put(DEVICE_NAME, value)
 
+    suspend fun setEndpoints(publicEndpoint: String, lanEndpoint: String) {
+        store.edit {
+            it[PUBLIC_ENDPOINT] = publicEndpoint
+            it[LAN_ENDPOINT] = lanEndpoint
+        }
+    }
+
+    suspend fun setNotificationPermissionAsked(value: Boolean) {
+        store.edit { it[NOTIFY_ASKED] = value }
+    }
+
+    /** Forgets everything tied to one pairing (endpoints, remembered winner); user toggles stay. */
+    suspend fun clearPairing() {
+        store.edit {
+            it.remove(PUBLIC_ENDPOINT)
+            it.remove(LAN_ENDPOINT)
+            it.remove(LAST_ENDPOINT)
+            it.remove(DEVICE_NAME)
+        }
+    }
+
     private suspend fun put(key: Preferences.Key<String>, value: String?) {
         store.edit { if (value == null) it.remove(key) else it[key] = value }
     }
@@ -39,5 +67,8 @@ class Settings(private val store: DataStore<Preferences>) {
         val NOTIFY_ALERTS = booleanPreferencesKey("notify_alerts")
         val NOTIFY_ANSWERS = booleanPreferencesKey("notify_answers")
         val DEVICE_NAME = stringPreferencesKey("device_name")
+        val PUBLIC_ENDPOINT = stringPreferencesKey("public_endpoint")
+        val LAN_ENDPOINT = stringPreferencesKey("lan_endpoint")
+        val NOTIFY_ASKED = booleanPreferencesKey("notify_permission_asked")
     }
 }
