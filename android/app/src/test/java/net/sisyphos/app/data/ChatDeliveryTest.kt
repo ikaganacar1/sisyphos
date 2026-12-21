@@ -175,6 +175,23 @@ class ChatDeliveryTest {
     // ---- stale runs after a missed terminal event ----
 
     @Test
+    fun theQuestionsDoneStatusDoesNotFinishTheRunningRun() = runTest {
+        fakes.runs.upsert(RunEntity("r1", "c1", "a1", "loading_model", "Model yükleniyor.", "running"))
+        server.enqueue(
+            MockResponse().setBody(
+                """{"conversation":{"id":"c1","title":"T","created_at":"x","updated_at":"y"},"messages":[""" +
+                    """{"id":"u1","role":"user","text":"soru","status":"done","run_id":"r1","created_at":"2026-12-22T10:00:00.000Z"},""" +
+                    """{"id":"a1","role":"assistant","text":"","status":"pending","run_id":"r1","created_at":"2026-12-22T10:00:00.001Z"}],""" +
+                    """"has_more":false}""",
+            ),
+        )
+        chat().refresh("c1")
+        val run = fakes.runs.get("r1")!!
+        assertEquals("running", run.state)
+        assertEquals("loading_model", run.stage)
+    }
+
+    @Test
     fun aRestSnapshotWithAFinishedAnswerFinishesItsRunRow() = runTest {
         fakes.runs.upsert(RunEntity("r1", "c1", "a1", "generating", "", "running"))
         server.enqueue(MockResponse().setBody(detail("done", "bitti")))

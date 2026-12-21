@@ -173,7 +173,10 @@ class ChatRepository(
             conversations.upsert(detail.conversation.toEntity())
             messages.upsertAll(detail.messages.map { it.toEntity(conversationId, messages.get(it.id)) })
             // A run whose terminal event was missed (a sync.reset skipped it) must not stay "running" in the list.
+            // Only the answer says how the run ended: the question carries the same run_id and is always "done"
+            // (measured live: counting it ended every new conversation's first run as soon as it was opened).
             for (m in detail.messages) {
+                if (m.role != "assistant") continue
                 val runId = m.runId ?: continue
                 val ended = when (m.statusValue) {
                     MessageStatus.DONE -> RunState.DONE to RunStage.DONE

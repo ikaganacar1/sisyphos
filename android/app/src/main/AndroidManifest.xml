@@ -25,10 +25,12 @@
         android:theme="@style/Theme.Sisyphos"
         android:usesCleartextTraffic="false">
 
+        <!-- singleTask: a share from another app must reach the one running instance (onNewIntent); measured live,
+             with singleTop the share sheet started a second instance and the older one took the shared file. -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
-            android:launchMode="singleTop"
+            android:launchMode="singleTask"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
