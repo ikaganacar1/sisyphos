@@ -8,7 +8,8 @@ from collections.abc import Callable
 from typing import Protocol
 
 from .prompt import Source
-from .reader import Page, ReadError
+from .reader import Page, PolicyError, ReadError
+from .searxng import _host
 
 StageCallback = Callable[..., None]
 
@@ -31,6 +32,8 @@ REWRITE_TURNS = 4
 REWRITE_TURN_CHARS = 500
 QUERY_MAX_CHARS = 300
 QUERY_MIN_CHARS = 2
+DOMAIN_CAP = 2
+_DROPPED = object()  # a hit whose read was refused by policy: no source, no snippet
 LOG = logging.getLogger(__name__)
 
 
@@ -40,7 +43,9 @@ class WebSearch:
     gather() runs inside the run's gate slot, so the rewrite never acquires the gate again.
     """
 
-    def __init__(self, searxng, reader, upstream, capabilities, pages: int = 4):
+    def __init__(self, searxng, reader, upstream, capabilities, pages: int = 4, model_ready=None):
+        # model_ready: async callable(model) -> bool; a cold model skips the rewrite (it must not load the model).
+        self._model_ready = model_ready
         self._searxng = searxng
         self._reader = reader
         self._upstream = upstream
@@ -59,8 +64,10 @@ class WebSearch:
         chosen = hits[: self._pages]
         on_stage("reading", f"{len(chosen)} sayfa okunuyor.")
         pages = await asyncio.gather(*(self._read(hit) for hit in chosen))
-        sources, seen = [], set()
+        sources, seen, per_host = [], set(), {}
         for hit, page in zip(chosen, pages):
+            if page is _DROPPED:
+                continue
             if page is not None:
                 source = Source(len(sources) + 1, page.title or hit.title, page.url, page.text,
                                 page.published or hit.published)
@@ -69,9 +76,11 @@ class WebSearch:
                                 read_status="snippet")
             else:
                 continue
-            if source.url in seen:
+            host = _host(source.url)  # the final URL's host: a redirect may land on a host already used
+            if source.url in seen or per_host.get(host, 0) >= DOMAIN_CAP:
                 continue
             seen.add(source.url)
+            per_host[host] = per_host.get(host, 0) + 1
             sources.append(source)
         unread = sum(1 for source in sources if source.read_status == "snippet")
         if unread:
@@ -80,23 +89,30 @@ class WebSearch:
                  len(sources) - unread, unread, time.monotonic() - started)
         return sources
 
-    async def _read(self, hit) -> Page | None:
+    async def _read(self, hit) -> Page | object | None:
         try:
             return await self._reader.read(hit.url)
+        except PolicyError as exc:
+            LOG.info("page dropped by policy: %s", type(exc).__name__)
+            return _DROPPED
         except ReadError as exc:
-            LOG.info("page not read: %s", exc)
+            LOG.info("page not read: %s", type(exc).__name__)
         except Exception as exc:
             LOG.warning("page read failed unexpectedly: %s", type(exc).__name__)
         return None
 
     async def _query(self, text: str, history: list[dict], model: str) -> str:
-        fallback = text[:QUERY_MAX_CHARS]
         if not history:
+            return text[:QUERY_MAX_CHARS]
+        previous = next((m["text"] for m in reversed(history) if m["role"] == "user"), "")
+        fallback = f"{previous} {text}"[:QUERY_MAX_CHARS] if previous else text[:QUERY_MAX_CHARS]
+        if self._model_ready is not None and not await self._ready(model):
+            LOG.info("query rewrite skipped: model not ready")
             return fallback
         turns = [("Kullanıcı" if m["role"] == "user" else "Asistan", m["text"][:REWRITE_TURN_CHARS])
                  for m in history[-REWRITE_TURNS:]]
         lines = [f"{who}: {body}" for who, body in turns] + [f"Yeni kullanıcı mesajı: {text[:REWRITE_TURN_CHARS * 2]}"]
-        payload = {"model": model, "max_tokens": 256, "temperature": 0, **self._capabilities.quick_options(model),
+        payload = {"max_tokens": 256, "temperature": 0, **self._capabilities.quick_options(model), "model": model,
                    "messages": [{"role": "system", "content": REWRITE_SYSTEM},
                                 {"role": "user", "content": "\n".join(lines)}]}
         try:
@@ -108,6 +124,13 @@ class WebSearch:
             LOG.info("query rewrite unusable, using the message text")
             return fallback
         return query
+
+    async def _ready(self, model: str) -> bool:
+        try:
+            return await self._model_ready(model)
+        except Exception as exc:  # unknown state counts as ready, as the run's own loading check does
+            LOG.info("model readiness unknown: %s", type(exc).__name__)
+            return True
 
     async def _rewrite(self, payload: dict) -> str | None:
         """The first complete non-empty line of the answer; None when empty or longer than a query may be.

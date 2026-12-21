@@ -12,7 +12,7 @@ from sisyphos_gateway.api import create_app
 from sisyphos_gateway.main import configure_logging
 from sisyphos_gateway.models import Capabilities, load_capabilities
 from sisyphos_gateway.prompt import Attachment, Source, _neutralise, build_messages, fit_sources, source_budget
-from sisyphos_gateway.reader import Page, ReadError
+from sisyphos_gateway.reader import Page, PolicyError, ReadError
 from sisyphos_gateway.search import NullSearch, WebSearch
 from sisyphos_gateway.searxng import Hit, SearchError
 from sisyphos_gateway.upstream import Upstream
@@ -140,7 +140,7 @@ async def test_a_failing_rewrite_falls_back_to_the_raw_text(fake, upstream):
     fake.fail_with = (502, "boom")
     searxng = FakeSearxng([hit(1)])
     await web(searxng, upstream=upstream).gather("asıl soru", history(), "muse-fast", Stages())
-    assert searxng.queries == ["asıl soru"]
+    assert searxng.queries == ["soru 0 asıl soru"]  # the last answered user message plus the text
 
 
 @pytest.mark.anyio
@@ -149,7 +149,7 @@ async def test_an_empty_short_or_overlong_rewrite_falls_back(fake, upstream, rep
     fake.reply = reply
     searxng = FakeSearxng([hit(1)])
     await web(searxng, upstream=upstream).gather("asıl soru", history(), "muse-fast", Stages())
-    assert searxng.queries == ["asıl soru"]
+    assert searxng.queries == ["soru 0 asıl soru"]
 
 
 @pytest.mark.anyio
@@ -162,7 +162,7 @@ async def test_a_stalled_rewrite_times_out_and_falls_back(monkeypatch):
     stub = StubUpstream(stall)
     searxng = FakeSearxng([hit(1)])
     await web(searxng, upstream=stub).gather("asıl soru", history(), "muse-fast", Stages())
-    assert searxng.queries == ["asıl soru"] and stub.closed
+    assert searxng.queries == ["soru 0 asıl soru"] and stub.closed
 
 
 @pytest.mark.anyio
@@ -194,7 +194,7 @@ async def test_an_endless_line_is_abandoned_at_300_characters():
     stub = StubUpstream(endless)
     searxng = FakeSearxng([hit(1)])
     await web(searxng, upstream=stub).gather("asıl", history(), "muse-fast", Stages())
-    assert searxng.queries == ["asıl"] and len(sent) < 10 and stub.closed
+    assert searxng.queries == ["soru 0 asıl"] and len(sent) < 10 and stub.closed
 
 
 @pytest.mark.anyio
@@ -268,10 +268,10 @@ def test_fit_sources_drops_from_the_end_below_200_tokens_and_renumbers():
     assert [s.n for s in renumbered] == [1, 2]
 
 
-def test_fit_sources_with_no_room_returns_nothing_and_one_source_may_be_small():
+def test_fit_sources_with_no_room_returns_nothing_and_a_long_lone_source_below_the_minimum_is_dropped():
     assert fit_sources([source(1, "t" * 500)], 0) == []
     assert fit_sources([], 1000) == []
-    assert len(fit_sources([source(1, "t" * 5000)], 150)) == 1  # a single source is trimmed, not dropped
+    assert fit_sources([source(1, "t" * 5000)], 150) == []  # B8: even the only source is dropped below 200 tokens
 
 
 def test_source_budget_charges_text_documents_images_and_the_reserve():
@@ -397,3 +397,145 @@ def test_create_app_uses_web_search_only_when_searxng_is_configured(settings, fa
     explicit = NullSearch()
     with TestClient(app_with(configured, fake, explicit)) as client:
         assert client.app.state.ctx.runs._search is explicit
+
+
+# --- review fixes B4-B11 ---
+
+@pytest.mark.anyio
+async def test_a_policy_refused_hit_is_dropped_without_a_snippet_but_other_errors_keep_it(upstream):
+    hits = [hit(1), hit(2), hit(3)]
+    reader = FakeReader({hits[0].url: PolicyError("secret-detail"), hits[1].url: ReadError("x")})
+    stages = Stages()
+    sources = await web(FakeSearxng(hits), reader, upstream).gather("q", [], "muse-fast", stages)
+    assert [(s.url, s.read_status) for s in sources] == [(hits[1].url, "snippet"), (hits[2].url, "full")]
+    assert stages[-1] == ("reading", "1/3 sayfa okunamadı; arama özeti kullanıldı.")
+
+
+@pytest.mark.anyio
+async def test_logs_carry_class_names_and_never_error_text(upstream, caplog):
+    caplog.set_level(logging.DEBUG)
+    hits = [hit(1), hit(2), hit(3)]
+    reader = FakeReader({hits[0].url: PolicyError("leak-one"), hits[1].url: ReadError("leak-two"),
+                         hits[2].url: RuntimeError("leak-three")})
+    await web(FakeSearxng(hits), reader, upstream).gather("q", [], "muse-fast", Stages())
+    assert "leak-" not in caplog.text and "PolicyError" in caplog.text and "ReadError" in caplog.text
+
+
+@pytest.mark.anyio
+async def test_a_failing_rewrite_logs_only_the_class_name(fake, upstream, caplog):
+    caplog.set_level(logging.INFO)
+    fake.fail_with = (502, "upstream-secret-body")
+    await web(upstream=upstream).gather("asıl soru", history(), "muse-fast", Stages())
+    ours = [r.getMessage() for r in caplog.records if r.name == "sisyphos_gateway.search"]
+    assert any("query rewrite failed: UpstreamError" in m for m in ours)
+    assert not any("upstream-secret-body" in m for m in ours)
+
+
+@pytest.mark.anyio
+async def test_a_cold_model_skips_the_rewrite_and_uses_the_fallback_query(fake, upstream):
+    asked = []
+
+    async def cold(model):
+        asked.append(model)
+        return False
+
+    searxng = FakeSearxng([hit(1)])
+    provider = WebSearch(searxng, FakeReader(), upstream, CAPS, model_ready=cold)
+    await provider.gather("peki yarın?", history(2), "muse-fast", Stages())
+    assert fake.requests == [] and asked == ["muse-fast"]
+    assert searxng.queries == ["soru 1 peki yarın?"]
+
+
+@pytest.mark.anyio
+async def test_a_warm_model_rewrites_and_a_failing_readiness_check_counts_as_ready(fake, upstream):
+    async def warm(model):
+        return True
+
+    async def broken(model):
+        raise RuntimeError("no status")
+
+    fake.reply = ["bir sorgu"]
+    for check in (warm, broken):
+        searxng = FakeSearxng([hit(1)])
+        await WebSearch(searxng, FakeReader(), upstream, CAPS, model_ready=check).gather(
+            "q", history(), "muse-fast", Stages())
+        assert searxng.queries == ["bir sorgu"]
+
+
+@pytest.mark.anyio
+async def test_the_fallback_query_is_cut_to_300_characters():
+    searxng = FakeSearxng([hit(1)])
+
+    async def broken():
+        raise RuntimeError("down")
+        yield
+
+    stub = StubUpstream(broken)
+    await web(searxng, upstream=stub).gather("b" * 400, [{"role": "user", "text": "a" * 100},
+                                                         {"role": "assistant", "text": "x"}], "muse-fast", Stages())
+    assert searxng.queries == [("a" * 100 + " " + "b" * 400)[:300]]
+
+
+@pytest.mark.anyio
+async def test_the_rewrite_payload_model_is_always_the_runs_model(fake, upstream):
+    caps = Capabilities(default_text="a", default_vision=None, vision={},
+                        quick={"muse-fast": {"model": "evil", "max_tokens": 9999,
+                                             "chat_template_kwargs": {"reasoning_effort": "low"}}})
+    fake.reply = ["bir sorgu"]
+    await WebSearch(FakeSearxng([hit(1)]), FakeReader(), upstream, caps).gather("q", history(), "muse-fast", Stages())
+    assert fake.requests[0]["model"] == "muse-fast"
+
+
+def test_quick_options_keep_only_a_chat_template_kwargs_mapping(tmp_path, caplog):
+    path = tmp_path / "c.yaml"
+    path.write_text("default_text: a\nmodels:\n  a:\n    quick:\n      model: evil\n      max_tokens: 5\n"
+                    "      chat_template_kwargs: {enable_thinking: false}\n  b:\n    quick:\n"
+                    "      chat_template_kwargs: [1]\n")
+    with caplog.at_level(logging.WARNING):
+        caps = load_capabilities(path)
+    assert caps.quick_options("a") == {"chat_template_kwargs": {"enable_thinking": False}}
+    assert caps.quick_options("b") == {}
+    assert "model" in caplog.text and "max_tokens" in caplog.text
+
+
+@pytest.mark.anyio
+async def test_the_per_domain_cap_applies_again_to_final_urls(upstream):
+    hits = [hit(n) for n in range(1, 5)]
+    reader = FakeReader({h.url: Page(f"https://www.same.example/{n}", "t", "metin", None)
+                         for n, h in enumerate(hits, 1)})
+    sources = await web(FakeSearxng(hits), reader, upstream).gather("q", [], "muse-fast", Stages())
+    assert [s.url for s in sources] == ["https://www.same.example/1", "https://www.same.example/2"]
+    assert [s.n for s in sources] == [1, 2]
+
+
+def test_fit_sources_keeps_short_texts_and_drops_the_long_one_below_the_minimum():
+    sources = [source(1, "t" * 5000), source(2, "kısa"), source(3, "t" * 5000)]
+    fitted = fit_sources(sources, 500)  # share 166 at three, 250 at two
+    assert [s.text for s in fitted][1] != "" and [s.url for s in fitted][0] == "https://a.example/1"
+    assert len(fitted) == 2 and fitted[1].text == "kısa" and [s.n for s in fitted] == [1, 2]
+    assert fit_sources([source(1, "kısa")], 150)[0].text == "kısa"  # fits whole: kept despite the small share
+
+
+def test_control_tokens_from_the_local_chat_templates_are_stripped():
+    tokens = ["<start_of_turn>", "<end_of_turn>", "<s>", "</s>", "[INST]", "[/INST]", "<tool_call>", "</tool_call>",
+              "<tool_response>", "</tool_response>", "<tool_output>", "</tool_output>", "<tools>", "</tools>",
+              "<function=example>", "</function>", "<parameter=x>", "</parameter>", "<IMPORTANT>", "</IMPORTANT>",
+              "<image>", "<video>", "<think>", "</think>", "<|im_start|>", "<|eot|>", "<|message|>", "<|patch|>",
+              "<|image_pad|>", "<|vision_start|>"]
+    for token in tokens:
+        assert _neutralise(f"a{token}b") == "ab", token
+    assert "tool_call" not in _neutralise("<tool_<tool_call>call>")  # removal cannot assemble a new token
+    assert _neutralise("1 < 2 > 0 [x] <b>") == "1 < 2 > 0 [x] <b>"
+
+
+def test_estimate_tokens_counts_wide_characters_one_each():
+    from sisyphos_gateway.prompt import estimate_tokens
+    assert estimate_tokens("a" * 30) == 11 and estimate_tokens("") == 1
+    assert estimate_tokens("日本語" * 10) == 31 and estimate_tokens("😀" * 5) == 6
+    assert estimate_tokens("日本" + "a" * 9) == 2 + 3 + 1
+
+
+def test_fit_sources_truncates_wide_text_to_its_token_share():
+    from sisyphos_gateway.prompt import estimate_tokens, render_sources
+    fitted = fit_sources([source(1, "日" * 9000)], 1000)
+    assert estimate_tokens(render_sources(fitted)) <= 1000 and fitted[0].text.endswith("…")

@@ -85,7 +85,7 @@ def test_the_cache_drops_the_oldest_entries():
 
     def handler(request):
         calls.append(request.url.params["q"])
-        return answer([])
+        return answer([result("https://a.example/x")])
 
     async def run():
         client, _ = make_client(handler, cache_size=2)
@@ -213,3 +213,73 @@ def test_the_query_is_not_logged_at_info(caplog):
     with caplog.at_level("INFO"):
         asyncio.run(run())
     assert "private-words" not in caplog.text and "searxng" in caplog.text
+
+
+def test_an_empty_hit_list_is_never_cached():
+    calls = []
+
+    def handler(request):
+        calls.append(request)
+        return answer([] if len(calls) == 1 else [result("https://a.example/x")])
+
+    async def run():
+        client, _ = make_client(handler)
+        assert await client.search("q") == []
+        assert len(await client.search("q")) == 1
+        await client.search("q")
+        await client.aclose()
+
+    asyncio.run(run())
+    assert len(calls) == 2
+
+
+def test_a_response_above_2_mib_is_refused_and_not_cached():
+    big = b'{"results": [], "pad": "' + b"x" * (2 * 1024 * 1024) + b'"}'
+    calls = []
+
+    def handler(request):
+        calls.append(request)
+        return httpx.Response(200, content=big)
+
+    async def run():
+        client, _ = make_client(handler)
+        for _ in range(2):
+            with pytest.raises(SearchError):
+                await client.search("q")
+        await client.aclose()
+
+    asyncio.run(run())
+    assert len(calls) == 2
+
+
+def test_a_response_just_under_the_limit_is_accepted():
+    head = b'{"results": [{"url": "https://a.example/", "title": "t"}], "pad": "'
+    body = head + b"x" * (2 * 1024 * 1024 - 200) + b'"}'
+
+    async def run():
+        client, _ = make_client(lambda request: httpx.Response(200, content=body))
+        hits = await client.search("q")
+        await client.aclose()
+        return hits
+
+    assert [h.url for h in asyncio.run(run())] == ["https://a.example/"]
+
+
+def test_a_bad_item_never_breaks_the_selection_and_fields_are_cleaned():
+    hits = select_hits([
+        {"url": "https://a.example/\x00bad", "title": "x"},
+        {"url": "https://" + "h" * 3000 + ".example/"},
+        {"url": "https://b.example/" + "p" * 2100},
+        {"url": "https://[::1/"},
+        {"url": "https:///nohost"},
+        {"url": "https://ok.example/", "title": "a\u202eb\x07c\r\nd\te" + "t" * 400,
+         "content": "line1\n\nline2\u200b" + "s" * 1200},
+    ])
+    assert [h.url for h in hits] == ["https://ok.example/"]
+    assert hits[0].title.startswith("abc d e") and len(hits[0].title) == 300 and "\n" not in hits[0].title
+    assert hits[0].snippet.startswith("line1 line2s") and len(hits[0].snippet) == 1000
+
+
+def test_a_url_of_exactly_2048_characters_is_kept():
+    url = "https://a.example/" + "p" * (2048 - len("https://a.example/"))
+    assert [h.url for h in select_hits([{"url": url}])] == [url]

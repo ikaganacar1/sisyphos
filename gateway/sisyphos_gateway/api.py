@@ -118,7 +118,7 @@ def create_app(settings: Settings, *, upstream_transport=None, search=None, back
             if provider is None and settings.searxng_url:
                 searxng = SearxngClient(settings.searxng_url)
                 reader = Reader()
-                provider = WebSearch(searxng, reader, upstream, catalog.capabilities)
+                provider = WebSearch(searxng, reader, upstream, catalog.capabilities, model_ready=catalog.is_ready)
             runs = RunManager(store=store, bus=bus, upstream=upstream, catalog=catalog, settings=settings,
                               search=provider or NullSearch())
             monitor = Monitor(upstream=upstream, store=store, bus=bus, settings=settings,

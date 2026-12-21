@@ -37,14 +37,26 @@ class Attachment:
     image: bytes | None = None  # normalised JPEG
 
 
+WIDE_FROM = 0x2E80  # CJK, emoji and the like: about one token per character
+
+
 def estimate_tokens(text: str) -> int:
-    return len(text) // CHARS_PER_TOKEN + 1
+    wide = sum(1 for c in text if ord(c) >= WIDE_FROM)
+    return wide + (len(text) - wide) // CHARS_PER_TOKEN + 1
 
 
 _WRAPPER_TAG = re.compile(r"<(?=\s*/?\s*(?:kaynak|belge))", re.IGNORECASE)
 
 
-_CONTROL_TOKEN = re.compile(r"<\|[^|<>]{1,40}\|>|</?think>", re.IGNORECASE)
+# <|...|> tokens of any name (the local templates use <|im_start|>, <|start|>, <|message|>, <|eot|>, <|eom|>,
+# <|image_pad|>, <|vision_start|>, ...), plus the plain-tag and bracket tokens found in the two local chat
+# templates (Muse: <image>, <video>, </tool_output>; Qwen: <think>, <tool_call>, <tool_response>, <tools>,
+# <function=...>, <parameter=...>, <IMPORTANT>) and the common Gemma/Llama/Mistral ones.
+_CONTROL_TOKEN = re.compile(
+    r"<\|[^|<>]{1,40}\|>"
+    r"|</?(?:think|tool_call|tool_response|tool_output|tools|function|parameter|important|image|video"
+    r"|start_of_turn|end_of_turn|s)(?:=[^<>\s|]{0,60})?\s*>"
+    r"|\[/?INST\]", re.IGNORECASE)
 
 
 def _strip_control_tokens(text: str) -> str:
@@ -105,15 +117,32 @@ def source_budget(user_text: str, attachments=(), budget_tokens: int = 24_000, h
     return max(0, budget_tokens - used)
 
 
+def _truncate(text: str, tokens: int) -> str:
+    """The longest prefix of `text` (plus an ellipsis) that estimate_tokens charges at most `tokens` for."""
+    low, high = 0, len(text)
+    while low < high:
+        middle = (low + high + 1) // 2
+        if estimate_tokens(text[:middle] + "…") <= tokens:
+            low = middle
+        else:
+            high = middle - 1
+    return text[:low].rstrip() + "…"
+
+
 def fit_sources(sources, available_tokens: int) -> list[Source]:
     """Trim source texts to an equal share of `available_tokens`, dropping sources from the end (E7).
 
     A text that fits its share stays whole, however short. While the share is below MIN_SHARE_TOKENS and more
-    than one source is left, the last one is dropped. The survivors are renumbered 1..n.
+    than its share, the last such source is dropped (a short text that fits whole stays), even if it is the only
+    one. The survivors are renumbered 1..n.
     """
     sources = list(sources)
-    while len(sources) > 1 and available_tokens // len(sources) < MIN_SHARE_TOKENS:
-        sources.pop()
+    while sources and available_tokens // len(sources) < MIN_SHARE_TOKENS:
+        share = available_tokens // len(sources)
+        longer = [i for i, s in enumerate(sources) if estimate_tokens(render_sources([replace(s, n=1)])) > share]
+        if not longer:
+            break
+        del sources[longer[-1]]
     if not sources:
         return []
     share = available_tokens // len(sources)
@@ -124,8 +153,7 @@ def fit_sources(sources, available_tokens: int) -> list[Source]:
         if estimate_tokens(_neutralise(source.text)) <= room:
             fitted.append(replace(bare, text=source.text))
         elif room > 0:
-            limit = CHARS_PER_TOKEN * room - 1  # the longest text that estimate_tokens still charges `room` for
-            fitted.append(replace(bare, text=source.text[:limit - 1].rstrip() + "…"))
+            fitted.append(replace(bare, text=_truncate(source.text, room)))
         else:
             return fitted  # not even the tags fit: this one and the rest are dropped
     return fitted
