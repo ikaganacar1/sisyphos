@@ -118,3 +118,34 @@ def test_loading_state_vocabulary():
     from sisyphos_gateway.models import loading_state
     assert [loading_state(s) for s in ("starting", "ready", "failed", "stopped", "weird", None)] == \
         ["loading", "ready", "failed", "unloaded", "unknown", "unknown"]
+
+
+def state_events(bus):
+    return [e["data"]["state"] for e in bus.replay(0) if e["type"] == "model.state"]
+
+
+@pytest.mark.anyio
+async def test_settle_follows_loading_to_ready_and_publishes_it_once(catalog, fake, tmp_path):
+    bus = EventBus(Store(tmp_path / "db.sqlite"))
+    fake.states["qwen3.8-27b"] = "loading"
+    task = asyncio.create_task(catalog.settle(bus, "qwen3.8-27b", timeout_s=2, interval_s=0.01))
+    await asyncio.sleep(0.05)
+    assert not task.done() and state_events(bus) == []
+    fake.states["qwen3.8-27b"] = "ready"
+    await asyncio.wait_for(task, 1)
+    assert state_events(bus) == ["ready"]
+
+
+@pytest.mark.anyio
+async def test_settle_publishes_unknown_when_loading_never_ends(catalog, fake, tmp_path):
+    bus = EventBus(Store(tmp_path / "db.sqlite"))
+    fake.states["qwen3.8-27b"] = "loading"
+    await asyncio.wait_for(catalog.settle(bus, "qwen3.8-27b", timeout_s=0.05, interval_s=0.01), 1)
+    assert state_events(bus) == ["unknown"]
+
+
+@pytest.mark.anyio
+async def test_settle_publishes_a_settled_state_at_once(catalog, fake, tmp_path):
+    bus = EventBus(Store(tmp_path / "db.sqlite"))
+    await catalog.settle(bus, "qwen3.8-27b", timeout_s=1, interval_s=0.01)
+    assert state_events(bus) == ["unloaded"]

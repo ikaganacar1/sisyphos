@@ -127,7 +127,10 @@ class RunManager:
         tasks = [task for task, _ in self._tasks.values()]
         for task in tasks:
             task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
+        settling = list(self._settling)
+        for task in settling:
+            task.cancel()
+        await asyncio.gather(*tasks, *settling, return_exceptions=True)
 
     def view(self, run: dict) -> dict:
         message = self._store.get_message(run["assistant_message_id"])
@@ -224,9 +227,7 @@ class RunManager:
                 self._finish(run, "cancelled", *CANCELLED, text=progress["text"])
                 if owns_load():
                     # This task is being cancelled, so do not await here: publish from a detached task.
-                    settle = asyncio.create_task(self._publish_true_state(run["model"]))
-                    self._settling.add(settle)
-                    settle.add_done_callback(self._settling.discard)
+                    self._start_true_state(run["model"])
             raise
         except (UpstreamError, ApiError) as exc:
             code = exc.code
@@ -238,12 +239,12 @@ class RunManager:
                 self._model_state_event(run["model"], "failed", exc.message)
             self._finish(run, "error", code, exc.message, text=progress["text"])
             if code != "model_load_failed" and owns_load():
-                await self._publish_true_state(run["model"])
+                self._start_true_state(run["model"])
         except Exception:
             LOG.exception("run %s failed", run["id"])
             self._finish(run, "error", "internal_error", "Beklenmeyen bir hata oluştu.", text=progress["text"])
             if owns_load():
-                await self._publish_true_state(run["model"])
+                self._start_true_state(run["model"])
         finally:
             if watcher is not None:
                 watcher.cancel()
@@ -254,12 +255,23 @@ class RunManager:
             data["message"] = message
         self._bus.publish("model.state", data)
 
-    async def _publish_true_state(self, model: str) -> None:
-        """After a run that owned a cold load ended without `ready`, tell the phone what the panel reports."""
+    def _start_true_state(self, model: str) -> None:
+        """Detached, so a finished run never waits on a model that is still loading."""
         if self._closing:  # the upstream client is closing
             return
+        task = asyncio.create_task(self._publish_true_state(model))
+        self._settling.add(task)
+        task.add_done_callback(self._settling.discard)
+
+    async def _publish_true_state(self, model: str) -> None:
+        """After a run that owned a cold load ended without `ready`, tell the phone what the panel reports.
+
+        A model that is still `loading` is followed until it settles."""
         try:
-            self._model_state_event(model, await self._catalog.state_of(model))
+            state = await self._catalog.state_of(model)
+            self._model_state_event(model, state)
+            if state == "loading":
+                await self._catalog.settle(self._bus, model)
         except Exception:
             LOG.exception("could not publish the state of %s", model)
 

@@ -261,3 +261,33 @@ def test_cancel_during_the_load_timeout_recheck_still_publishes_failed(settings,
     rows = sqlite3.connect(settings.db_path).execute("select data from events where type = 'model.state'").fetchall()
     events = [json.loads(r[0]) for r in rows]
     assert events[-1]["state"] == "failed" and events[-1]["message"] == "Gateway kapandı."
+
+
+def test_load_503_with_a_ready_model_publishes_only_ready(client, device, fake, ctx):
+    fake.action_fail_status = 503
+    fake.states["qwen3.8-27b"] = "ready"
+    assert client.post("/api/v1/models/qwen3.8-27b/load", headers=device["headers"]).status_code == 202
+    wait_for(lambda: model_states(ctx)[-1:] in (["ready"], ["failed"]))
+    time.sleep(0.1)
+    assert model_states(ctx) == ["loading", "ready"]
+
+
+def test_load_503_with_a_loading_model_is_followed_until_ready(client, device, fake, ctx, monkeypatch):
+    from sisyphos_gateway.models import ModelCatalog
+    real = ModelCatalog.settle
+
+    async def quick(self, bus, name, **kw):
+        return await real(self, bus, name, timeout_s=5, interval_s=0.01)
+
+    monkeypatch.setattr(ModelCatalog, "settle", quick)
+    fake.action_fail_status = 503
+    fake.states["qwen3.8-27b"] = "loading"
+    client.post("/api/v1/models/qwen3.8-27b/load", headers=device["headers"])
+    wait_for(lambda: model_states(ctx)[-1:] == ["loading"])
+    time.sleep(0.1)
+    assert model_states(ctx) == ["loading", "loading"]
+    # a second manual action is still refused while the panel is loading
+    assert client.post("/api/v1/models/qwen3.8-27b/unload", headers=device["headers"]).status_code == 409
+    fake.states["qwen3.8-27b"] = "ready"
+    wait_for(lambda: model_states(ctx)[-1:] == ["ready"])
+    assert model_states(ctx) == ["loading", "loading", "ready"]

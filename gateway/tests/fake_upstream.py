@@ -29,6 +29,7 @@ class FakeUpstream:
         self.busy_times = 0
         self.fail_with: tuple[int, str] | None = None
         self.online = True
+        self.action_fail_status: int | None = None  # opt-in: model actions answer this status, state untouched
         self.fail_paths: set[str] = set()  # paths that answer 503 even when online
         self.gpus = [{"index": "0", "uuid": "GPU-0", "name": "NVIDIA GeForce RTX 3090", "used": "1730",
                       "total": "24576", "utilization": "3", "temperature": "43", "power": "25.5"}]
@@ -77,6 +78,8 @@ class FakeUpstream:
                 return JSONResponse({"detail": "Yönetim isteği doğrulanamadı."}, 403)
             model = (await request.json())["model"]
             self.actions.append((action, model))
+            if self.action_fail_status:
+                return JSONResponse({"detail": "timeout"}, self.action_fail_status)
             self.states[model] = "ready" if action == "load" else "unloaded"
             return {"ok": True}
 

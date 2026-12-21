@@ -279,3 +279,16 @@ async def test_on_open_is_called_once_before_any_chunk_and_not_on_http_errors():
             pass
     await failing.aclose()
     assert "never" not in seen
+
+
+@pytest.mark.anyio
+async def test_a_redirect_is_an_upstream_error_and_never_opens():
+    seen = []
+    client = Upstream("http://panel", transport=httpx.MockTransport(
+        lambda request: httpx.Response(302, headers={"location": "http://elsewhere/"})))
+    with pytest.raises(UpstreamError) as error:
+        async for _ in client.chat_stream(CHAT, {}, on_open=lambda: seen.append("open")):
+            pass
+    await client.aclose()
+    assert error.value.code == "upstream_error" and seen == []
+    assert error.value.message == "Model sunucusundan beklenmeyen bir yanıt geldi."

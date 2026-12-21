@@ -1,6 +1,7 @@
 """Model capability registry, model DTOs and the loading-stage relay (spec §6)."""
 
 import asyncio
+import logging
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -19,6 +20,9 @@ CLOCK_SLACK_SECONDS = 2.0  # the panel stamps started_at on the same host, after
 def loading_state(raw) -> str:
     """The contract's name for a panel loading-job state."""
     return LOADING_STATES.get(raw, "unknown")
+
+
+LOG = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -69,6 +73,32 @@ class ModelCatalog:
             return (await self._upstream.status()).get(name, "unknown")
         except UpstreamError:
             return "unknown"
+
+    async def settle(self, bus, name: str, *, timeout_s: float = 1800.0, interval_s: float = 2.0,
+                     since: float | None = None) -> None:
+        """Follow a model the panel reports as `loading` and publish exactly one `model.state` when it settles.
+
+        The caller has already published `loading`, so it is never repeated here. `unknown` is published if
+        the deadline passes while the model is still loading. With `since`, `model.loading` stage events keep
+        flowing meanwhile. Raises nothing but CancelledError.
+        """
+        watcher = asyncio.create_task(self.watch_loading(bus, name, since)) if since is not None else None
+        try:
+            loop = asyncio.get_running_loop()
+            deadline = loop.time() + timeout_s
+            try:
+                state = await self.state_of(name)
+                while state == "loading" and loop.time() < deadline:
+                    await asyncio.sleep(interval_s)
+                    state = await self.state_of(name)
+                if state == "loading":
+                    state = "unknown"
+                bus.publish("model.state", {"name": name, "state": state})
+            except Exception:
+                LOG.exception("could not settle the state of %s", name)
+        finally:
+            if watcher is not None:
+                watcher.cancel()
 
     async def exists(self, name: str) -> bool:
         return any(m["name"] == name and not m["embeddings"] for m in await self._upstream.config_models())

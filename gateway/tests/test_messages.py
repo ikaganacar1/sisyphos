@@ -877,3 +877,66 @@ def test_patch_racing_delete_is_not_found_and_silent(client, device, ctx):
                             headers=headers)
     assert response.status_code == 404 and response.json()["error"]["code"] == "conversation_not_found"
     assert len(events_of(ctx, "conversation.updated")) == before
+
+
+def test_run_that_owned_a_load_follows_a_still_loading_model_until_ready(client, device, ctx, fake, monkeypatch):
+    from sisyphos_gateway.models import ModelCatalog
+    real_state_of, real_settle = ModelCatalog.state_of, ModelCatalog.settle
+
+    async def state_of(self, name):
+        return "loading"  # the panel is still loading when the run ends
+
+    async def quick(self, bus, name, **kw):
+        return await real_settle(self, bus, name, timeout_s=5, interval_s=0.01)
+
+    monkeypatch.setattr(ModelCatalog, "state_of", state_of)
+    monkeypatch.setattr(ModelCatalog, "settle", quick)
+    owner = ctx.store.list_devices()[0]
+    path = ctx.settings.uploads_dir / "BIG2.txt"
+    path.write_text("x")
+    ctx.store.add_upload(upload_id="BIG2", device_id=owner["id"], kind="text", mime="text/plain", path=str(path),
+                         size=1, text="kelime " * 20_000, meta={"name": "big.txt"})
+    headers = device["headers"]
+    conversation = new_conversation(client, headers, model="qwen3.8-27b")
+    run = wait_run(client, headers, send(client, headers, conversation["id"], attachments=["BIG2"]).json()["run_id"])
+    assert run["error"]["code"] == "context_too_large"
+    assert [e["data"]["state"] for e in events_of(ctx, "model.state")] == ["loading", "loading"]
+    fake.states["qwen3.8-27b"] = "ready"
+    monkeypatch.setattr(ModelCatalog, "state_of", real_state_of)
+    wait_for_states(ctx, ["loading", "loading", "ready"])
+
+
+def wait_for_states(ctx, expected, timeout=3.0):
+    deadline = time.monotonic() + timeout
+    while [e["data"]["state"] for e in events_of(ctx, "model.state")] != expected:
+        assert time.monotonic() < deadline, "states not reached"
+        time.sleep(0.01)
+
+
+def test_shutdown_cancels_a_pending_settle(settings, fake, monkeypatch):
+    from sisyphos_gateway.models import ModelCatalog
+    started = []
+
+    async def forever(self, bus, name, **kw):
+        started.append(name)
+        await asyncio.sleep(60)
+
+    monkeypatch.setattr(ModelCatalog, "settle", forever)
+    app = create_app(settings, upstream_transport=httpx.ASGITransport(app=fake.app), background=False)
+    with TestClient(app) as test_client:
+        runs = app.state.ctx.runs
+
+        async def go():
+            monkeypatch.setattr(ModelCatalog, "state_of", lambda self, name: _loading())
+            runs._start_true_state("qwen3.8-27b")
+            await asyncio.sleep(0.1)
+            assert runs._settling
+
+        test_client.portal.call(go)
+        assert started
+        pending = list(runs._settling)
+    assert all(t.done() for t in pending)
+
+
+async def _loading():
+    return "loading"

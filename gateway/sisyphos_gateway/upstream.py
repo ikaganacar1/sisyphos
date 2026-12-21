@@ -125,6 +125,8 @@ class Upstream:
                 if response.status_code >= 400:
                     text = (await response.aread()).decode(errors="replace")
                     raise classify(response.status_code, response.headers, text)
+                if response.status_code != 200:  # httpx does not follow redirects here
+                    raise fail("upstream_error", f"unexpected status {response.status_code}", response.status_code)
                 opened = True
                 if on_open is not None:
                     on_open()
