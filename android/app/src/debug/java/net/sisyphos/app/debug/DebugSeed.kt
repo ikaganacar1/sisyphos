@@ -1,0 +1,147 @@
+package net.sisyphos.app.debug
+
+import android.content.Intent
+import java.time.Instant
+import java.time.temporal.ChronoUnit
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import net.sisyphos.app.AppContainer
+import net.sisyphos.app.data.db.ConversationEntity
+import net.sisyphos.app.data.db.LocalStatus
+import net.sisyphos.app.data.db.MessageEntity
+import net.sisyphos.app.data.db.RunEntity
+import net.sisyphos.app.data.encodeSources
+import net.sisyphos.app.net.api.ModelCapabilities
+import net.sisyphos.app.net.api.ModelDto
+import net.sisyphos.app.net.api.ModelLoading
+import net.sisyphos.app.net.api.ModelsResponse
+import net.sisyphos.app.net.api.SourceDto
+
+/**
+ * Debug builds only: `adb shell am start -n net.sisyphos.app/.MainActivity --ei seed 1 [--es open seed-c1]` fills
+ * Room with generic sample conversations and skips the pairing screen, so the chat screens can be looked at on
+ * an emulator that cannot pair. The release source set has a no-op object of the same name.
+ */
+object DebugSeed {
+    fun requested(intent: Intent?): Boolean = intent?.extras?.get("seed")?.toString() == "1"
+
+    fun openId(intent: Intent?): String? = intent?.getStringExtra("open")
+
+    suspend fun seed(container: AppContainer) = withContext(Dispatchers.IO) {
+        container.modelsState.replaceAll(
+            ModelsResponse(
+                items = listOf(
+                    ModelDto("muse-fast", "llama.cpp", ModelCapabilities(vision = false), true, "ready"),
+                    ModelDto(
+                        "qwen3.8-27b", "llama.cpp", ModelCapabilities(vision = true), true, "loading",
+                        loading = ModelLoading("KV belleği ayrılıyor", 42.0),
+                    ),
+                    ModelDto("Qwen3.6-35B-A3B", "vllm", ModelCapabilities(), false, "unloaded"),
+                ),
+                defaultText = "muse-fast",
+            ),
+        )
+        val db = container.db
+        val now = Instant.now().truncatedTo(ChronoUnit.SECONDS)
+        fun at(minutesAgo: Long) = now.minus(minutesAgo, ChronoUnit.MINUTES).toString()
+        db.clearAllTables()
+        db.conversations().upsertAll(
+            listOf(
+                ConversationEntity("seed-c1", "RTX 3090 güç limiti", "muse-fast", at(60), at(0)),
+                ConversationEntity("seed-c2", "vLLM'de 128k bağlam", "muse-fast", at(30), at(4)),
+                ConversationEntity("seed-c3", "SearXNG ayarları", "muse-fast", at(25), at(8)),
+                ConversationEntity("seed-c4", "Fatura fotoğrafı", "qwen3.8-27b", at(20), at(9)),
+                ConversationEntity("seed-c5", "Fotoğraf yorumu", "qwen3.8-27b", at(15), at(10)),
+                ConversationEntity("seed-c6", "systemd yeniden başlatma döngüsü", "Qwen3.6-35B-A3B", at(2000),
+                    at(1500)),
+                ConversationEntity("seed-c7", "Kapadokya hafta sonu", "Qwen3.6-35B-A3B", at(5000), at(4300)),
+                ConversationEntity("seed-c8", "asyncio zaman aşımı", "muse-fast", at(20000), at(14400)),
+            ),
+        )
+        val sources = listOf(
+            SourceDto(1, "Parallelism and Scaling", "https://docs.example.org/parallelism", "docs.example.org",
+                "2026-11-14", "full"),
+            SourceDto(2, "Quantized KV Cache", "https://docs.example.org/kv-cache", "docs.example.org", "2026-10-02",
+                "full"),
+            SourceDto(3, "2x3090 ile 128k bağlam denemesi", "https://forum.example.net/t/128k", "forum.example.net",
+                "2026-12-09", "snippet"),
+            SourceDto(4, "Bellek kullanımı ipuçları", "https://blog.example.com/memory", "blog.example.com", null,
+                "full"),
+        )
+        val answer = "## 128k bağlam için üç ayar\n\n" +
+            "Modeli iki karta bölüp bağlam sınırını açıkça verin [1]; KV önbelleği fp8 olsun [2].\n\n" +
+            "- `--tensor-parallel-size 2` iki karta böler\n- `--max-model-len 131072` bağlam sınırı\n" +
+            "- `--kv-cache-dtype fp8` KV'yi küçültür [2]\n\n" +
+            "```bash\nserve model \\\n  --tensor-parallel-size 2 \\\n  --max-model-len 131072\n```\n\n" +
+            "Yüklemede `--gpu-memory-utilization` 0.92'yi geçmesin [3]."
+        db.messages().upsertAll(
+            listOf(
+                msg("u1", "seed-c1", "user", "İki 3090'da 128k bağlamı nasıl çalıştırırım?", "done", at(1)),
+                msg(
+                    "a1", "seed-c1", "assistant",
+                    answer.substringBefore("Yüklemede") +
+                        "Yüklemede `--gpu-memory-utilization` 0.92'yi geçmesin; CUDA grafikleri için pay",
+                    "pending", at(0), runId = "seed-r1", sources = encodeSources(sources),
+                ),
+                msg("u2", "seed-c2", "user", "İki 3090'da 128k bağlamı nasıl çalıştırırım?", "done", at(6)),
+                msg("a2", "seed-c2", "assistant", answer, "done", at(5), sources = encodeSources(sources),
+                    finish = "length"),
+                msg("u3", "seed-c3", "user", "Hangi motorları kapatmalıyım?", "done", at(10)),
+                msg(
+                    "a3", "seed-c3", "assistant",
+                    "Sık hata veren ve yavaş dönen motorları kapatmak en hızlı kazanç olur:\n\n" +
+                        "- `qwant` art arda 429 döndürüyor\n- `startpage` sık sık zaman aşımına düşüyor",
+                    "error", at(9), runId = "seed-r3", errorCode = "upstream_restarted",
+                    errorMessage = "Sunucu yeniden başladı. Yazılan kısım saklandı.",
+                ),
+                msg("u5", "seed-c4", "user", "Fotoğraftaki toplam ne kadar?", "done", at(11),
+                    attachments = "[\"up1\"]"),
+                msg("a5", "seed-c4", "assistant", "", "pending", at(9), runId = "seed-r5"),
+                msg("u6", "seed-c5", "user", "Bu fotoğrafta ne var?", "sending", at(10),
+                    local = LocalStatus.SEND_FAILED),
+                msg("u7", "seed-c6", "user", "Servis neden sürekli yeniden başlıyor?", "done", at(1501)),
+                msg("a7", "seed-c6", "assistant", "StartLimitIntervalSec=0 birimi pes ettirmez; önce günlüğe bak.",
+                    "done", at(1500)),
+                msg("u8", "seed-c7", "user", "Cumartesi için plan?", "done", at(4301)),
+                msg("a8", "seed-c7", "assistant", "Cumartesi sabah Göreme'de balon, öğleden sonra Ihlara Vadisi.",
+                    "done", at(4300)),
+                msg("u9", "seed-c8", "user", "asyncio zaman aşımı nasıl verilir?", "done", at(14401)),
+                msg("a9", "seed-c8", "assistant", "asyncio.timeout(10) bağlam yöneticisi wait_for'dan daha temiz.",
+                    "done", at(14400)),
+            ),
+        )
+        db.runs().upsert(RunEntity("seed-r1", "seed-c1", "a1", "generating", "", "running"))
+        db.runs().upsert(RunEntity("seed-r5", "seed-c4", "a5", "loading_model", "Model yükleniyor.", "running"))
+    }
+
+    private fun msg(
+        id: String,
+        conversation: String,
+        role: String,
+        text: String,
+        status: String,
+        createdAt: String,
+        runId: String? = null,
+        sources: String = "[]",
+        finish: String? = null,
+        errorCode: String? = null,
+        errorMessage: String? = null,
+        local: String? = null,
+        attachments: String = "[]",
+    ) = MessageEntity(
+        id = id,
+        conversationId = conversation,
+        role = role,
+        text = text,
+        status = local ?: status,
+        model = null,
+        sourcesJson = sources,
+        attachmentsJson = attachments,
+        errorCode = errorCode,
+        errorMessage = errorMessage,
+        runId = runId,
+        createdAt = createdAt,
+        clientMsgId = if (local != null) id else null,
+        finishReason = finish,
+    )
+}

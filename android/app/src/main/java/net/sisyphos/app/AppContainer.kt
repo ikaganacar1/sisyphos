@@ -114,7 +114,7 @@ class AppContainer(context: Context) {
 
     // ---- data ----
 
-    private val db: SisyphosDb by lazy { SisyphosDb.open(appContext) }
+    internal val db: SisyphosDb by lazy { SisyphosDb.open(appContext) }
     private val tx by lazy { RoomTransactionRunner(db) }
 
     val modelsState = ModelsState()

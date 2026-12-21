@@ -7,6 +7,15 @@ import androidx.room.Query
 import androidx.room.Upsert
 import kotlinx.coroutines.flow.Flow
 
+/** One row of [MessageDao.observeLastMessages]. */
+data class LastMessage(
+    val conversationId: String,
+    val role: String,
+    val text: String,
+    val status: String,
+    val errorCode: String?,
+)
+
 @Dao
 interface ConversationDao {
     @Query("SELECT * FROM conversations WHERE deleted = 0 ORDER BY updated_at DESC, id DESC")
@@ -42,6 +51,14 @@ interface MessageDao {
     @Query("SELECT * FROM messages WHERE id = :id")
     suspend fun get(id: String): MessageEntity?
 
+    /** The newest message of every conversation, text cut to a preview, for the conversation list. */
+    @Query(
+        "SELECT m.conversation_id AS conversationId, m.role AS role, substr(m.text, 1, 240) AS text, " +
+            "m.status AS status, m.error_code AS errorCode FROM messages m WHERE m.id = (SELECT id FROM messages " +
+            "WHERE conversation_id = m.conversation_id ORDER BY created_at DESC, id DESC LIMIT 1)",
+    )
+    fun observeLastMessages(): Flow<List<LastMessage>>
+
     @Query("SELECT * FROM messages WHERE run_id = :runId")
     suspend fun byRun(runId: String): List<MessageEntity>
 
@@ -76,6 +93,9 @@ interface MessageDao {
 interface RunDao {
     @Query("SELECT * FROM runs WHERE id = :id")
     suspend fun get(id: String): RunEntity?
+
+    @Query("SELECT * FROM runs WHERE state IN ('queued', 'running')")
+    fun observeActive(): Flow<List<RunEntity>>
 
     @Query("SELECT * FROM runs WHERE assistant_message_id = :assistantMessageId")
     fun observeForMessage(assistantMessageId: String): Flow<RunEntity?>

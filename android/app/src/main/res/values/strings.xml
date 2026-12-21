@@ -78,4 +78,94 @@
     <string name="notify_state_lan">Bağlı · ev ağı</string>
     <string name="notify_state_offline">Bağlantı yok · yeniden deneniyor</string>
     <string name="notify_state_repair">Yeniden eşleştirme gerekli</string>
+
+    <!-- Connection -->
+    <string name="conn_public">Bağlı · genel</string>
+    <string name="conn_lan">Bağlı · LAN</string>
+    <string name="conn_offline">Bağlantı yok</string>
+    <string name="conn_offline_since">Bağlantı yok · son %1$s</string>
+    <string name="conn_connecting">Bağlanıyor…</string>
+    <string name="conn_needs_pairing">Yeniden eşleştirme gerekli</string>
+    <string name="conn_banner_hint">Mesajlar bağlanınca gönderilir.</string>
+
+    <!-- Conversations -->
+    <string name="chats_new">Yeni sohbet</string>
+    <string name="chats_search">Sohbetlerde ara</string>
+    <string name="chats_search_close">Aramayı kapat</string>
+    <string name="chats_today">Bugün</string>
+    <string name="chats_earlier">Önceki</string>
+    <string name="chats_empty_title">Henüz sohbet yok</string>
+    <string name="chats_empty_body">Yeni sohbet ile yerel modellere soru sorun.</string>
+    <string name="chats_no_match">Eşleşen sohbet yok</string>
+    <string name="chats_untitled">Yeni sohbet</string>
+    <string name="chats_rename">Yeniden adlandır</string>
+    <string name="chats_delete">Sil</string>
+    <string name="chats_delete_title">Sohbet silinsin mi?</string>
+    <string name="chats_delete_body">“%1$s” sunucudan da silinir. Bu geri alınamaz.</string>
+    <string name="chats_rename_title">Sohbet adı</string>
+    <string name="chats_save">Kaydet</string>
+    <string name="chats_cancel">Vazgeç</string>
+    <string name="chats_failed_answer">Cevap yarıda kaldı · yeniden dene</string>
+    <string name="chats_failed_send">Gönderilemedi · yeniden gönder</string>
+    <string name="chats_err_refresh">Liste yenilenemedi.</string>
+    <string name="chats_err_rename">Ad değiştirilemedi.</string>
+    <string name="chats_err_delete">Sohbet silinemedi.</string>
+    <string name="time_now">şimdi</string>
+    <string name="time_minutes">%d dk</string>
+    <string name="time_yesterday">Dün</string>
+
+    <!-- Run stages -->
+    <string name="stage_queued">Sırada</string>
+    <string name="stage_loading_model">Model yükleniyor</string>
+    <string name="stage_searching">Web\'de aranıyor</string>
+    <string name="stage_reading">Sayfalar okunuyor</string>
+    <string name="stage_generating">Yazıyor</string>
+
+    <!-- Chat -->
+    <string name="chat_back">Sohbetlere dön</string>
+    <string name="chat_more">Diğer</string>
+    <string name="chat_model_desc">Model: %1$s</string>
+    <string name="chat_model_pick">Model seç</string>
+    <string name="chat_model_none">Model</string>
+    <string name="chat_model_ready">hazır</string>
+    <string name="chat_model_loading">yükleniyor</string>
+    <string name="chat_model_unloaded">yüklü değil</string>
+    <string name="chat_model_failed">hata</string>
+    <string name="chat_model_vision">görsel</string>
+    <string name="chat_model_empty">Model listesi alınamadı.</string>
+    <string name="chat_input_hint">Mesaj yazın</string>
+    <string name="chat_attach">Dosya ekle</string>
+    <string name="chat_attach_remove">Eki kaldır</string>
+    <string name="chat_web">Web</string>
+    <string name="chat_send">Gönder</string>
+    <string name="chat_stop">Durdur</string>
+    <string name="chat_empty_title">Ne sormak istersiniz?</string>
+    <string name="chat_empty_body">Cevaplar yerel modelden akar. Web düğmesi güncel kaynaklarla arar.</string>
+    <string name="chat_sending">Gönderiliyor…</string>
+    <string name="chat_send_failed">Gönderilemedi</string>
+    <string name="chat_resend">Yeniden gönder</string>
+    <string name="chat_answer_failed">Cevap yarıda kaldı</string>
+    <string name="chat_answer_failed_body">Yazılan kısım saklandı.</string>
+    <string name="chat_answer_cancelled">Durduruldu</string>
+    <string name="chat_retry">Yeniden dene</string>
+    <string name="chat_truncated">Cevap token sınırında kesildi</string>
+    <string name="chat_sources">Kaynaklar · %1$d</string>
+    <string name="chat_sources_title">Kaynaklar</string>
+    <string name="chat_sources_read">%1$d sayfa okundu</string>
+    <string name="chat_sources_read_snippets">%1$d sayfa okundu · %2$d\'i yalnız özet</string>
+    <string name="chat_source_snippet">özet</string>
+    <string name="chat_source_open">Kaynağı aç</string>
+    <string name="chat_menu_rename">Yeniden adlandır</string>
+    <string name="chat_menu_delete">Sohbeti sil</string>
+    <string name="chat_attachment_count">%1$d ek</string>
+    <string name="chat_err_create">Sohbet açılamadı; mesajınız saklandı.</string>
+    <string name="chat_err_send">Mesaj gönderilemedi.</string>
+    <string name="chat_err_retry">Bu cevabın sorusu bulunamadı.</string>
+    <string name="chat_err_upload">Dosya yüklenemedi.</string>
+    <string name="chat_err_upload_limit">En fazla %1$d dosya eklenebilir.</string>
+    <string name="chat_err_model">Model değiştirilemedi.</string>
+    <string name="chat_err_cancel">Durdurulamadı.</string>
+    <string name="chat_err_rename">Ad değiştirilemedi.</string>
+    <string name="chat_err_delete">Sohbet silinemedi.</string>
+    <string name="chat_err_open_link">Bağlantıyı açacak uygulama yok.</string>
 </resources>

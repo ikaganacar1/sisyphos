@@ -45,6 +45,13 @@ class FakeMessageDao : MessageDao {
         rows.map { m -> sorted(m.values.filter { it.conversationId == conversationId }) }
 
     override suspend fun get(id: String) = rows.value[id]
+    override fun observeLastMessages(): Flow<List<net.sisyphos.app.data.db.LastMessage>> = rows.map { m ->
+        m.values.groupBy { it.conversationId }.map { (id, list) ->
+            val last = sorted(list).last()
+            net.sisyphos.app.data.db.LastMessage(id, last.role, last.text.take(240), last.status, last.errorCode)
+        }
+    }
+
     override suspend fun byRun(runId: String) = rows.value.values.filter { it.runId == runId }
     override suspend fun sending() = sorted(rows.value.values.filter { it.status == LocalStatus.SENDING })
     override suspend fun oldestServerId(conversationId: String) = sorted(
@@ -72,6 +79,9 @@ class FakeMessageDao : MessageDao {
 class FakeRunDao : RunDao {
     val rows = MutableStateFlow<Map<String, RunEntity>>(emptyMap())
     override suspend fun get(id: String) = rows.value[id]
+    override fun observeActive(): Flow<List<RunEntity>> =
+        rows.map { m -> m.values.filter { it.state == "queued" || it.state == "running" } }
+
     override fun observeForMessage(assistantMessageId: String): Flow<RunEntity?> =
         rows.map { m -> m.values.firstOrNull { it.assistantMessageId == assistantMessageId } }
 

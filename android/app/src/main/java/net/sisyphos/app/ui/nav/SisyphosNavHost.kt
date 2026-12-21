@@ -43,7 +43,17 @@ import net.sisyphos.app.AppContainer
 import net.sisyphos.app.pairing.EnrollClient
 import net.sisyphos.app.pairing.PairingScreen
 import net.sisyphos.app.pairing.PairingViewModel
-import net.sisyphos.app.ui.conversations.ConversationsPlaceholderScreen
+import android.app.Activity
+import androidx.navigation.NavType
+import androidx.navigation.navArgument
+import net.sisyphos.app.debug.DebugSeed
+import net.sisyphos.app.ui.chat.AttachmentPreparer
+import net.sisyphos.app.ui.chat.ChatScreen
+import net.sisyphos.app.ui.chat.ChatViewModel
+import net.sisyphos.app.ui.chat.RepositoryChatBackend
+import net.sisyphos.app.ui.conversations.ConversationsScreen
+import net.sisyphos.app.ui.conversations.ConversationsViewModel
+import net.sisyphos.app.ui.conversations.RepositoryConversationsBackend
 import net.sisyphos.app.ui.models.ModelsPlaceholderScreen
 import net.sisyphos.app.ui.server.ServerPlaceholderScreen
 import net.sisyphos.app.ui.settings.SettingsPlaceholderScreen
@@ -61,8 +71,26 @@ private val Tabs = listOf(
 fun SisyphosNavHost(container: AppContainer, debugQr: String?) {
     val nav = rememberNavController()
     // Decided once: unpairing later sends the user back through this graph's own navigation.
-    val start = remember { startRoute(container.isPaired) }
+    val intent = (LocalContext.current as? Activity)?.intent
+    val seeded = remember { DebugSeed.requested(intent) } // always false in release builds
+    val start = remember { if (seeded) Routes.MAIN else startRoute(container.isPaired) }
     val connection by container.connectionState.collectAsState()
+    LaunchedEffect(seeded) {
+        if (seeded) {
+            DebugSeed.seed(container)
+            DebugSeed.openId(intent)?.let { container.requestOpenConversation(it) }
+        }
+    }
+    val pending by container.pendingConversationId.collectAsState()
+    LaunchedEffect(pending) {
+        // A notification asked for a conversation: open it once the main graph is on screen.
+        val id = pending ?: return@LaunchedEffect
+        val route = nav.currentDestination?.route
+        if (route == Routes.PAIRING || route == Routes.REPAIR || route == null) return@LaunchedEffect
+        container.consumePendingConversation()
+        val current = nav.currentBackStackEntry?.arguments?.getString("id")
+        if (route != Routes.CHAT || current != id) nav.navigate(Routes.chat(id)) { launchSingleTop = true }
+    }
     LaunchedEffect(connection) {
         // The server revoked this device (4401/4403 or device_revoked over REST): only re-pairing helps.
         val route = nav.currentDestination?.route
@@ -87,12 +115,31 @@ fun SisyphosNavHost(container: AppContainer, debugQr: String?) {
                 nav.navigate(Routes.PAIRING) { popUpTo(Routes.REPAIR) { inclusive = true } }
             }
         }
-        composable(Routes.MAIN) { MainScaffold(container) }
+        composable(Routes.MAIN) { MainScaffold(container, onOpenChat = { nav.navigate(Routes.chat(it)) }) }
+        composable(
+            Routes.CHAT,
+            arguments = listOf(navArgument("id") { type = NavType.StringType }),
+        ) { entry ->
+            val id = entry.arguments?.getString("id")?.takeIf { it != Routes.NEW_CHAT }
+            val context = LocalContext.current
+            val backend = remember(container) {
+                RepositoryChatBackend(
+                    container.chat, container.conversations, container.models, container.modelsState,
+                    container.db, container.appScope,
+                )
+            }
+            val preparer = remember(context) { AttachmentPreparer(context.applicationContext) }
+            val vm: ChatViewModel = viewModel(
+                key = "chat-${id ?: "new"}",
+                factory = ChatViewModel.Factory(backend, id, preparer::prepare),
+            )
+            ChatScreen(vm, connection) { nav.popBackStack() }
+        }
     }
 }
 
 @Composable
-private fun MainScaffold(container: AppContainer) {
+private fun MainScaffold(container: AppContainer, onOpenChat: (String?) -> Unit) {
     val tabNav = rememberNavController()
     AskNotificationPermissionOnce(container)
     Scaffold(
@@ -104,7 +151,13 @@ private fun MainScaffold(container: AppContainer) {
             startDestination = Routes.CHATS,
             modifier = Modifier.padding(padding),
         ) {
-            composable(Routes.CHATS) { ConversationsPlaceholderScreen() }
+            composable(Routes.CHATS) {
+                val backend = remember(container) { RepositoryConversationsBackend(container.conversations,
+                    container.db) }
+                val vm: ConversationsViewModel = viewModel(factory = ConversationsViewModel.Factory(backend))
+                val connection by container.connectionState.collectAsState()
+                ConversationsScreen(vm, connection, onOpen = { onOpenChat(it) }, onNew = { onOpenChat(null) })
+            }
             composable(Routes.MODELS) { ModelsPlaceholderScreen() }
             composable(Routes.SERVER) { ServerPlaceholderScreen() }
             composable(Routes.SETTINGS) { SettingsPlaceholderScreen() }
