@@ -4363,6 +4363,8 @@ Tasks 1–11 were reviewed after implementation. These fixes landed as separate 
 
 - Astra's contract review (Task 19) findings 1–11, applied in `339f2ff` and `da0fc08`: delta `offset` and `text_length` (code points) with the client merge rule in spec §5.2.1; durable deltas (text and `run.delta` in one transaction, the 2 s checkpoint removed); the idempotency fingerprint covers conversation, text, requested model, `web` and ordered attachments; one state vocabulary plus `unknown`, also for `model.loading`; `model.state ready` on stream open and `failed` only for `model_load_failed`; `finish_reason` persisted and exposed; non-JSON SSE `data:` is `stream_interrupted`; `Source.read_status`; pair-trimmed history; one `empty_message` code; a load timeout checks the real state; PATCH racing DELETE is 404.
 
+- Review of those commits, fixed in `28046f4` and `65d6f07`: schema versioning through `PRAGMA user_version` (`SCHEMA_VERSION = 1`, ordered migrations in one transaction, idempotent `ADD COLUMN`, a newer database refuses to open); a NULL `request_hash` (pre-migration row) is compared by conversation and text; a run that owned a cold load and ended without `ready` publishes the model's real state (on cancel from a detached task); a timed-out manual load publishes `ready`, `loading` or `failed` by the real state, and still publishes the shutdown failure when cancelled; source views carry `read_status`.
+
 ### For the P2 plan (from Astra's review)
 
 - Replace `gather(...) -> list[Source]` with a `SearchResult {sources, warnings, query}` and a typed stage-callback Protocol, so partial failures ("2 of 4 pages unreadable") are stored with the message, not only sent as a transient `run.status`.
