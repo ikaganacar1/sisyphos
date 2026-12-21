@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import math
 import shutil
 import time
 
@@ -12,14 +13,16 @@ LOG = logging.getLogger(__name__)
 HOT_CELSIUS = 85.0
 HOLD_SECONDS = 60.0
 DISK_LOW_BYTES = 20 * 1024 ** 3
+DISK_RESOLVE_BYTES = 22 * 1024 ** 3
 IDLE_STATES = {"unloaded", "stopped", "unknown"}
 
 
 def _number(value) -> float | None:
     try:
-        return float(value)
+        number = float(value)
     except (TypeError, ValueError):
         return None
+    return number if math.isfinite(number) else None
 
 
 def gpu_view(row: dict) -> dict:
@@ -46,7 +49,7 @@ class Monitor:
         self._disk_usage = disk_usage
         self._since: dict[tuple[str, str], float] = {}
         self.snapshot = {"gpus": [], "running": [], "gateway_inflight": 0, "router_online": False, "alerts": [],
-                         "sampled_at": None}
+                         "disk_free_bytes": None, "sampled_at": None}
 
     async def run(self) -> None:
         while True:
@@ -58,32 +61,69 @@ class Monitor:
 
     async def tick(self) -> None:
         now = self._clock()
+        panel_ok, swap_ok = True, True
+        overview: dict = {"gpus": []}
+        states: dict = {}
         try:
             overview = await self._upstream.overview()
-            states = await self._upstream.status()
-            online = True
         except UpstreamError:
-            overview, states, online = {"gpus": []}, {}, False
+            panel_ok = False
+        try:
+            states = await self._upstream.status()
+        except UpstreamError:
+            swap_ok = False
+        online = panel_ok and swap_ok
+        loading = None
         try:
             loading = await self._upstream.loading()
         except UpstreamError:
-            loading = {"items": []}
-        gpus = [gpu_view(row) for row in overview.get("gpus", [])]
+            pass
+        gpus = []
+        for row in overview.get("gpus", []):
+            try:
+                gpus.append(gpu_view(row))
+            except (KeyError, TypeError, ValueError):
+                LOG.warning("skipping GPU row without a usable index: %r", row)
 
+        if not panel_ok:
+            cause = "Panel yanıt vermiyor."
+        else:
+            cause = "llama-swap yanıt vermiyor."
         self._rule("router_down", "router", not online, now, True, "critical", "Sisyphos'a ulaşılamıyor",
-                   "Panel ya da llama-swap 60 saniyedir yanıt vermiyor.")
+                   f"{cause} 60 saniyedir sürüyor.")
+        seen = set()
         for gpu in gpus:
+            seen.add(f"gpu{gpu['index']}")
             hot = gpu["temp_c"] is not None and gpu["temp_c"] >= HOT_CELSIUS
             self._rule("gpu_hot", f"gpu{gpu['index']}", hot, now, True, "warning", f"GPU{gpu['index']} çok sıcak",
                        f"GPU{gpu['index']} {gpu['temp_c'] or 0:.0f} °C.")
-        failed = {item["model"] for item in loading.get("items", []) if item.get("state") == "failed"}
-        tracked = {a["subject"] for a in self._store.open_alerts() if a["rule"] == "model_load_failed"}
-        for model in failed | tracked:
-            self._rule("model_load_failed", model, model in failed, now, False, "warning", "Model yüklenemedi",
-                       f"{model} başlatılamadı.")
-        free = self._disk_usage(self._settings.model_disk).free
-        self._rule("disk_low", "models", free < DISK_LOW_BYTES, now, False, "warning", "Disk dolmak üzere",
-                   f"Model diskinde {free / 1024 ** 3:.0f} GiB boş alan kaldı.")
+        for rule, subject in [k for k in self._since if k[0] == "gpu_hot" and k[1] not in seen]:
+            del self._since[(rule, subject)]
+        if panel_ok:
+            for alert in self._store.open_alerts():
+                if alert["rule"] == "gpu_hot" and alert["subject"] not in seen:
+                    resolved = self._store.resolve_alert("gpu_hot", alert["subject"])
+                    if resolved:
+                        self._bus.publish("monitor.resolved", alert_view(resolved))
+        if loading is not None:
+            failed = {item["model"] for item in loading.get("items", [])
+                      if item.get("model") and item.get("state") == "failed"}
+            tracked = {a["subject"] for a in self._store.open_alerts() if a["rule"] == "model_load_failed"}
+            for model in failed | tracked:
+                self._rule("model_load_failed", model, model in failed, now, False, "warning", "Model yüklenemedi",
+                           f"{model} başlatılamadı.")
+        free = None
+        try:
+            free = (await asyncio.to_thread(self._disk_usage, self._settings.model_disk)).free
+        except OSError:
+            LOG.warning("model disk cannot be read", exc_info=True)
+        if free is None:
+            low, body = True, "Model diski okunamıyor (bağlı olmayabilir)."
+        else:
+            was_open = any(a["rule"] == "disk_low" for a in self._store.open_alerts())
+            low = free < (DISK_RESOLVE_BYTES if was_open else DISK_LOW_BYTES)
+            body = f"Model diskinde {free / 1024 ** 3:.0f} GiB boş alan kaldı."
+        self._rule("disk_low", "models", low, now, False, "warning", "Disk dolmak üzere", body)
 
         self.snapshot = {
             "gpus": gpus,
@@ -91,6 +131,7 @@ class Monitor:
             "gateway_inflight": self._runs_active(),
             "router_online": online,
             "alerts": [alert_view(a) for a in self._store.open_alerts()],
+            "disk_free_bytes": free,
             "sampled_at": utcnow(),
         }
 

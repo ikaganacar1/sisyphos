@@ -27,6 +27,7 @@ class FakeUpstream:
         self.busy_times = 0
         self.fail_with: tuple[int, str] | None = None
         self.online = True
+        self.fail_paths: set[str] = set()  # paths that answer 503 even when online
         self.gpus = [{"index": "0", "uuid": "GPU-0", "name": "NVIDIA GeForce RTX 3090", "used": "1730",
                       "total": "24576", "utilization": "3", "temperature": "43", "power": "25.5"}]
         self.loading_items: list[dict] = []
@@ -39,12 +40,16 @@ class FakeUpstream:
 
         @app.get("/api/status")
         async def status():
+            if "/api/status" in self.fail_paths:
+                return JSONResponse({"detail": "down"}, 503)
             if not self.online:
                 return JSONResponse({"detail": "llama-swap servisine erişilemiyor."}, 503)
             return {name: {"value": state} for name, state in self.states.items()}
 
         @app.get("/api/overview")
         async def overview():
+            if "/api/overview" in self.fail_paths:
+                return JSONResponse({"detail": "down"}, 503)
             if not self.online:
                 return JSONResponse({"detail": "down"}, 503)
             active = [{"model": name, "state": state} for name, state in self.states.items() if state == "ready"]
@@ -52,6 +57,8 @@ class FakeUpstream:
 
         @app.get("/api/loading")
         async def loading():
+            if "/api/loading" in self.fail_paths:
+                return JSONResponse({"detail": "down"}, 503)
             return {"online": self.online, "items": self.loading_items}
 
         @app.get("/api/config")
