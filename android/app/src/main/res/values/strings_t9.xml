@@ -102,4 +102,9 @@
     <string name="settings_unpair_confirm">Kaldır</string>
     <string name="settings_about">Hakkında</string>
     <string name="settings_app_version">Uygulama sürümü</string>
+    <string name="server_state_ready">hazır</string>
+    <string name="server_state_loading">yükleniyor</string>
+    <string name="server_state_unloading">boşaltılıyor</string>
+    <string name="server_state_queued">sırada</string>
+    <string name="server_state_failed">başarısız</string>
 </resources>

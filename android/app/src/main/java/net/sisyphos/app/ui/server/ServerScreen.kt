@@ -136,7 +136,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.snapshotItems(snapsho
             snapshot.running.forEach {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text(it.model, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
-                    Text(it.state, style = MaterialTheme.typography.labelMedium, color = Amber)
+                    Text(runningStateLabel(it.state), style = MaterialTheme.typography.labelMedium, color = Amber)
                 }
             }
         }
@@ -291,4 +291,16 @@ private fun GpuCard(gpu: GpuDto) {
             gpu.powerW?.let { Text(stringResource(R.string.server_power, it.roundToInt()), style = MetricStyle) }
         }
     }
+}
+
+
+/** The monitor passes the router's state word through; show it in Turkish (an unknown word is shown as is). */
+@Composable
+private fun runningStateLabel(raw: String): String = when (raw) {
+    "ready", "running" -> stringResource(R.string.server_state_ready)
+    "loading", "starting" -> stringResource(R.string.server_state_loading)
+    "unloading", "stopping" -> stringResource(R.string.server_state_unloading)
+    "queued" -> stringResource(R.string.server_state_queued)
+    "failed" -> stringResource(R.string.server_state_failed)
+    else -> raw
 }

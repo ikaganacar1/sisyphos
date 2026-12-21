@@ -113,7 +113,16 @@ class RoomEventSink(
     }
 
     private suspend fun status(data: RunStatusData) {
-        val run = runFor(data.runId, data.assistantMessageId) ?: return
+        // The run's first events can arrive before the POST /messages answer creates its rows (measured live: an image
+        // message's queued/loading_model came in the same millisecond as the 202). Keep them in a shadow row with no
+        // conversation yet; ChatRepository.commit fills the conversation in without losing the stage.
+        val run = runFor(data.runId, data.assistantMessageId) ?: RunEntity(
+            id = data.runId,
+            conversationId = "",
+            assistantMessageId = data.assistantMessageId,
+            stage = RunStage.QUEUED.wire,
+            state = RunState.QUEUED.wire,
+        )
         val stage = data.stageValue
         runs.upsert(
             run.copy(

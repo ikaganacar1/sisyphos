@@ -269,14 +269,17 @@ class ChatRepository(
                 createdAt = row.createdAt,
             ),
         )
-        runs.insertIgnore(
-            RunEntity(
-                id = response.runId,
-                conversationId = row.conversationId,
-                assistantMessageId = response.assistantMessageId,
-                stage = RunStage.QUEUED.wire,
-                state = RunState.QUEUED.wire,
-            ),
+        // Events may already have written this run (a shadow row without a conversation): keep their stage.
+        val early = runs.get(response.runId)
+        runs.upsert(
+            early?.copy(conversationId = row.conversationId, assistantMessageId = response.assistantMessageId)
+                ?: RunEntity(
+                    id = response.runId,
+                    conversationId = row.conversationId,
+                    assistantMessageId = response.assistantMessageId,
+                    stage = RunStage.QUEUED.wire,
+                    state = RunState.QUEUED.wire,
+                ),
         )
     }
 

@@ -19,6 +19,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Before
+import net.sisyphos.app.data.db.RunEntity
 import org.junit.Test
 
 class RepositoriesTest {
@@ -54,6 +55,17 @@ class RepositoriesTest {
 
     private fun bodyOf(request: okhttp3.mockwebserver.RecordedRequest): JsonObject =
         Json.parseToJsonElement(request.body.readUtf8()) as JsonObject
+
+    @Test
+    fun theSendAnswerKeepsTheStageThatEventsAlreadyWrote() = runTest {
+        fakes.runs.upsert(RunEntity("r1", "", "a1", "loading_model", "Model yükleniyor.", "running"))
+        server.enqueue(accepted())
+        chat.send("c1", "resim", model = "m")
+        val run = fakes.runs.get("r1")!!
+        assertEquals("c1", run.conversationId)
+        assertEquals("loading_model", run.stage)
+        assertEquals("Model yükleniyor.", run.detail)
+    }
 
     @Test
     fun sendRetriesANetworkErrorWithTheSameKey() = runTest {

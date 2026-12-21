@@ -362,7 +362,11 @@ class ChatViewModel(
         }
         val pending = m.status == MessageStatus.PENDING.wire
         val run = r.run?.takeIf { it.assistantMessageId == m.id }
-        val modelInfo = r.models.firstOrNull { it.name == m.model } ?: info
+        // A photo can move the run to the vision model, so the loading progress may belong to another model than
+        // the one the message names: llama-swap loads one model at a time, so take the one that is loading.
+        val modelInfo = r.models.firstOrNull { it.name == m.model && it.loadingStage != null }
+            ?: r.models.firstOrNull { it.loadingStage != null }
+            ?: r.models.firstOrNull { it.name == m.model } ?: info
         return ChatItem.Assistant(
             message = m,
             sources = decodeSources(m.sourcesJson),

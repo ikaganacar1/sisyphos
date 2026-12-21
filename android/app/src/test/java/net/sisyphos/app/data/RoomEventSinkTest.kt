@@ -77,6 +77,18 @@ class RoomEventSinkTest {
         )
 
     @Test
+    fun aStatusThatOutrunsThePostAnswerIsKeptInAShadowRun() = runTest {
+        // measured live: an image message's queued/loading_model events arrived before the 202 created any row
+        feed(1, "run.status", """{"run_id":"r1","assistant_message_id":"a1","stage":"queued","detail":"Fotoğraf için q kullanılacak."}""")
+        feed(2, "run.status", """{"run_id":"r1","assistant_message_id":"a1","stage":"loading_model","detail":"Model yükleniyor."}""")
+        val shadow = fakes.runs.get("r1")!!
+        assertEquals("loading_model", shadow.stage)
+        assertEquals("running", shadow.state)
+        assertEquals("", shadow.conversationId) // the POST answer fills it in
+        assertEquals("a1", shadow.assistantMessageId)
+    }
+
+    @Test
     fun deltasMergeInCodePointsAndAdvanceLastSeq() = runTest {
         seedAnswer()
         feedDelta(1, 0, "a$smile")
