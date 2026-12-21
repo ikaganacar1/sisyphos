@@ -112,13 +112,13 @@ Taban yol `/api/v1`. Gövdeler JSON, alanlar `snake_case`, kimlikler ULID, zaman
 | `GET /conversations/{id}?before=` | Sohbet + mesajlar (eskiye doğru 50'lik sayfa) |
 | `PATCH /conversations/{id}` | `{title?, model?}` |
 | `DELETE /conversations/{id}` | Yumuşak silme. Yüklemeleri 24 saat içinde temizlenir. |
-| `POST /conversations/{id}/messages` | `{client_msg_id, text, model, web, attachments: [upload_id]}` → `202 {message_id, run_id}`. Aynı cihaz + `client_msg_id` tekrar gelirse aynı yanıt döner (idempotent). |
+| `POST /conversations/{id}/messages` | `{client_msg_id, text, model, web, attachments: [upload_id]}` → `202 {message_id, run_id}`. Aynı cihaz + `client_msg_id` tekrar gelirse başka hiçbir kontrolden önce aynı yanıt döner (idempotent). Aynı anahtar farklı metin ya da sohbetle gelirse `409 idempotency_conflict`. |
 | `GET /runs/{id}` | `{state, stage, text_so_far, sources, error}` |
 | `POST /runs/{id}/cancel` | Yalnız gateway'in kendi run'ını iptal eder |
 | `POST /uploads` | multipart, ≤ 20 MiB. `image/jpeg·png·webp`, `application/pdf`, `text/plain·markdown` → `{upload_id, kind, pages?, chars?}` |
 | `GET /models` | `{items: [{name, backend, capabilities: {text, vision}, verified, state, tuning_active, loading: {stage, elapsed_s}?}], default_text, default_vision}`. Embedding modelleri gizlenir. |
-| `POST /models/{name}/load` · `/unload` | 11435 `POST /api/models/load|unload`'a gider. Gateway `X-Llama-Swap-Admin: 1` başlığını kendisi ekler. |
-| `GET /monitor/snapshot` | `{gpus: [{index, name, temp_c, mem_used_mib, mem_total_mib, util_pct, power_w}], running: [...], inflight, router_online, alerts: [...]}` |
+| `POST /models/{name}/load` · `/unload` | 11435 `POST /api/models/load|unload`'a gider. Gateway `X-Llama-Swap-Admin: 1` başlığını kendisi ekler. Başka bir model cevap üretirken load, ya da üretimdeki modelin unload'u `409 model_busy` alır. Load bitene kadar run kapısını tutar. |
+| `GET /monitor/snapshot` | `{gpus: [{index, name, temp_c, mem_used_mib, mem_total_mib, util_pct, power_w}], running: [...], gateway_inflight, router_online, alerts: [...], sampled_at}`. `gateway_inflight` yalnız gateway'in kendi run'larını sayar (AURA trafiği gateway'den geçmez). |
 
 ### 5.2 WebSocket `/api/v1/events`
 
@@ -147,8 +147,10 @@ Zarf: `{"seq": 123, "ts": "...", "type": "...", "data": {...}}`. `seq` sunucu ge
 
 `queued → [loading_model] → [searching → reading] → generating → done | error | cancelled`
 
-- Run, telefon bağlantısından bağımsız bir asyncio görevidir. Aynı modele en fazla 2 run eşzamanlı gider. Farklı modele giden run, önceki model işini bitirene kadar sırada bekler, böylece iki run llama-swap'ı karşılıklı takasa zorlamaz.
+- Run, telefon bağlantısından bağımsız bir asyncio görevidir. Aynı sohbetin run'ları sırayla (FIFO) çalışır ve her run'ın geçmişi yalnız kendi mesajından öncekileri içerir. Aynı modele en fazla 2 run eşzamanlı gider. Farklı modele giden run, önceki model işini bitirene kadar sırada bekler, böylece iki run llama-swap'ı karşılıklı takasa zorlamaz.
+- Kullanıcı mesajı, bekleyen asistan mesajı ve run tek transaction'da oluşturulur. Terminal durum ve `run.done`/`run.error` olayı da tek transaction'da ve yalnız bir kez yazılır.
 - Cevap metni 2 sn'de bir ve bitişte mesaja yazılır.
+- Akış `[DONE]` ya da `finish_reason` olmadan biterse `stream_interrupted` (kısmi metin korunur). İçerik boşsa `empty_completion` (yalnız düşünme metni geldiyse bu ayrıca söylenir). Soğuk başlangıçtan sonraki model hatası, panel bu yükleme için `failed` kaydettiyse `model_load_failed` olur.
 - Gateway yeniden başlarsa yarım kalan run'lar `error: gateway_restarted` olur. Telefon "Yeniden dene" gösterir. v1'de otomatik devam yok.
 - İptal, upstream akışını kapatır. llama-swap isteği sonlandırır.
 
@@ -245,7 +247,7 @@ Tek modül `:app`, paketlere ayrılmış. DI elle kurulan bir `AppContainer` ile
 | Aynı mesaj iki kez gönderildi | `client_msg_id` ile tek mesaj, tek run. |
 | Gateway run sırasında yeniden başladı | Run `gateway_restarted` hatası alır, "Yeniden dene". |
 | Model yüklenemedi | `run.error {code: model_load_failed}` + aşama. Uyarı kuralı da tetiklenir. |
-| Upstream dolu (503) | Run `queued` kalır, 5 sn'de bir en fazla 12 kez yeniden dener. |
+| Upstream dolu (`Retry-After`'lı 503) | Run `queued` kalır, 5 sn'de bir en fazla 12 kez yeniden dener. `Retry-After` olmayan 503, 502 ve 504 hatadır, mesajı korunur. |
 | Arama/okuma hatası | Cevap web'siz ya da okunabilen kaynaklarla üretilir, not düşülür. |
 | Yükleme çok büyük / tür yanlış | `413` / `415`, Türkçe mesaj. |
 | Cihaz iptal edildi | `403 device_revoked` → uygulama "Cihaz iptal edildi, yeniden eşleştir" ekranına geçer. |
