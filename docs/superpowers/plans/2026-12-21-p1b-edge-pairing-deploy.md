@@ -2593,6 +2593,33 @@ Sonnet and Astra each reviewed Tasks 1-7 independently and then re-checked the f
 - There is no `pending` device state. A device whose chain was sent but whose `done` never arrived may be active; the
   signer's warning says to check it.
 
+## Live results (Tasks 9-11, night of 2026-12-21)
+
+- **Install:** `install-gateway.sh e809b7b` ran cleanly; the PKI was created and the CA's sha256 starts `09ce233e`.
+  `systemd-analyze security sisyphos-gateway` gives 3.0 (OK).
+- **Socket and listener:** the socket directory is `sisyphos:sisyphos 750`. `ika` cannot reach the socket, and
+  nothing listens on TCP 11450.
+- **Cutover:** `dede-konak` was stopped with restart policy `no`, and ufw allows 25567 from 10.10.10.0/24.
+  `sisyphos-edge` listens on 0.0.0.0:25565, with workers running as `www-data:sisyphos`.
+- **Edge without a client certificate:** 400 from the LAN and through the public IP (hairpin). TLS 1.2 is refused
+  with a protocol alert.
+- **Pairing over a real pty:** the payload was shown, the approval question appeared, the chain was signed, and the
+  client wrote the key and certificate.
+  - A piped (non-tty) stdout delays the QR until exit because of block buffering. This does not affect the
+    terminal; follow-up: `flush=True` in `show_qr`.
+  - A second `add` while a window is open reports "Eşleştirme dinleyicisi başlamadı." Follow-up: a clearer
+    `port_busy` message.
+- **Over the LAN and the public IP:**
+  - `/hello` returns 200.
+  - The edge 404 is JSON `not_found`, and the gateway 404 is JSON.
+  - A 2 MiB body is rejected with 413 `too_large`.
+  - A PATCH produces `conversation.updated` on the WebSocket.
+- **Cold load of muse-fast:**
+  - Event order: `queued` → `loading_model` → `model.state loading` → 10 `model.loading` stages →
+    `model.state ready` → `generating` → `done`.
+  - Timing: the model was ready at 68 s, and the first token came at 69.9 s.
+- **Revocation:** `revoke smoke` makes the next request answer 403 `device_revoked`.
+
 ## Self-review
 
 - **Spec coverage:**
