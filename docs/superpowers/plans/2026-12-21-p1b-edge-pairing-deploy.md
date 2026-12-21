@@ -1257,6 +1257,22 @@ def test_the_window_is_a_hard_limit(setup):
     assert outcome["ok"] is False and time.monotonic() - started < 4
 
 
+def test_the_worker_starts_isolated_from_the_callers_directory_and_environment(setup, monkeypatch):
+    seen, real = {}, pair.subprocess.Popen
+
+    def spy(args, **kwargs):
+        seen.update(args=args, **kwargs)
+        return real(args, **kwargs)
+
+    monkeypatch.setattr(pair.subprocess, "Popen", spy)
+    monkeypatch.setenv("PYTHONPATH", "/tmp/evil")
+    monkeypatch.setenv("OPENSSL_CONF", "/tmp/evil.cnf")
+    thread, outcome, payload, ready = add_in_thread(setup, window=1.0)
+    thread.join(10)
+    assert seen["args"][1:4] == ["-I", "-m", "sisyphos_gateway.enroll"] and seen["cwd"] == "/"
+    assert set(seen["env"]) == {"PATH", "LC_ALL"}
+
+
 def test_the_parent_does_not_trust_the_workers_csr_check(setup):
     answer = pair.answer_csr({"type": "csr", "csr": "garbage"}, name="pixel", ca_key=setup["ca_key"],
                              ca_cert=setup["ca_cert"], deadline=time.monotonic() + 10,
@@ -1456,7 +1472,10 @@ def run_add(*, name: str, ca_key, ca_cert, enroll_ip: str, db: Path, public: str
     enroll_key, enroll_cert = pki.issue_enroll_cert(ca_key, ca_cert, enroll_ip)
     token = secrets.token_urlsafe(32)
     identity = {"user": worker_user, "group": worker_user, "extra_groups": []} if worker_user else {}
-    child = subprocess.Popen([sys.executable, "-m", "sisyphos_gateway.enroll", "worker"], stdin=subprocess.PIPE,
+    # -I, cwd="/" and a minimal environment: the caller's directory, PYTHON* and OPENSSL_* variables never reach the
+    # worker's imports or its TLS library.
+    child = subprocess.Popen([sys.executable, "-I", "-m", "sisyphos_gateway.enroll", "worker"], cwd="/",
+                             env={"PATH": os.defpath, "LC_ALL": "C.UTF-8"}, stdin=subprocess.PIPE,
                              stdout=subprocess.PIPE, bufsize=0, close_fds=True, **identity)
     channel = Channel(child.stdout.fileno(), child.stdin.fileno())
     try:
