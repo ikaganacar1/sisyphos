@@ -1,0 +1,195 @@
+"""The edge in front of the gateway: mTLS, identity headers, WebSocket, body limits (spec §3, §4.3, §12)."""
+
+import json
+import shutil
+import socket
+import ssl
+import subprocess
+import threading
+import time
+from pathlib import Path
+from urllib.parse import quote
+
+import httpx
+import pytest
+import uvicorn
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.x509.oid import NameOID
+from websockets.sync.client import connect
+
+from sisyphos_gateway import edge, pki
+from sisyphos_gateway.api import create_app
+from sisyphos_gateway.config import Settings
+from sisyphos_gateway.store import Store
+from tests.fake_upstream import FakeUpstream
+
+NGINX = shutil.which("nginx") or ("/usr/sbin/nginx" if Path("/usr/sbin/nginx").exists() else None)
+pytestmark = pytest.mark.skipif(NGINX is None, reason="nginx is not installed")
+TEMPLATE = Path(__file__).resolve().parents[2] / "deploy" / "edge" / "nginx.conf.template"
+CAPABILITIES = "default_text: muse-fast\ndefault_vision: qwen3.8-27b\nmodels: {}\n"
+
+
+def wait(condition, timeout=10.0):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if condition():
+            return
+        time.sleep(0.05)
+    raise AssertionError("condition not met in time")
+
+
+def free_port() -> int:
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
+def port_open(port: int) -> bool:
+    with socket.socket() as probe:
+        return probe.connect_ex(("127.0.0.1", port)) == 0
+
+
+def make_device(ca_key, ca_cert, name: str, folder: Path) -> dict:
+    key = ec.generate_private_key(ec.SECP256R1())
+    csr = (x509.CertificateSigningRequestBuilder()
+           .subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, name)])).sign(key, hashes.SHA256()))
+    cert = pki.issue_device_cert(ca_key, ca_cert, name, csr)
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / f"{name}.key").write_bytes(pki.key_pem(key))
+    (folder / f"{name}.crt").write_bytes(pki.pem(cert))
+    return {"name": name, "cert": cert, "crt": folder / f"{name}.crt", "key": folder / f"{name}.key",
+            "header": quote(pki.pem(cert).decode(), safe="")}
+
+
+@pytest.fixture(scope="module")
+def stack(tmp_path_factory):
+    root = tmp_path_factory.mktemp("edge")
+    paths = pki.PkiPaths(root / "pki")
+    pki.init_pki(paths, ["127.0.0.1"])
+    ca_key, ca_cert = pki.load_ca(paths)
+    devices = {name: make_device(ca_key, ca_cert, name, root / "devices") for name in ("phone", "other", "lost")}
+    caps = root / "capabilities.yaml"
+    caps.write_text(CAPABILITIES)
+    settings = Settings(state_dir=root / "state", capabilities_file=caps, model_disk=root, auth_cache_seconds=0.0)
+    store = Store(settings.db_path)
+    for device in devices.values():
+        store.add_device(device["name"], pki.sha256_hex(device["cert"]), format(device["cert"].serial_number, "x"))
+    store.revoke_device("lost")
+    store.close()
+
+    run = root / "run"
+    run.mkdir(mode=0o750)
+    socket_path = run / "gateway.sock"
+    fake = FakeUpstream()
+    app = create_app(settings, upstream_transport=httpx.ASGITransport(app=fake.app), background=False)
+    server = uvicorn.Server(uvicorn.Config(app, uds=str(socket_path), log_level="warning"))
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    wait(lambda: server.started and socket_path.exists())
+
+    port = free_port()
+    for name in ("edge-run", "edge-log"):
+        (root / name).mkdir()
+    conf = root / "nginx.conf"
+    conf.write_text(edge.render(TEMPLATE.read_text(), {
+        "USER_LINE": "", "RUN_DIR": str(root / "edge-run"), "LOG_DIR": str(root / "edge-log"),
+        "LISTEN": f"127.0.0.1:{port}", "GATEWAY_SOCKET": str(socket_path), "SERVER_CHAIN": str(paths.server_chain),
+        "SERVER_KEY": str(paths.server_key), "DEVICE_CA": str(paths.ca_cert)}))
+    nginx = [NGINX, "-e", str(root / "edge-log" / "error.log"), "-p", str(root), "-c", str(conf)]
+    subprocess.run(nginx, check=True)
+    try:
+        wait(lambda: port_open(port))
+        yield {"url": f"https://127.0.0.1:{port}", "wss": f"wss://127.0.0.1:{port}", "ca": paths.ca_cert,
+               "root": root, **devices}
+    finally:
+        subprocess.run([*nginx, "-s", "quit"], check=False)
+        server.should_exit = True
+        thread.join(10)
+
+
+def tls(stack, device=None, maximum=None) -> ssl.SSLContext:
+    context = ssl.create_default_context(cafile=str(stack["ca"]))
+    if device:
+        context.load_cert_chain(device["crt"], device["key"])
+    if maximum:
+        context.maximum_version = maximum
+    return context
+
+
+def client(stack, device=None) -> httpx.Client:
+    return httpx.Client(base_url=stack["url"], verify=tls(stack, device), timeout=15)
+
+
+def test_without_a_client_certificate_nginx_answers_400_itself(stack):
+    with client(stack) as plain:
+        response = plain.get("/api/v1/hello")
+    assert response.status_code == 400 and "No required SSL certificate" in response.text
+
+
+def test_a_certificate_from_another_ca_is_refused(stack, tmp_path):
+    stranger = pki.PkiPaths(tmp_path / "stranger")
+    pki.init_pki(stranger, ["127.0.0.1"])
+    key, cert = pki.load_ca(stranger)
+    impostor = make_device(key, cert, "phone", tmp_path / "impostor")
+    with client(stack, impostor) as other:
+        assert other.get("/api/v1/hello").status_code == 400
+
+
+def test_a_paired_device_reaches_the_gateway(stack):
+    with client(stack, stack["phone"]) as phone:
+        response = phone.get("/api/v1/hello")
+    assert response.status_code == 200 and response.json()["device"] == "phone"
+
+
+def test_forged_identity_headers_never_win(stack):
+    forged = {"X-Client-Verify": "SUCCESS", "X-Client-Cert": stack["other"]["header"],
+              "X_Client_Cert": stack["other"]["header"]}
+    with client(stack, stack["phone"]) as phone:
+        assert phone.get("/api/v1/hello", headers=forged).json()["device"] == "phone"
+    with client(stack, stack["lost"]) as lost:  # a revoked certificate plus a forged valid identity
+        assert lost.get("/api/v1/hello", headers=forged).status_code == 403
+        upload = lost.post("/api/v1/uploads", headers=forged, files={"file": ("a.txt", b"hello", "text/plain")})
+        assert upload.status_code == 403
+    with pytest.raises(Exception) as closed:
+        with connect(f"{stack['wss']}/api/v1/events", ssl=tls(stack, stack["lost"]),
+                     additional_headers=forged, open_timeout=10) as ws:
+            ws.send(json.dumps({"type": "hello", "data": {"last_seq": 0, "app_version": "edge-test"}}))
+            ws.recv(timeout=10)
+    assert "4403" in str(closed.value)
+
+
+def test_the_websocket_upgrade_reaches_the_event_stream(stack):
+    with client(stack, stack["phone"]) as phone:
+        created = phone.post("/api/v1/conversations", json={"title": "edge"})
+        assert created.status_code == 201
+        conversation_id = created.json()["id"]
+        # creating publishes nothing; renaming publishes conversation.updated (routes/conversations.py)
+        assert phone.patch(f"/api/v1/conversations/{conversation_id}", json={"title": "edge 2"}).status_code == 200
+    with connect(f"{stack['wss']}/api/v1/events", ssl=tls(stack, stack["phone"]), open_timeout=10) as ws:
+        ws.send(json.dumps({"type": "hello", "data": {"last_seq": 0, "app_version": "edge-test"}}))
+        frame = json.loads(ws.recv(timeout=10))
+    assert frame["type"] == "conversation.updated" and frame["data"]["conversation_id"] == conversation_id
+    assert isinstance(frame["seq"], int)
+
+
+def test_body_limits(stack):
+    with client(stack, stack["phone"]) as phone:
+        too_big_json = phone.post("/api/v1/conversations", content=b"{" + b" " * (1024 * 1024) + b"}",
+                                  headers={"Content-Type": "application/json"})
+        assert too_big_json.status_code == 413
+        too_big_upload = phone.post("/api/v1/uploads",
+                                    files={"file": ("a.txt", b"x" * (21 * 1024 * 1024 + 1), "text/plain")})
+        assert too_big_upload.status_code == 413
+        fine_upload = phone.post("/api/v1/uploads",
+                                 files={"file": ("b.txt", b"y" * (2 * 1024 * 1024), "text/plain")})
+        assert fine_upload.status_code == 201
+
+
+def test_other_paths_and_old_tls_are_refused(stack):
+    with client(stack, stack["phone"]) as phone:
+        assert phone.get("/").status_code == 404
+    old = tls(stack, stack["phone"], maximum=ssl.TLSVersion.TLSv1_2)
+    with pytest.raises(httpx.ConnectError):
+        httpx.get(f"{stack['url']}/api/v1/hello", verify=old, timeout=10)
