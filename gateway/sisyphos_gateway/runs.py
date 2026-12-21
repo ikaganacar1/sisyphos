@@ -1,13 +1,254 @@
+"""Run model generations independently of the phone's connection (spec §5.3)."""
+
+import asyncio
+import logging
+import sqlite3
+import time
+import weakref
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from .errors import ApiError
+from .gate import ModelGate
+from .prompt import Attachment, build_messages
+from .store import DEFAULT_TITLE, TERMINAL_RUN_STATES
+from .upstream import UpstreamError
+
+LOG = logging.getLogger(__name__)
+FLUSH_SECONDS = 0.1
+CHECKPOINT_SECONDS = 2.0
+HISTORY_LIMIT = 200
+TITLE_CHARS = 60
+RESTARTED = ("gateway_restarted", "Gateway yeniden başladığı için cevap yarıda kaldı.")
+CANCELLED = ("cancelled", "İptal edildi.")
+EMPTY_AFTER_REASONING = "Model yalnızca düşünme metni üretti, cevap boş kaldı."
+EMPTY = "Model boş cevap döndürdü."
+
+
+def title_from(text: str) -> str:
+    line = " ".join(text.split())
+    return line if len(line) <= TITLE_CHARS else line[: TITLE_CHARS - 1].rstrip() + "…"
+
+
 class RunManager:
-    def __init__(self, **dependencies):
-        self._tasks = {}
+    def __init__(self, *, store, bus, upstream, catalog, settings, search):
+        self._store = store
+        self._bus = bus
+        self._upstream = upstream
+        self._catalog = catalog
+        self._settings = settings
+        self._search = search
+        self.gate = ModelGate(per_model=2)
+        self._tasks: dict[str, asyncio.Task] = {}
+        self._conversation_locks: weakref.WeakValueDictionary = weakref.WeakValueDictionary()
+        self._closing = False
 
     @property
     def active_count(self) -> int:
         return len(self._tasks)
 
     def recover(self) -> None:
-        pass
+        for run in self._store.interrupted_runs():
+            self._finish(run, "error", *RESTARTED)
+
+    async def submit(self, *, conversation: dict, device: dict, client_msg_id: str, text: str,
+                     model: str | None, web: bool, attachment_ids: list[str]) -> tuple[str, str]:
+        replayed = self._replayed(conversation, device, client_msg_id, text)
+        if replayed:
+            return replayed
+        if model is not None and not await self._catalog.exists(model):
+            raise ApiError(404, "model_not_found", "Model bulunamadı.")
+        uploads = [self._owned_upload(upload_id, device) for upload_id in attachment_ids]
+        chosen, switched = self._catalog.choose(model or conversation["model"],
+                                                any(u["kind"] == "image" for u in uploads))
+        title = title_from(text) if conversation["title"] == DEFAULT_TITLE else None
+        try:
+            with self._store.transaction():
+                user = self._store.add_message(conversation["id"], "user", text, model=chosen,
+                                               attachments=[u["id"] for u in uploads], device_id=device["id"],
+                                               client_msg_id=client_msg_id)
+                assistant = self._store.add_message(conversation["id"], "assistant", "", model=chosen,
+                                                    status="pending")
+                run = self._store.create_run(conversation_id=conversation["id"], user_message_id=user["id"],
+                                             assistant_message_id=assistant["id"], model=chosen, web=web)
+                self._store.update_conversation(conversation["id"], title=title)
+        except sqlite3.IntegrityError:
+            # A concurrent request with the same client_msg_id committed first (we awaited above).
+            replayed = self._replayed(conversation, device, client_msg_id, text)
+            if replayed:
+                return replayed
+            raise
+        self._bus.publish("conversation.updated", {"conversation_id": conversation["id"]})
+        task = asyncio.create_task(self._execute(run, switched))
+        self._tasks[run["id"]] = task
+        task.add_done_callback(lambda done, run=run: self._task_done(run, done))
+        return user["id"], run["id"]
+
+    def cancel(self, run_id: str) -> bool:
+        task = self._tasks.get(run_id)
+        if task is None:
+            return False
+        task.cancel()
+        return True
 
     async def shutdown(self) -> None:
-        pass
+        self._closing = True
+        tasks = list(self._tasks.values())
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+    def view(self, run: dict) -> dict:
+        message = self._store.get_message(run["assistant_message_id"])
+        error = {"code": run["error_code"], "message": run["error_message"]} if run["error_code"] else None
+        return {"id": run["id"], "conversation_id": run["conversation_id"], "message_id": run["assistant_message_id"],
+                "model": run["model"], "state": run["state"], "stage": run["stage"], "text_so_far": message["text"],
+                "sources": message["sources"], "error": error}
+
+    def _replayed(self, conversation: dict, device: dict, client_msg_id: str, text: str) -> tuple[str, str] | None:
+        existing = self._store.find_message_by_client_id(device["id"], client_msg_id)
+        if existing is None:
+            return None
+        if existing["conversation_id"] != conversation["id"] or existing["text"] != text:
+            raise ApiError(409, "idempotency_conflict", "Bu mesaj kimliği başka bir mesaj için kullanılmış.")
+        return existing["id"], self._store.run_for_user_message(existing["id"])["id"]
+
+    def _owned_upload(self, upload_id: str, device: dict) -> dict:
+        upload = self._store.get_upload(upload_id)
+        if upload is None or upload["device_id"] != device["id"]:
+            raise ApiError(404, "upload_not_found", "Ek bulunamadı.")
+        return upload
+
+    def _task_done(self, run: dict, task: asyncio.Task) -> None:
+        self._tasks.pop(run["id"], None)
+        if task.cancelled():
+            # Also covers a task cancelled before its first step, when _execute never ran.
+            # _finish is a no-op if _execute already recorded the outcome.
+            if self._closing:
+                self._finish(run, "error", *RESTARTED)
+            else:
+                self._finish(run, "cancelled", *CANCELLED)
+
+    async def _execute(self, run: dict, switched: bool) -> None:
+        progress = {"text": ""}
+        watcher = None
+        loading_since = None
+        try:
+            self._status(run, "queued", "")
+            lock = self._conversation_locks.setdefault(run["conversation_id"], asyncio.Lock())
+            async with lock, self.gate.slot(run["model"]):
+                if switched:
+                    self._status(run, "queued", f"Fotoğraf için {run['model']} kullanılacak.")
+                if await self._model_state(run["model"]) != "ready":
+                    loading_since = time.time()
+                    self._status(run, "loading_model", "Model yükleniyor.")
+                    watcher = asyncio.create_task(self._catalog.watch_loading(self._bus, run["model"], loading_since))
+                user = self._store.get_message(run["user_message_id"])
+                history = [m for m in self._store.list_messages(run["conversation_id"], before=user["id"],
+                                                                limit=HISTORY_LIMIT) if m["status"] == "done"]
+                sources = await self._gather_sources(run, user, history) if run["web"] else []
+                attachments = [self._attachment(upload_id) for upload_id in user["attachments"]]
+                messages = build_messages(history, user["text"], attachments, sources)
+                info = await self._generate(run, messages, progress, watcher)
+            if not progress["text"].strip():
+                raise UpstreamError("empty_completion", EMPTY_AFTER_REASONING if info["reasoning"] else EMPTY)
+            self._finish(run, "done", text=progress["text"], usage=info["usage"])
+        except asyncio.CancelledError:
+            if self._closing:
+                self._finish(run, "error", *RESTARTED, text=progress["text"])
+            else:
+                self._finish(run, "cancelled", *CANCELLED, text=progress["text"])
+            raise
+        except (UpstreamError, ApiError) as exc:
+            code = exc.code
+            if (code == "model_error" and loading_since is not None and not progress["text"]
+                    and await self._catalog.load_failed_since(run["model"], loading_since)):
+                code = "model_load_failed"
+            self._finish(run, "error", code, exc.message, text=progress["text"])
+        except Exception:
+            LOG.exception("run %s failed", run["id"])
+            self._finish(run, "error", "internal_error", "Beklenmeyen bir hata oluştu.", text=progress["text"])
+        finally:
+            if watcher is not None:
+                watcher.cancel()
+
+    async def _model_state(self, model: str) -> str:
+        try:
+            return (await self._upstream.status()).get(model, "unknown")
+        except UpstreamError:
+            return "unknown"
+
+    async def _gather_sources(self, run: dict, user: dict, history: list[dict]):
+        sources = await self._search.gather(user["text"], history, run["model"],
+                                            lambda stage, detail="": self._status(run, stage, detail))
+        if sources:
+            views = [{"n": s.n, "title": s.title, "url": s.url, "domain": urlsplit(s.url).hostname or "",
+                      "published": s.published} for s in sources]
+            self._store.update_message(run["assistant_message_id"], sources=views)
+            self._bus.publish("run.sources", {"run_id": run["id"], "sources": views})
+        return sources
+
+    def _attachment(self, upload_id: str) -> Attachment:
+        upload = self._store.get_upload(upload_id)
+        image = Path(upload["path"]).read_bytes() if upload["kind"] == "image" else None
+        return Attachment(kind=upload["kind"], name=upload["meta"].get("name", "dosya"), text=upload["text"],
+                          image=image)
+
+    async def _generate(self, run: dict, messages: list[dict], progress: dict, watcher) -> dict:
+        """Stream the answer into progress["text"]. Returns the stream info (usage, finish_reason, reasoning)."""
+        limit = self._settings.busy_retry_limit
+        for attempt in range(limit + 1):
+            info, buffer, started = {}, "", False
+            if watcher is None:
+                self._status(run, "generating", "")
+            last_flush = last_checkpoint = time.monotonic()
+            try:
+                async for piece in self._upstream.chat_stream({"model": run["model"], "messages": messages}, info):
+                    if not started:
+                        started = True
+                        if watcher is not None:
+                            watcher.cancel()
+                            self._status(run, "generating", "")
+                    progress["text"] += piece
+                    buffer += piece
+                    now = time.monotonic()
+                    if now - last_flush >= FLUSH_SECONDS:
+                        self._delta(run, buffer)
+                        buffer, last_flush = "", now
+                    if now - last_checkpoint >= CHECKPOINT_SECONDS:
+                        self._store.update_message(run["assistant_message_id"], text=progress["text"])
+                        last_checkpoint = now
+                if buffer:
+                    self._delta(run, buffer)
+                return info
+            except UpstreamError as exc:
+                if buffer:
+                    self._delta(run, buffer)  # the phone must see exactly the text that is saved
+                if exc.code != "upstream_busy" or progress["text"] or attempt == limit:
+                    raise
+                self._status(run, "queued", "Model sunucusu dolu, yeniden denenecek.")
+                await asyncio.sleep(self._settings.busy_retry_seconds)
+        raise AssertionError("unreachable")
+
+    def _status(self, run: dict, stage: str, detail: str) -> None:
+        self._store.update_run(run["id"], state="queued" if stage == "queued" else "running", stage=stage)
+        self._bus.publish("run.status", {"run_id": run["id"], "stage": stage, "detail": detail})
+
+    def _delta(self, run: dict, text: str) -> None:
+        self._bus.publish("run.delta", {"run_id": run["id"], "message_id": run["assistant_message_id"], "text": text})
+
+    def _finish(self, run: dict, state: str, code: str | None = None, message: str | None = None, *,
+                text: str | None = None, usage: dict | None = None) -> None:
+        """Record a terminal state and its event in one transaction. Later calls for the same run do nothing."""
+        with self._store.transaction():
+            if self._store.get_run(run["id"])["state"] in TERMINAL_RUN_STATES:
+                return
+            self._store.update_message(run["assistant_message_id"], text=text, status=state)
+            self._store.update_run(run["id"], state=state, stage=state, error_code=code, error_message=message,
+                                   usage=usage, finished=True)
+            ids = {"run_id": run["id"], "message_id": run["assistant_message_id"]}
+            if state == "done":
+                event = self._store.append_event("run.done", {**ids, "usage": usage})
+            else:
+                event = self._store.append_event("run.error", {**ids, "code": code, "message": message})
+        self._bus.deliver(event)

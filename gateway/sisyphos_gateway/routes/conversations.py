@@ -78,3 +78,23 @@ async def delete_conversation(conversation_id: str, state=Depends(app_state), _=
     if not state.store.delete_conversation(conversation_id):
         raise ApiError(404, "conversation_not_found", "Sohbet bulunamadı.")
     return Response(status_code=204)
+
+
+class MessageIn(BaseModel):
+    client_msg_id: str = Field(min_length=8, max_length=64)
+    text: str = Field(min_length=1, max_length=32_000)
+    model: str | None = Field(None, min_length=1, max_length=128)
+    web: bool = False
+    attachments: list[str] = Field(default_factory=list, max_length=8)
+
+
+@router.post("/conversations/{conversation_id}/messages", status_code=202)
+async def post_message(conversation_id: str, body: MessageIn, state=Depends(app_state),
+                       device: dict = Depends(current_device)):
+    conversation = existing(state, conversation_id)
+    if not body.text.strip():
+        raise ApiError(422, "empty_message", "Mesaj boş olamaz.")
+    message_id, run_id = await state.runs.submit(
+        conversation=conversation, device=device, client_msg_id=body.client_msg_id, text=body.text,
+        model=body.model, web=body.web, attachment_ids=body.attachments)
+    return {"message_id": message_id, "run_id": run_id}

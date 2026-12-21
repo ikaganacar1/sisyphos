@@ -17,7 +17,7 @@ from .errors import ApiError
 from .events import EventBus
 from .models import ModelCatalog, load_capabilities
 from .monitor import Monitor
-from .routes import conversations, hello
+from .routes import conversations, hello, runs as run_routes
 from .runs import RunManager
 from .search import NullSearch
 from .state import AppState
@@ -90,6 +90,6 @@ def create_app(settings: Settings, *, upstream_transport=None, search=None, back
         code, message = HTTP_ERRORS.get(exc.status_code, ("http_error", "İstek işlenemedi."))
         return JSONResponse({"error": {"code": code, "message": message}}, status_code=exc.status_code)
 
-    for module in (hello, conversations):
+    for module in (hello, conversations, run_routes):
         app.include_router(module.router, prefix="/api/v1")
     return app
