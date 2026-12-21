@@ -12,6 +12,7 @@ Environment=SISYPHOS_UDS=/run/sisyphos-gateway/gateway.sock
 Environment=SISYPHOS_CAPABILITIES=/etc/sisyphos/capabilities.yaml
 Environment=SISYPHOS_UPSTREAM=http://127.0.0.1:11435
 Environment=SISYPHOS_MODEL_DISK=/mnt/2tb_ssd/gguf_models
+Environment=SISYPHOS_SEARXNG=http://127.0.0.1:8890
 ExecStart=/opt/sisyphos-gateway/current/bin/sisyphos-gateway
 StateDirectory=sisyphos-gateway
 StateDirectoryMode=0700

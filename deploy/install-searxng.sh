@@ -1,0 +1,96 @@
+#!/usr/bin/env bash
+# Install or update the SearXNG container behind the gateway's web search (P2 E10):
+#   sudo deploy/install-searxng.sh
+# Idempotent and independent of the repository: the settings and the pinned image digest live in this script. An
+# existing secret_key is kept; the container is recreated only when the settings or the `docker run` arguments change.
+set -euo pipefail
+umask 022
+cd /
+
+IMAGE=searxng/searxng@sha256:2b47da01dfc34514f5ccd2f1e20e0577393ab357647e1aeeef3154b8b34275e7
+NAME=sisyphos-searxng
+DIR=/etc/sisyphos/searxng
+PORT=127.0.0.1:8890
+SEARXNG_ID=977  # uid and gid of the image's `searxng` user (measured)
+
+step() { printf '\n== %s\n' "$*"; }
+die() { printf 'install-searxng: %s\n' "$*" >&2; exit 1; }
+
+write_settings() {  # $1 = secret_key; the file is created under umask 077, then handed to the container's group
+    (
+        umask 077
+        cat > "$DIR/settings.yml.new" <<YAML
+use_default_settings:
+  engines:
+    keep_only: [duckduckgo, bing, startpage]
+general:
+  instance_name: sisyphos
+  contact_url: "https://github.com/ikaganacar1/sisyphos"
+server:
+  secret_key: "$1"
+  limiter: false
+  image_proxy: false
+search:
+  formats: [html, json]
+  safe_search: 0
+outgoing:
+  request_timeout: 4.0
+YAML
+    )
+    chown "root:$SEARXNG_ID" "$DIR/settings.yml.new"
+    chmod 0640 "$DIR/settings.yml.new"
+    mv -f "$DIR/settings.yml.new" "$DIR/settings.yml"
+}
+
+check_answer() {  # stdin: SearXNG's JSON answer; succeeds when it has a `results` list, and prints the failed engines
+    python3 -I -c '
+import json, sys
+data = json.load(sys.stdin)
+if not isinstance(data.get("results"), list):
+    sys.exit(1)
+print("results: %d, unresponsive_engines: %s" % (len(data["results"]), data.get("unresponsive_engines", [])))
+'
+}
+
+main() {
+    [[ $EUID -eq 0 ]] || die "run it with sudo"
+    [[ $# -eq 0 ]] || die "usage: sudo deploy/install-searxng.sh"
+    local secret="" want current running i
+
+    step "Settings in $DIR"
+    install -d -o root -g "$SEARXNG_ID" -m 0750 "$DIR"
+    if [[ -f $DIR/settings.yml ]]; then
+        secret="$(grep -oE 'secret_key: "[0-9a-f]{64}"' "$DIR/settings.yml" | grep -oE '[0-9a-f]{64}' | head -n 1)" \
+            || true
+    fi
+    if [[ -z $secret ]]; then secret="$(openssl rand -hex 32)"; fi
+    write_settings "$secret"
+
+    step "Container $NAME"
+    docker pull "$IMAGE"
+    local -a RUN_ARGS=(--restart unless-stopped -p "$PORT:8080" --user "$SEARXNG_ID:$SEARXNG_ID"
+                       -e FORCE_OWNERSHIP=false --cap-drop ALL --security-opt no-new-privileges
+                       -v "$DIR:/etc/searxng:ro" "$IMAGE")
+    want="$({ cat "$DIR/settings.yml"; printf '%s\n' "${RUN_ARGS[@]}"; } | sha256sum | cut -d' ' -f1)"
+    current="$(docker inspect --format '{{ index .Config.Labels "sisyphos.want" }}' "$NAME" 2>/dev/null || true)"
+    running="$(docker inspect --format '{{ .State.Running }}' "$NAME" 2>/dev/null || true)"
+    if [[ $current == "$want" && $running == true ]]; then
+        echo "unchanged: $NAME already runs this configuration"
+    else
+        docker rm -f "$NAME" >/dev/null 2>&1 || true
+        docker run -d --name "$NAME" --label "sisyphos.want=$want" "${RUN_ARGS[@]}"
+    fi
+
+    step "Health check (up to 60 s)"
+    for ((i = 0; i < 30; i++)); do
+        if curl -fsS "http://$PORT/search?q=test&format=json" 2>/dev/null | check_answer; then
+            echo "SearXNG answers on http://$PORT"
+            return 0
+        fi
+        sleep 2
+    done
+    docker logs --tail 50 "$NAME" >&2 || true
+    die "SearXNG did not return a JSON answer with a results list within 60 s"
+}
+
+main "$@"; exit $?

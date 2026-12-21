@@ -5,6 +5,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "deploy" / "install-gateway.sh"
+SEARXNG = ROOT / "deploy" / "install-searxng.sh"
 
 
 def unit(name: str) -> dict[str, list[str]]:
@@ -25,6 +26,7 @@ def test_the_gateway_runs_unprivileged_on_its_socket_from_the_current_release():
     assert gateway["RuntimeDirectoryMode"] == ["0750"] and gateway["StateDirectoryMode"] == ["0700"]
     assert gateway["NoNewPrivileges"] == ["yes"] and gateway["ProtectSystem"] == ["strict"]
     assert gateway["CapabilityBoundingSet"] == [""]
+    assert "SISYPHOS_SEARXNG=http://127.0.0.1:8890" in gateway["Environment"]
 
 
 def test_the_edge_unit_and_the_install_script_agree():
@@ -114,7 +116,7 @@ def test_the_install_script_never_does_the_cutover():
 
 
 def test_the_scripts_are_valid_bash_and_executable():
-    for path in (SCRIPT, ROOT / "deploy" / "make-lock.sh"):
+    for path in (SCRIPT, SEARXNG, ROOT / "deploy" / "make-lock.sh"):
         subprocess.run(["bash", "-n", str(path)], check=True)
         assert os.access(path, os.X_OK)
 
@@ -131,6 +133,38 @@ def test_the_lock_is_hash_pinned_and_holds_only_runtime_packages():
         assert re.fullmatch(r"[A-Za-z0-9_.-]+==\S+( --hash=sha256:[0-9a-f]{64})+", line), line[:60]
     lock = "\n".join(lines).replace("_", "-")
     for name in ("fastapi", "uvicorn", "httpx", "cryptography", "segno", "pillow", "pypdf", "pyyaml",
-                 "python-multipart", "websockets", "setuptools"):
+                 "python-multipart", "websockets", "setuptools", "trafilatura"):
         assert re.search(rf"(?im)^{re.escape(name)}==", lock), name
     assert not re.search(r"(?im)^(pytest|pip|packaging|sisyphos-gateway)==", lock)
+
+
+def test_the_searxng_script_pins_the_image_and_locks_the_container_down():
+    script = SEARXNG.read_text()
+    assert re.search(r"(?m)^IMAGE=\S+@sha256:[0-9a-f]{64}$", script)
+    assert re.search(r"(?m)^PORT=127\.0\.0\.1:\d+$", script) and '-p "$PORT:8080"' in script
+    assert not re.search(r"-p\s+\"?\d", script) and "0.0.0.0" not in script
+    for needed in ("no-new-privileges", "--cap-drop ALL", '--user "$SEARXNG_ID:$SEARXNG_ID"',
+                   "SEARXNG_ID=977", "FORCE_OWNERSHIP=false", '-v "$DIR:/etc/searxng:ro"'):
+        assert needed in script, needed
+
+
+def test_the_searxng_settings_are_private_and_json_enabled():
+    script = SEARXNG.read_text()
+    assert "keep_only: [duckduckgo, bing, startpage]" in script
+    assert "limiter: false" in script and "formats: [html, json]" in script
+    write = script[script.index("write_settings()"):script.index("check_answer()")]
+    assert "umask 077" in write and write.index("umask 077") < write.index("settings.yml.new")
+    assert 'chown "root:$SEARXNG_ID"' in write and "chmod 0640" in write
+    assert write.index("chmod 0640") < write.index("mv -f")
+    assert "install -d -o root -g \"$SEARXNG_ID\" -m 0750" in script
+    assert "openssl rand -hex 32" in script and "[0-9a-f]{64}" in script  # an existing secret is kept
+
+
+def test_the_searxng_script_has_the_standard_shape():
+    script = SEARXNG.read_text()
+    assert script.startswith("#!/usr/bin/env bash\n")
+    assert "set -euo pipefail" in script and "umask 022" in script and "\ncd /\n" in script
+    assert script.rstrip().splitlines()[-1] == 'main "$@"; exit $?'
+    assert "sisyphos.want" in script and "docker rm -f" in script
+    result = subprocess.run(["bash", str(SEARXNG)], capture_output=True, text=True, cwd="/")
+    assert result.returncode != 0 and "sudo" in result.stderr
