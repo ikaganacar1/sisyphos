@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Sisyphos</string>
+
+    <string name="nav_chats">Sohbetler</string>
+    <string name="nav_models">Modeller</string>
+    <string name="nav_server">Sunucu</string>
+    <string name="nav_settings">Ayarlar</string>
+
+    <string name="pairing_title">Eşleştirme</string>
+    <string name="pairing_placeholder">Sunucuyla eşleşmek için QR kodunu tarayın.</string>
+    <string name="placeholder_soon">Bu ekran yakında.</string>
+</resources>
