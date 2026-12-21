@@ -1,15 +1,17 @@
 """Resumable event stream (spec §5.2)."""
 
 import asyncio
+import logging
 import time
 
 from fastapi import APIRouter, WebSocket
-from starlette.websockets import WebSocketDisconnect
+from starlette.websockets import WebSocketDisconnect, WebSocketDisconnected
 
 from ..auth import fingerprint_from_header
 from ..errors import ApiError
 
 router = APIRouter()
+LOG = logging.getLogger(__name__)
 HELLO_TIMEOUT_SECONDS = 10
 SEND_TIMEOUT_SECONDS = 10
 CLOSE_CODES = {401: 4401, 403: 4403}
@@ -28,9 +30,12 @@ async def read_hello(websocket: WebSocket) -> int | None:
         hello = await asyncio.wait_for(websocket.receive_json(), HELLO_TIMEOUT_SECONDS)
         if hello.get("type") != "hello":
             return None
-        return int(hello["data"]["last_seq"])
+        last_seq = hello["data"]["last_seq"]
     except (asyncio.TimeoutError, ValueError, KeyError, TypeError, AttributeError):
         return None
+    if type(last_seq) is not int or last_seq < 0:  # no bools, floats, strings, Infinity
+        return None
+    return last_seq
 
 
 @router.websocket("/events")
@@ -99,10 +104,17 @@ async def events(websocket: WebSocket):
             if revoked():
                 await websocket.close(code=4403, reason="device_revoked")
                 return
-    except (WebSocketDisconnect, RuntimeError, OSError, asyncio.TimeoutError):
+    except (WebSocketDisconnect, WebSocketDisconnected, OSError, asyncio.TimeoutError):
         pass  # the client went away or stopped reading
+    except RuntimeError:
+        # Sends after close raise WebSocketDisconnected (handled above); any other RuntimeError is a bug.
+        LOG.exception("event stream failed")
     finally:
         for task in (reader, getter):
             if task is not None:
                 task.cancel()
+        if reader is not None and reader.done() and not reader.cancelled():
+            error = reader.exception()
+            if error is not None and not isinstance(error, (WebSocketDisconnect, WebSocketDisconnected, OSError)):
+                LOG.error("event stream reader failed", exc_info=error)
         state.bus.unsubscribe(subscription)

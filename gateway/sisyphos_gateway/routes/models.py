@@ -65,6 +65,9 @@ async def model_action(name: str, action: str, request: Request, state=Depends(a
     busy = state.runs.gate.busy_model
     if action == "load" and busy not in (None, name):
         raise ApiError(409, "model_busy", f"{busy} şu an meşgul. Bitince tekrar deneyin.")
+    if action == "unload" and busy == name:
+        raise ApiError(409, "model_busy", f"{name} şu an cevap üretiyor. Bitince tekrar deneyin.")
+    # A run on `name` may still be admitted before the task starts: perform() holds a sentinel slot for that.
     task = asyncio.create_task(perform(state, action, name))
     request.app.state.model_action_task = task
     state.background.add(task)

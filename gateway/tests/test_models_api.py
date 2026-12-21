@@ -101,19 +101,35 @@ def test_model_actions_are_refused_while_a_model_generates(client, device, fake,
     client.post(f"/api/v1/runs/{run_id}/cancel", headers=headers)
 
 
-def test_unload_waits_for_a_run_on_that_model(client, device, fake, ctx):
+def test_unload_of_the_generating_model_is_refused(client, device, fake, ctx):
     fake.delay = 0.3
     headers = device["headers"]
     conversation = new_conversation(client, headers)
     run_id = client.post(f"/api/v1/conversations/{conversation['id']}/messages",
                          json={"client_msg_id": "msg-0001", "text": "Selam"}, headers=headers).json()["run_id"]
     wait_for(lambda: client.get(f"/api/v1/runs/{run_id}", headers=headers).json()["stage"] == "generating")
-    assert client.post("/api/v1/models/muse-fast/unload", headers=headers).status_code == 202
-    time.sleep(0.1)
-    assert fake.actions == []  # still queued behind the run
-    assert model_states(ctx) == ["queued"]
-    wait_for(lambda: client.get(f"/api/v1/runs/{run_id}", headers=headers).json()["state"] == "done")
-    wait_for(lambda: model_states(ctx)[-1:] == ["unloaded"])
+    events_before = len(ctx.store.events_after(0))
+    refused = client.post("/api/v1/models/muse-fast/unload", headers=headers)
+    assert (refused.status_code, refused.json()["error"]["code"]) == (409, "model_busy")
+    assert refused.json()["error"]["message"] == "muse-fast şu an cevap üretiyor. Bitince tekrar deneyin."
+    assert fake.actions == []
+    assert [e for e in ctx.store.events_after(0)[events_before:] if e["type"] == "model.state"] == []
+    client.post(f"/api/v1/runs/{run_id}/cancel", headers=headers)
+
+
+def test_accepted_unload_waits_for_a_run_admitted_in_the_gap(client, ctx, fake):
+    from sisyphos_gateway.routes.models import perform
+
+    async def scenario():
+        gate = ctx.runs.gate
+        async with gate.slot("muse-fast"):  # a run admitted after the pre-check passed
+            task = asyncio.create_task(perform(ctx, "unload", "muse-fast"))
+            await asyncio.sleep(0.05)
+            assert fake.actions == []
+            assert not task.done()
+        await asyncio.wait_for(task, 3)
+
+    client.portal.call(scenario)
     assert fake.actions == [("unload", "muse-fast")]
     assert model_states(ctx) == ["queued", "unloading", "unloaded"]
 
