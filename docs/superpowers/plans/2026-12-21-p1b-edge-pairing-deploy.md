@@ -6,7 +6,10 @@
 
 **Architecture:**
 - A dedicated nginx instance (`sisyphos-edge.service`, its own config) terminates TLS 1.3 on `:25565` and requires a client certificate from the Sisyphos device CA. It writes the identity headers itself and proxies to the gateway over a unix socket. Only the gateway's group can open that socket.
-- `sisyphos-pair` (run with sudo) owns the CA. It reads the keys as root and then drops to the `sisyphos` user before it opens the network. It serves a one-shot HTTPS enrollment listener on the LAN, asks the owner in the terminal and writes the device to the gateway database.
+- `sisyphos-pair` (run with sudo) is split in two:
+  - A root signer holds the CA key and never touches the network or the database.
+  - An unprivileged worker, `exec`'d as `sisyphos`, runs the one-shot HTTPS enrollment listener on the LAN with a 10-minute certificate, and writes the device to the gateway database.
+  - The owner approves in the terminal. The signer enforces a hard 120 s window.
 - Everything up to Task 8 is built and tested without root. Tasks 9–11 are run by Kağan with sudo.
 
 **Tech Stack:** Python 3.12, `cryptography` (CA, CSR, certificates), stdlib `http.server` + `ssl` (enrollment), `segno` (terminal QR), nginx 1.24 (system package, a separate instance), systemd 255, ufw.
@@ -29,12 +32,15 @@ Measured on the server on 2026-12-21 (read-only):
 |---|---|---|
 | D1 | **A separate nginx instance**, `sisyphos-edge.service` with `/etc/sisyphos/edge/nginx.conf`. The system `nginx.service` stays disabled and untouched. | Enabling the system nginx would also bring up the two old sites on `:80` and `:3000`. A separate instance changes nothing else on the host and rolls back cleanly. |
 | D2 | **nginx → gateway over a unix socket**, `/run/sisyphos-gateway/gateway.sock`. Its directory is `0750 sisyphos:sisyphos`, and nginx workers run as `user www-data sisyphos;`. The gateway stops listening on `127.0.0.1:11450` in production; dev keeps TCP. | This closes the P1a follow-up: any local process, or a Docker container on the host network, could reach `127.0.0.1:11450` and forge `X-Client-Cert`. The directory permission is what protects the socket, because uvicorn makes the socket itself `0666`. |
-| D3 | **`sisyphos-pair` drops privileges to `sisyphos`** right after it reads the CA key, the server key and `host.env`, before it binds the enrollment port. | Untrusted network input is never parsed as root. The database is written by its owner, so no root-owned SQLite journal is ever left behind. The CA key lives in that process's memory for at most 120 s. Accepted: `ptrace_scope=1`, the process is short-lived, and the alternative is a root process parsing network input. |
+| D3 | **Signer and listener are separate processes.** The root `sisyphos-pair add` holds the CA key, sets `RLIMIT_CORE=0`, and never parses network input or opens the database. It issues a 10-minute enrollment certificate and `exec`s `python -m sisyphos_gateway.enroll worker` as `sisyphos` (`Popen(user=, group=, extra_groups=[])`); the two talk in JSON lines over pipes. The worker does TLS, HTTP and the database write, and holds neither the CA key nor the nginx key. The signer validates every forwarded CSR again, asks the owner, re-checks the deadline before signing, and kills the worker at the deadline. | A bug in the HTTP or TLS path cannot reach the CA key, and the gateway's user cannot ptrace a root process. The database is written by its owner, so no root-owned SQLite journal is left behind. A silent client cannot stretch the window, because the signer's deadline is absolute (Astra, P1b plan review 1 and 3). |
 | D4 | **Installed snapshot:** `/opt/sisyphos-gateway/venv`, built from `gateway/requirements.lock` (the tested versions) plus the package itself without dependencies. `capabilities.yaml` is copied to `/etc/sisyphos/`. Upgrading means running the install script again. | The service does not run from the working tree, so a half-edited checkout cannot break production. |
-| D5 | **Both TLS endpoints present the full chain** `server.crt + device-ca.crt`. The enrollment listener also serves `GET /ca`. The client accepts the CA only if `sha256(DER) == ca_sha256` from the QR code, then verifies the server certificate and its IP SAN normally. | The phone has no CA before pairing. The QR pin makes the first, unverified read safe. |
+| D5 | **Both TLS endpoints present a full chain ending in the device CA.** nginx uses `server.crt + device-ca.crt`; the enrollment listener uses its 10-minute certificate plus the CA. The listener also serves `GET /ca`. The client accepts the CA only if `sha256(DER) == ca_sha256` from the QR code, then verifies the server certificate and its IP SAN normally. | The phone has no CA before pairing. The QR pin makes the first, unverified read safe. |
 | D6 | **Body limits:** `client_max_body_size 21m` on `/api/v1/uploads`, `1m` everywhere else. | The gateway's upload limit is 20 MiB plus multipart overhead. The P1a follow-up named about 21 MB; the spec's 25 m was looser than needed. |
 | D7 | **Root steps** (Tasks 9–11) are typed by Kağan in the Terminal panel. Claude prepares each command and verifies the result read-only. No agent ever uses sudo. | This is the user's standing rule. |
-| D8 | **QR code:** `segno`, pure Python with no dependencies. The CLI also prints the QR's JSON on one line, which the test client in Task 3 consumes. | `qrencode` is not installed, and the test client needs the payload as text. |
+| D8 | **QR code:** `segno`, pure Python with no dependencies. `--show-json` also prints the QR's JSON, for the live test. The test client reads it from **stdin**, so the token is never a process argument or in shell history. | `qrencode` is not installed, and the live test needs the payload as text (Astra review 6). |
+| D9 | **The PKI is created once, atomically.** It is built in a 0700 staging directory next to the target, fully verified (keys match certificates, chain, modes) and renamed into place. A valid existing PKI is kept; a broken one stops with its reason and is never replaced automatically. `sisyphos-pair renew-server` issues a new server certificate for new addresses and keeps the CA. | A half-written PKI must not look complete to the next install. Replacing the CA would unpair every device (Astra review 4). |
+| D10 | **Releases:** the install script installs only the committed tree (`git archive HEAD`). It refuses uncommitted changes in `gateway/` or `deploy/`. Each commit gets its own venv under `/opt/sisyphos-gateway/releases/<sha>`, built from the lock with `--no-build-isolation` (`setuptools` is pinned), and checked with `pip check` and an import. Then `current` is switched atomically. `host.env` is read as data; only two validated IP addresses are taken. | Root never executes a configuration file. A failed upgrade leaves the running release alone, and rolling back is one symlink (Astra review 2 and 10). |
+| D11 | **Connection limits:** `/api/v1/events` has its own `limit_req` (1 r/s, burst 10) and `limit_conn` 8 per IP. `worker_connections` is 1024. `client_header_timeout 10s` also bounds the TLS handshake, because nginx 1.24 has no `ssl_handshake_timeout`. | Each proxied WebSocket costs two connections, and one client should not be able to exhaust them (Astra review 5). |
 
 ## File structure
 
@@ -43,12 +49,12 @@ Measured on the server on 2026-12-21 (read-only):
 | `gateway/sisyphos_gateway/main.py` | Modify. Choose a unix socket (`SISYPHOS_UDS`) or loopback TCP. |
 | `gateway/sisyphos_gateway/config.py` | Modify. Read the `SISYPHOS_CAPABILITIES` path. |
 | `gateway/sisyphos_gateway/pki.py` | Create. The CA, server and device certificates, CSR validation, key files. |
-| `gateway/sisyphos_gateway/enroll.py` | Create. The one-shot HTTPS enrollment listener and the matching client (used by tests and the live smoke test). |
-| `gateway/sisyphos_gateway/pair.py` | Create. The `sisyphos-pair` CLI: `init`, `add`, `list`, `revoke`. |
+| `gateway/sisyphos_gateway/enroll.py` | Create. The one-shot HTTPS enrollment listener, its unprivileged worker, the pipe channel, and the client (used by tests and the live smoke test). |
+| `gateway/sisyphos_gateway/pair.py` | Create. The `sisyphos-pair` CLI and root signer: `init`, `renew-server`, `add`, `list`, `revoke`. |
 | `gateway/sisyphos_gateway/edge.py` | Create. Render the nginx template, with a CLI for the install script. |
 | `deploy/edge/nginx.conf.template` | Create. The edge configuration. |
 | `deploy/systemd/sisyphos-gateway.service`, `deploy/systemd/sisyphos-edge.service` | Create. The service units. |
-| `deploy/install-gateway.sh` | Create. Root: user, directories, venv, PKI, edge config, units. Leaves ufw, Docker and `:25565` alone. |
+| `deploy/install-gateway.sh` | Create. Root: user, directories, a release venv from the committed tree, PKI, edge config, units. Leaves ufw, Docker and `:25565` alone. |
 | `deploy/host.env.example` | Create. `PUBLIC_IP` and `LAN_IP`. The real `deploy/host.env` is git-ignored. |
 | `gateway/requirements.lock` | Create. Pinned runtime versions from the tested dev venv. |
 | `gateway/pyproject.toml` | Modify. Add the `segno` dependency and the `sisyphos-pair` script. |
@@ -172,7 +178,7 @@ git commit -m "gateway: listen on SISYPHOS_UDS in production, capabilities path 
 
 ---
 
-### Task 2: PKI: the device CA, the server certificate, device certificates
+### Task 2: PKI: the device CA, server, enrollment and device certificates
 
 **Files:**
 - Create: `gateway/sisyphos_gateway/pki.py`
@@ -206,6 +212,11 @@ def pem(csr):
     return csr.public_bytes(serialization.Encoding.PEM)
 
 
+def ips_of(cert):
+    return cert.extensions.get_extension_for_class(x509.SubjectAlternativeName).value.get_values_for_type(
+        x509.IPAddress)
+
+
 def test_the_ca_is_a_self_signed_p256_ca_that_cannot_sign_sub_cas():
     key, cert = pki.create_ca()
     assert isinstance(key.curve, ec.SECP256R1)
@@ -220,14 +231,20 @@ def test_the_server_certificate_carries_both_ips_and_is_issued_by_the_ca():
     ca_key, ca_cert = pki.create_ca()
     _, cert = pki.issue_server_cert(ca_key, ca_cert, ["203.0.113.10", "10.10.10.10"])
     cert.verify_directly_issued_by(ca_cert)
-    ips = cert.extensions.get_extension_for_class(x509.SubjectAlternativeName).value.get_values_for_type(
-        x509.IPAddress)
-    assert ips == [ipaddress.ip_address("203.0.113.10"), ipaddress.ip_address("10.10.10.10")]
+    assert ips_of(cert) == [ipaddress.ip_address("203.0.113.10"), ipaddress.ip_address("10.10.10.10")]
     assert cert.extensions.get_extension_for_class(x509.ExtendedKeyUsage).value == x509.ExtendedKeyUsage(
         [ExtendedKeyUsageOID.SERVER_AUTH])
     assert not cert.extensions.get_extension_for_class(x509.BasicConstraints).value.ca
     with pytest.raises(pki.PkiError):
         pki.issue_server_cert(ca_key, ca_cert, [])
+
+
+def test_the_enrollment_certificate_lives_ten_minutes():
+    ca_key, ca_cert = pki.create_ca()
+    _, cert = pki.issue_enroll_cert(ca_key, ca_cert, "10.10.10.10")
+    cert.verify_directly_issued_by(ca_cert)
+    assert ips_of(cert) == [ipaddress.ip_address("10.10.10.10")]
+    assert cert.not_valid_after_utc - cert.not_valid_before_utc <= timedelta(minutes=15)
 
 
 def test_a_device_certificate_takes_its_name_from_the_owner_not_the_csr():
@@ -265,17 +282,48 @@ def test_a_csr_with_a_broken_signature_is_refused():
         pki.validate_csr(tampered)
 
 
-def test_init_writes_private_keys_0600_once_and_refuses_to_run_twice(tmp_path):
+def test_init_creates_a_verified_pki_with_strict_modes(tmp_path):
     paths = pki.PkiPaths(tmp_path / "pki")
-    pki.init_pki(paths, ["127.0.0.1"])
+    assert pki.init_pki(paths, ["127.0.0.1"]) is True
     assert stat.S_IMODE(paths.root.stat().st_mode) == 0o700
     for private in (paths.ca_key, paths.server_key):
         assert stat.S_IMODE(private.stat().st_mode) == 0o600
     assert paths.server_chain.read_bytes() == paths.server_cert.read_bytes() + paths.ca_cert.read_bytes()
-    ca_key, ca_cert = pki.load_ca(paths)
-    assert pki.sha256_hex(ca_cert) == ca_cert.fingerprint(hashes.SHA256()).hex()
-    with pytest.raises(pki.PkiError):
+    pki.verify_pki(paths)
+    assert [p.name for p in tmp_path.iterdir()] == ["pki"]  # no staging directory left behind
+
+
+def test_init_keeps_a_valid_pki_and_stops_on_a_broken_one(tmp_path):
+    paths = pki.PkiPaths(tmp_path / "pki")
+    pki.init_pki(paths, ["127.0.0.1"])
+    ca_before = paths.ca_cert.read_bytes()
+    assert pki.init_pki(paths, ["127.0.0.1"]) is False
+    assert paths.ca_cert.read_bytes() == ca_before
+    paths.server_key.unlink()
+    with pytest.raises(pki.PkiError, match="server.key"):
         pki.init_pki(paths, ["127.0.0.1"])
+
+
+def test_a_failed_init_leaves_nothing(tmp_path, monkeypatch):
+    def broken(*args, **kwargs):
+        raise RuntimeError("disk full")
+
+    monkeypatch.setattr(pki, "issue_server_cert", broken)
+    with pytest.raises(RuntimeError):
+        pki.init_pki(pki.PkiPaths(tmp_path / "pki"), ["127.0.0.1"])
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_renewing_the_server_certificate_keeps_the_ca(tmp_path):
+    paths = pki.PkiPaths(tmp_path / "pki")
+    pki.init_pki(paths, ["203.0.113.10", "10.10.10.10"])
+    ca_before = paths.ca_cert.read_bytes()
+    pki.renew_server_cert(paths, ["198.51.100.7", "10.10.10.10"])
+    assert paths.ca_cert.read_bytes() == ca_before
+    server = x509.load_pem_x509_certificate(paths.server_cert.read_bytes())
+    assert ips_of(server)[0] == ipaddress.ip_address("198.51.100.7")
+    pki.verify_pki(paths)
+    assert not list(paths.root.glob(".*.new"))
 ```
 
 - [ ] **Step 2: Run them to see them fail**
@@ -286,25 +334,30 @@ Expected: FAIL. `sisyphos_gateway.pki` does not exist.
 - [ ] **Step 3: Implement `gateway/sisyphos_gateway/pki.py`**
 
 ```python
-"""The Sisyphos device CA, the server certificate and device certificates (spec §4.1, §4.2)."""
+"""The Sisyphos device CA and its certificates: server, enrollment, device (spec §4.1, §4.2)."""
 
 import ipaddress
 import os
 import re
+import shutil
+import tempfile
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from cryptography import x509
+from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
 NAME_PATTERN = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
-CA_DAYS = 3650
-SERVER_DAYS = 730
-DEVICE_DAYS = 730
+CA_LIFETIME = timedelta(days=3650)
+SERVER_LIFETIME = timedelta(days=730)
+DEVICE_LIFETIME = timedelta(days=730)
+ENROLL_LIFETIME = timedelta(minutes=10)
 BACKDATE = timedelta(minutes=5)  # tolerate a phone clock that runs a little behind
+SPKI = (serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
 
 
 class PkiError(Exception):
@@ -335,6 +388,10 @@ class PkiPaths:
     def server_chain(self) -> Path:
         return self.root / "server-chain.crt"
 
+    @property
+    def files(self) -> tuple[Path, ...]:
+        return self.ca_key, self.ca_cert, self.server_key, self.server_cert, self.server_chain
+
 
 def _name(common_name: str) -> x509.Name:
     return x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, common_name)])
@@ -356,7 +413,7 @@ def create_ca(now: datetime | None = None) -> tuple[ec.EllipticCurvePrivateKey, 
     key = ec.generate_private_key(ec.SECP256R1())
     name = _name("Sisyphos Device CA")
     cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
-            .serial_number(_serial()).not_valid_before(now - BACKDATE).not_valid_after(now + timedelta(days=CA_DAYS))
+            .serial_number(_serial()).not_valid_before(now - BACKDATE).not_valid_after(now + CA_LIFETIME)
             .add_extension(x509.BasicConstraints(ca=True, path_length=0), critical=True)
             .add_extension(_key_usage(sign_certs=True), critical=True)
             .add_extension(x509.SubjectKeyIdentifier.from_public_key(key.public_key()), critical=False)
@@ -364,12 +421,12 @@ def create_ca(now: datetime | None = None) -> tuple[ec.EllipticCurvePrivateKey, 
     return key, cert
 
 
-def _leaf(ca_key, ca_cert: x509.Certificate, common_name: str, public_key, days: int, usage,
+def _leaf(ca_key, ca_cert: x509.Certificate, common_name: str, public_key, lifetime: timedelta, usage,
           san: list | None = None, now: datetime | None = None) -> x509.Certificate:
     now = now or datetime.now(timezone.utc)
     builder = (x509.CertificateBuilder().subject_name(_name(common_name)).issuer_name(ca_cert.subject)
                .public_key(public_key).serial_number(_serial())
-               .not_valid_before(now - BACKDATE).not_valid_after(now + timedelta(days=days))
+               .not_valid_before(now - BACKDATE).not_valid_after(now + lifetime)
                .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
                .add_extension(_key_usage(sign_certs=False), critical=True)
                .add_extension(x509.ExtendedKeyUsage([usage]), critical=False)
@@ -381,25 +438,32 @@ def _leaf(ca_key, ca_cert: x509.Certificate, common_name: str, public_key, days:
     return builder.sign(ca_key, hashes.SHA256())
 
 
-def issue_server_cert(ca_key, ca_cert: x509.Certificate, ips: list[str], now: datetime | None = None):
+def issue_server_cert(ca_key, ca_cert: x509.Certificate, ips: list[str], now: datetime | None = None,
+                      lifetime: timedelta = SERVER_LIFETIME):
     if not ips:
         raise PkiError("The server certificate needs at least one IP address.")
     key = ec.generate_private_key(ec.SECP256R1())
     san = [x509.IPAddress(ipaddress.ip_address(ip)) for ip in ips]
-    return key, _leaf(ca_key, ca_cert, "sisyphos", key.public_key(), SERVER_DAYS,
-                      ExtendedKeyUsageOID.SERVER_AUTH, san, now)
+    return key, _leaf(ca_key, ca_cert, "sisyphos", key.public_key(), lifetime, ExtendedKeyUsageOID.SERVER_AUTH,
+                      san, now)
+
+
+def issue_enroll_cert(ca_key, ca_cert: x509.Certificate, ip: str, now: datetime | None = None):
+    """A short-lived server certificate for the enrollment listener, which never sees the nginx key (D3)."""
+    return issue_server_cert(ca_key, ca_cert, [ip], now, lifetime=ENROLL_LIFETIME)
 
 
 def validate_csr(data: bytes) -> x509.CertificateSigningRequest:
-    """A CSR the CA may sign: readable, self-consistent and for an EC P-256 key. Its subject is ignored."""
+    """A CSR the CA may sign: readable, for an EC P-256 key, self-signed correctly. Its subject is ignored."""
     try:
         csr = x509.load_pem_x509_csr(data)
-    except ValueError as exc:
+        key = csr.public_key()
+        if not isinstance(key, ec.EllipticCurvePublicKey) or not isinstance(key.curve, ec.SECP256R1):
+            raise PkiError("The device key must be EC P-256.")
+        signed = csr.is_signature_valid
+    except (ValueError, TypeError, UnsupportedAlgorithm) as exc:
         raise PkiError("The CSR could not be read.") from exc
-    key = csr.public_key()
-    if not isinstance(key, ec.EllipticCurvePublicKey) or not isinstance(key.curve, ec.SECP256R1):
-        raise PkiError("The device key must be EC P-256.")
-    if not csr.is_signature_valid:
+    if not signed:
         raise PkiError("The CSR signature is not valid.")
     return csr
 
@@ -408,7 +472,8 @@ def issue_device_cert(ca_key, ca_cert: x509.Certificate, name: str, csr: x509.Ce
                       now: datetime | None = None) -> x509.Certificate:
     if not NAME_PATTERN.match(name):
         raise PkiError("A device name is 1-32 lowercase letters, digits or '-'.")
-    return _leaf(ca_key, ca_cert, name, csr.public_key(), DEVICE_DAYS, ExtendedKeyUsageOID.CLIENT_AUTH, now=now)
+    return _leaf(ca_key, ca_cert, name, csr.public_key(), DEVICE_LIFETIME, ExtendedKeyUsageOID.CLIENT_AUTH,
+                 now=now)
 
 
 def sha256_hex(cert: x509.Certificate) -> str:
@@ -436,27 +501,87 @@ def write_public(path: Path, data: bytes) -> None:
     path.chmod(0o644)
 
 
-def init_pki(paths: PkiPaths, ips: list[str], now: datetime | None = None) -> None:
-    """Create the CA and the server certificate once (spec §4.1)."""
-    if paths.ca_key.exists():
-        raise PkiError(f"{paths.ca_key} already exists: the CA is created only once.")
-    paths.root.mkdir(mode=0o700, parents=True, exist_ok=True)
-    paths.root.chmod(0o700)
-    ca_key, ca_cert = create_ca(now)
-    server_key, server_cert = issue_server_cert(ca_key, ca_cert, ips, now)
-    write_private(paths.ca_key, key_pem(ca_key))
-    write_public(paths.ca_cert, pem(ca_cert))
-    write_private(paths.server_key, key_pem(server_key))
-    write_public(paths.server_cert, pem(server_cert))
-    write_public(paths.server_chain, pem(server_cert) + pem(ca_cert))
-
-
 def load_ca(paths: PkiPaths):
     key = serialization.load_pem_private_key(paths.ca_key.read_bytes(), password=None)
     return key, x509.load_pem_x509_certificate(paths.ca_cert.read_bytes())
-```
 
-The key type is checked before `is_signature_valid`, because that property raises for some unsupported key types.
+
+def _same_key(private_key, cert: x509.Certificate) -> bool:
+    return private_key.public_key().public_bytes(*SPKI) == cert.public_key().public_bytes(*SPKI)
+
+
+def verify_pki(paths: PkiPaths) -> None:
+    """A complete, consistent PKI directory with strict modes, or PkiError naming what is wrong."""
+    missing = [path.name for path in paths.files if not path.exists()]
+    if missing:
+        raise PkiError(f"{paths.root} is incomplete: {', '.join(missing)} missing.")
+    if paths.root.stat().st_mode & 0o077:
+        raise PkiError(f"{paths.root} must be 0700.")
+    for private in (paths.ca_key, paths.server_key):
+        if private.stat().st_mode & 0o077:
+            raise PkiError(f"{private} must be 0600.")
+    try:
+        ca_key, ca_cert = load_ca(paths)
+        server_key = serialization.load_pem_private_key(paths.server_key.read_bytes(), password=None)
+        server_cert = x509.load_pem_x509_certificate(paths.server_cert.read_bytes())
+        ca_cert.verify_directly_issued_by(ca_cert)
+        server_cert.verify_directly_issued_by(ca_cert)
+    except (ValueError, TypeError, InvalidSignature, UnsupportedAlgorithm) as exc:
+        raise PkiError(f"{paths.root} does not verify: {exc}") from exc
+    if not _same_key(ca_key, ca_cert) or not _same_key(server_key, server_cert):
+        raise PkiError("A key does not match its certificate.")
+    if paths.server_chain.read_bytes() != pem(server_cert) + pem(ca_cert):
+        raise PkiError("server-chain.crt is not server.crt followed by device-ca.crt.")
+
+
+def init_pki(paths: PkiPaths, ips: list[str], now: datetime | None = None) -> bool:
+    """Create the CA and the server certificate once, atomically (spec §4.1, D9).
+
+    Returns False when a valid PKI already exists. Raises PkiError when one exists but is broken:
+    the CA is never replaced automatically, because every paired device depends on it.
+    """
+    if paths.root.exists():
+        verify_pki(paths)
+        return False
+    paths.root.parent.mkdir(parents=True, exist_ok=True)
+    staging = PkiPaths(Path(tempfile.mkdtemp(prefix=f".{paths.root.name}-", dir=paths.root.parent)))  # 0700
+    try:
+        ca_key, ca_cert = create_ca(now)
+        server_key, server_cert = issue_server_cert(ca_key, ca_cert, ips, now)
+        write_private(staging.ca_key, key_pem(ca_key))
+        write_public(staging.ca_cert, pem(ca_cert))
+        write_private(staging.server_key, key_pem(server_key))
+        write_public(staging.server_cert, pem(server_cert))
+        write_public(staging.server_chain, pem(server_cert) + pem(ca_cert))
+        verify_pki(staging)
+        os.rename(staging.root, paths.root)
+    except BaseException:
+        shutil.rmtree(staging.root, ignore_errors=True)
+        raise
+    return True
+
+
+def renew_server_cert(paths: PkiPaths, ips: list[str], now: datetime | None = None) -> None:
+    """A new server key and certificate, e.g. for a new public IP. The CA, and so every device, stays (D9)."""
+    verify_pki(paths)
+    ca_key, ca_cert = load_ca(paths)
+    server_key, server_cert = issue_server_cert(ca_key, ca_cert, ips, now)
+    staged = {paths.server_key: key_pem(server_key), paths.server_cert: pem(server_cert),
+              paths.server_chain: pem(server_cert) + pem(ca_cert)}
+    temporary: dict[Path, Path] = {}
+    try:
+        for target, data in staged.items():
+            temp = target.with_name(f".{target.name}.new")
+            temp.unlink(missing_ok=True)
+            (write_private if target == paths.server_key else write_public)(temp, data)
+            temporary[target] = temp
+        for target, temp in temporary.items():
+            os.replace(temp, target)
+    finally:
+        for temp in temporary.values():
+            temp.unlink(missing_ok=True)
+    verify_pki(paths)
+```
 
 - [ ] **Step 4: Run the tests**
 
@@ -467,121 +592,155 @@ Expected: PASS.
 
 ```bash
 git add gateway/sisyphos_gateway/pki.py gateway/tests/test_pki.py
-git commit -m "gateway: device CA, server and device certificates, CSR validation"
+git commit -m "gateway: device CA, server, enrollment and device certificates; atomic PKI creation"
 ```
 
 ---
 
-### Task 3: The one-shot enrollment listener and its client
+### Task 3: The enrollment listener, its unprivileged worker, and the client
 
 **Files:**
 - Create: `gateway/sisyphos_gateway/enroll.py`
 - Test: `gateway/tests/test_enroll.py`
 
-**Behaviour (spec §4.2, D5):**
-- The listener serves `GET /ca` and `POST /enroll {token, csr}` over TLS 1.3 with the server chain.
-- The token is compared in constant time. Five wrong tokens close the listener.
-- A valid token with an invalid CSR is refused (`400`) and does **not** spend the token.
-- A valid token with a valid CSR spends the token whatever the owner then answers.
-- The listener stops after one enrollment, after the token is spent, or when the window ends.
-- Every connection has a 10 s socket timeout, and bodies are limited to 16 KiB.
-- Requests are not logged, so the token never reaches the terminal.
+**Behaviour (spec §4.2, D3, D5):**
+
+The listener (`EnrollServer`):
+- Serves `GET /ca` and `POST /enroll {token, csr}` over TLS 1.3, using the **enrollment** chain: a 10-minute certificate plus the CA.
+- Compares the token in constant time. Five wrong tokens close it.
+- An invalid CSR is refused with `400` and does **not** spend the token.
+- A valid CSR spends the token, whatever the owner then answers.
+- Stops after one enrollment, a spent token, or the window.
+- Every socket timeout is `min(10 s, time left)`, so a silent client cannot hold the listener past the window. The parent enforces the hard stop anyway (Task 4).
+- Bodies are at most 16 KiB. Nothing is logged, so the token never reaches a terminal.
+
+The worker (`python -m sisyphos_gateway.enroll worker`):
+- Is the unprivileged half of `sisyphos-pair add`. In production it is `exec`'d as `sisyphos`. It never holds the CA key or the nginx key.
+- Reads one JSON line of settings from stdin, then talks to the parent in JSON lines:
+  - It sends `ready{address}` or `error{message}`.
+  - For each valid enrollment it sends `csr{csr}` and waits for `chain{chain}` or `reject`.
+  - With a chain, it writes the device to the database (as the database's owner), then answers the phone.
+  - It finishes with `done{enrolled}`.
+- An active device with the same name is an `error` before `ready`.
+
+The client (`python -m sisyphos_gateway.enroll client --out DIR`):
+- Does what the phone does.
+- Reads the QR JSON from **stdin**, so the token is never in a process argument or shell history.
+- Pins the CA, then posts a CSR over a verified channel.
+- Writes `device.key` (0600), `device.crt` and `ca.crt`.
 
 - [ ] **Step 1: Write the failing tests**
 
 ```python
 # gateway/tests/test_enroll.py
+import io
 import json
+import socket
+import subprocess
+import sys
 import threading
+import time
 
 import pytest
 from cryptography import x509
 from cryptography.hazmat.primitives.asymmetric import ec
 
 from sisyphos_gateway import enroll, pki
+from sisyphos_gateway.store import Store
 
 
 @pytest.fixture
-def ca(tmp_path):
-    paths = pki.PkiPaths(tmp_path / "pki")
-    pki.init_pki(paths, ["127.0.0.1"])
-    ca_key, ca_cert = pki.load_ca(paths)
-    return {"paths": paths, "key": ca_key, "cert": ca_cert}
+def ca():
+    ca_key, ca_cert = pki.create_ca()
+    key, cert = pki.issue_enroll_cert(ca_key, ca_cert, "127.0.0.1")
+    return {"key": ca_key, "cert": cert, "ca": ca_cert, "enroll_key": key}
 
 
-def start(ca, approve=None, window=5.0, token="t" * 43):
-    approve = approve or (lambda csr: pki.pem(pki.issue_device_cert(ca["key"], ca["cert"], "phone", csr))
-                          + pki.pem(ca["cert"]))
-    server = enroll.EnrollServer(("127.0.0.1", 0), enroll.server_context(ca["paths"].server_chain,
-                                                                       ca["paths"].server_key),
-                                 token, approve, ca_pem=pki.pem(ca["cert"]), window_s=window)
+def context_for(ca, tmp_path):
+    chain = tmp_path / "chain.pem"
+    chain.write_bytes(pki.pem(ca["cert"]) + pki.pem(ca["ca"]))
+    key = tmp_path / "key.pem"
+    key.write_bytes(pki.key_pem(ca["enroll_key"]))
+    return enroll.server_context(chain, key)
+
+
+def start(ca, tmp_path, approve=None, window=5.0, token="t" * 43):
+    approve = approve or (lambda csr: pki.pem(pki.issue_device_cert(ca["key"], ca["ca"], "phone", csr))
+                          + pki.pem(ca["ca"]))
+    server = enroll.EnrollServer(("127.0.0.1", 0), context_for(ca, tmp_path), token, approve,
+                                 ca_pem=pki.pem(ca["ca"]), window_s=window)
     host, port = server.address
     outcome = {}
     thread = threading.Thread(target=lambda: outcome.setdefault("result", server.serve()), daemon=True)
     thread.start()
     payload = {"v": 1, "name": "phone", "enroll": f"{host}:{port}", "token": token,
-               "ca_sha256": pki.sha256_hex(ca["cert"])}
+               "ca_sha256": pki.sha256_hex(ca["ca"])}
     return server, thread, outcome, payload
 
 
-def test_a_device_enrolls_and_gets_a_chain_that_ends_in_the_pinned_ca(ca):
-    server, thread, outcome, payload = start(ca)
-    key = ec.generate_private_key(ec.SECP256R1())
+def new_key():
+    return ec.generate_private_key(ec.SECP256R1())
+
+
+def test_a_device_enrolls_and_gets_a_chain_that_ends_in_the_pinned_ca(ca, tmp_path):
+    server, thread, outcome, payload = start(ca, tmp_path)
+    key = new_key()
     chain = enroll.enroll(payload, key)
     thread.join(5)
     assert not thread.is_alive() and outcome["result"] is not None
-    chain[0].verify_directly_issued_by(ca["cert"])
+    chain[0].verify_directly_issued_by(ca["ca"])
     assert chain[0].public_key().public_numbers() == key.public_key().public_numbers()
-    assert pki.sha256_hex(chain[-1]) == payload["ca_sha256"]
 
 
-def test_a_ca_that_does_not_match_the_qr_pin_is_refused_before_anything_is_sent(ca):
-    server, thread, outcome, payload = start(ca)
+def test_a_ca_that_does_not_match_the_qr_pin_is_refused_before_anything_is_sent(ca, tmp_path):
+    server, thread, outcome, payload = start(ca, tmp_path)
     with pytest.raises(pki.PkiError):
-        enroll.enroll({**payload, "ca_sha256": "0" * 64}, ec.generate_private_key(ec.SECP256R1()))
+        enroll.enroll({**payload, "ca_sha256": "0" * 64}, new_key())
     assert server.closed is False  # nothing reached /enroll
     server.closed = True
     thread.join(5)
 
 
-def test_a_wrong_token_is_refused_and_five_close_the_listener(ca):
-    server, thread, outcome, payload = start(ca)
+def test_a_wrong_token_is_refused_and_five_close_the_listener(ca, tmp_path):
+    server, thread, outcome, payload = start(ca, tmp_path)
     for attempt in range(5):
         with pytest.raises(pki.PkiError, match="403"):
-            enroll.enroll({**payload, "token": f"wrong-{attempt}"}, ec.generate_private_key(ec.SECP256R1()))
+            enroll.enroll({**payload, "token": f"wrong-{attempt}"}, new_key())
     thread.join(5)
     assert not thread.is_alive() and outcome["result"] is None
 
 
-def test_a_bad_csr_does_not_spend_the_token(ca):
-    server, thread, outcome, payload = start(ca)
+def test_a_bad_csr_does_not_spend_the_token(ca, tmp_path):
+    server, thread, outcome, payload = start(ca, tmp_path)
     status, body = server.handle(payload["token"], "not a csr")
     assert status == 400 and body["error"] == "bad_csr"
-    chain = enroll.enroll(payload, ec.generate_private_key(ec.SECP256R1()))
+    assert len(enroll.enroll(payload, new_key())) == 2
     thread.join(5)
-    assert len(chain) == 2
 
 
-def test_the_owner_saying_no_spends_the_token(ca):
-    server, thread, outcome, payload = start(ca, approve=lambda csr: None)
+def test_the_owner_saying_no_spends_the_token(ca, tmp_path):
+    server, thread, outcome, payload = start(ca, tmp_path, approve=lambda csr: None)
     with pytest.raises(pki.PkiError, match="403"):
-        enroll.enroll(payload, ec.generate_private_key(ec.SECP256R1()))
+        enroll.enroll(payload, new_key())
     thread.join(5)
     assert outcome["result"] is None
     assert server.handle(payload["token"], "x")[0] == 410
 
 
-def test_the_window_closes_the_listener(ca):
-    server, thread, outcome, payload = start(ca, window=0.3)
-    thread.join(5)
-    assert not thread.is_alive() and outcome["result"] is None
+def test_a_silent_client_cannot_hold_the_listener_past_the_window(ca, tmp_path):
+    server, thread, outcome, payload = start(ca, tmp_path, window=1.0)
+    host, port = server.address
+    started = time.monotonic()
+    with socket.create_connection((host, port)):  # connects and never starts TLS
+        thread.join(5)
+    assert not thread.is_alive() and time.monotonic() - started < 3
 
 
-def test_unknown_paths_and_oversized_bodies(ca):
+def test_unknown_paths_and_oversized_bodies(ca, tmp_path):
     import http.client
     import ssl
-    server, thread, outcome, payload = start(ca)
-    context = ssl.create_default_context(cadata=pki.pem(ca["cert"]).decode())
+    server, thread, outcome, payload = start(ca, tmp_path)
+    context = ssl.create_default_context(cadata=pki.pem(ca["ca"]).decode())
     host, port = server.address
     connection = http.client.HTTPSConnection(host, port, context=context, timeout=5)
     connection.request("GET", "/")
@@ -596,13 +755,68 @@ def test_unknown_paths_and_oversized_bodies(ca):
     thread.join(5)
 
 
-def test_the_client_tool_writes_a_usable_identity(ca, tmp_path):
-    server, thread, outcome, payload = start(ca)
-    assert enroll.main(["--payload", json.dumps(payload), "--out", str(tmp_path / "id")]) == 0
+def test_the_channel_times_out_and_detects_a_closed_peer():
+    import os
+    read, write = os.pipe()
+    channel = enroll.Channel(read, write)
+    channel.write({"type": "ping"})
+    assert channel.read(1.0) == {"type": "ping"}
+    assert channel.read(0.05) is None
+    os.close(write)
+    assert channel.read(1.0) is None
+
+
+def spawn_worker(ca, tmp_path, name="phone", window=5.0):
+    child = subprocess.Popen([sys.executable, "-m", "sisyphos_gateway.enroll", "worker"], stdin=subprocess.PIPE,
+                             stdout=subprocess.PIPE, bufsize=0)
+    channel = enroll.Channel(child.stdout.fileno(), child.stdin.fileno())
+    channel.write({"name": name, "db": str(tmp_path / "state" / "gateway.sqlite"), "bind": "127.0.0.1:0",
+                   "token": "k" * 43, "chain": (pki.pem(ca["cert"]) + pki.pem(ca["ca"])).decode(),
+                   "key": pki.key_pem(ca["enroll_key"]).decode(), "ca": pki.pem(ca["ca"]).decode(),
+                   "window": window})
+    return child, channel
+
+
+def test_the_worker_forwards_the_csr_and_records_the_device_it_is_given(ca, tmp_path):
+    child, channel = spawn_worker(ca, tmp_path)
+    ready = channel.read(10)
+    assert ready["type"] == "ready"
+    payload = {"name": "phone", "enroll": ready["address"], "token": "k" * 43, "ca_sha256": pki.sha256_hex(ca["ca"])}
+    result = {}
+    phone = threading.Thread(target=lambda: result.setdefault("chain", enroll.enroll(payload, new_key())))
+    phone.start()
+    forwarded = channel.read(10)
+    assert forwarded["type"] == "csr"
+    csr = pki.validate_csr(forwarded["csr"].encode())
+    cert = pki.issue_device_cert(ca["key"], ca["ca"], "phone", csr)
+    channel.write({"type": "chain", "chain": (pki.pem(cert) + pki.pem(ca["ca"])).decode()})
+    assert channel.read(10) == {"type": "done", "enrolled": True}
+    phone.join(10)
+    assert child.wait(10) == 0
+    assert pki.sha256_hex(result["chain"][0]) == pki.sha256_hex(cert)
+    store = Store(tmp_path / "state" / "gateway.sqlite")
+    assert store.device_by_fingerprint(pki.sha256_hex(cert))["name"] == "phone"
+    store.close()
+
+
+def test_the_worker_refuses_a_name_that_is_already_active(ca, tmp_path):
+    store = Store(tmp_path / "state" / "gateway.sqlite")
+    store.add_device("phone", "ab" * 32, "1")
+    store.close()
+    child, channel = spawn_worker(ca, tmp_path)
+    message = channel.read(10)
+    assert message["type"] == "error" and "revoke phone" in message["message"]
+    assert child.wait(10) != 0
+
+
+def test_the_client_reads_the_payload_from_stdin_and_writes_a_usable_identity(ca, tmp_path):
+    server, thread, outcome, payload = start(ca, tmp_path)
+    out = tmp_path / "id"
+    assert enroll.main(["client", "--out", str(out)], stdin=io.StringIO(json.dumps(payload))) == 0
     thread.join(5)
-    crt = x509.load_pem_x509_certificates((tmp_path / "id" / "device.crt").read_bytes())
-    assert len(crt) == 1 and (tmp_path / "id" / "device.key").stat().st_mode & 0o777 == 0o600
-    assert (tmp_path / "id" / "ca.crt").read_bytes() == pki.pem(ca["cert"])
+    assert len(x509.load_pem_x509_certificates((out / "device.crt").read_bytes())) == 1
+    assert (out / "device.key").stat().st_mode & 0o777 == 0o600
+    assert (out / "ca.crt").read_bytes() == pki.pem(ca["ca"])
 ```
 
 - [ ] **Step 2: Run them to see them fail**
@@ -613,17 +827,21 @@ Expected: FAIL. `sisyphos_gateway.enroll` does not exist.
 - [ ] **Step 3: Implement `gateway/sisyphos_gateway/enroll.py`**
 
 ```python
-"""One-shot HTTPS enrollment listener and the matching client (spec §4.2, P1b D5).
+"""Enrollment (spec §4.2, P1b D3, D5): the one-shot HTTPS listener, its unprivileged worker, and a client.
 
-The client does what the phone does. It is used by the tests and by the live smoke test:
-`python -m sisyphos_gateway.enroll --payload '<QR JSON>' --out DIR`.
+`python -m sisyphos_gateway.enroll worker` is started by `sisyphos-pair add` as the `sisyphos` user.
+`python -m sisyphos_gateway.enroll client --out DIR < payload.json` does what the phone does.
 """
 
 import argparse
 import hmac
 import http.client
 import json
+import os
+import select
 import ssl
+import sys
+import tempfile
 import time
 from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -635,11 +853,13 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 
 from . import pki
+from .store import Store
 
 MAX_BODY_BYTES = 16 * 1024
 MAX_BAD_TOKENS = 5
 SOCKET_TIMEOUT_SECONDS = 10.0
-ENROLL_TIMEOUT_SECONDS = 130.0  # the owner answers in the terminal while the request waits
+CLIENT_TIMEOUT_SECONDS = 130.0  # the owner answers in the terminal while the request waits
+MAX_MESSAGE_BYTES = 1_000_000
 
 
 def parse_address(value: str) -> tuple[str, int]:
@@ -654,6 +874,36 @@ def server_context(chain_file: Path, key_file: Path) -> ssl.SSLContext:
     return context
 
 
+class Channel:
+    """JSON lines over pipe file descriptors, with timeouts and no hidden buffering."""
+
+    def __init__(self, reader: int, writer: int):
+        self._reader = reader
+        self._writer = writer
+        self._buffer = b""
+
+    def write(self, message: dict) -> None:
+        data = (json.dumps(message) + "\n").encode()
+        while data:
+            data = data[os.write(self._writer, data):]
+
+    def read(self, timeout: float) -> dict | None:
+        """The next message, or None on timeout or when the other side closed."""
+        deadline = time.monotonic() + max(0.0, timeout)
+        while b"\n" not in self._buffer:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or not select.select([self._reader], [], [], remaining)[0]:
+                return None
+            chunk = os.read(self._reader, 65536)
+            if not chunk:
+                return None
+            self._buffer += chunk
+            if len(self._buffer) > MAX_MESSAGE_BYTES:
+                raise ValueError("message too large")
+        line, _, self._buffer = self._buffer.partition(b"\n")
+        return json.loads(line)
+
+
 class _Listener(HTTPServer):
     def __init__(self, bind: tuple[str, int], context: ssl.SSLContext, enroll: "EnrollServer"):
         self.context = context
@@ -662,7 +912,7 @@ class _Listener(HTTPServer):
 
     def get_request(self):
         sock, address = self.socket.accept()
-        sock.settimeout(SOCKET_TIMEOUT_SECONDS)  # also bounds the TLS handshake
+        sock.settimeout(max(0.1, min(SOCKET_TIMEOUT_SECONDS, self.enroll.remaining())))  # bounds TLS and reads
         return self.context.wrap_socket(sock, server_side=True), address
 
     def handle_error(self, request, client_address):  # a dropped or broken client is not the owner's problem
@@ -736,8 +986,11 @@ class EnrollServer:
         host, port = self._listener.server_address[:2]
         return host, port
 
+    def remaining(self) -> float:
+        return self._deadline - self._clock()
+
     def handle(self, token: str, csr_pem: str) -> tuple[int, dict]:
-        if self.closed or self._clock() > self._deadline:
+        if self.closed or self.remaining() <= 0:
             return 410, {"error": "closed"}
         if not hmac.compare_digest(token.encode(), self._token):
             self._bad_tokens += 1
@@ -758,16 +1011,59 @@ class EnrollServer:
     def serve(self) -> bytes | None:
         """Serve until a device is enrolled, the token is spent or the window ends. Returns the chain or None."""
         try:
-            while not self.closed and self._clock() < self._deadline:
-                self._listener.timeout = max(0.05, min(1.0, self._deadline - self._clock()))
+            while not self.closed and self.remaining() > 0:
+                self._listener.timeout = max(0.05, min(1.0, self.remaining()))
                 self._listener.handle_request()
         finally:
             self._listener.server_close()
         return self.result
 
 
+def worker(channel: Channel) -> int:
+    """The unprivileged half of `sisyphos-pair add`: TLS, HTTP and the database, never the CA key (D3)."""
+    settings = channel.read(10)
+    if settings is None:
+        return 2
+    name = settings["name"]
+    store = Store(Path(settings["db"]))
+    try:
+        if any(device["name"] == name and not device["revoked_at"] for device in store.list_devices()):
+            channel.write({"type": "error", "message": f"'{name}' adında etkin bir cihaz var. "
+                                                       f"Önce iptal edin: sisyphos-pair revoke {name}"})
+            return 1
+        with tempfile.TemporaryDirectory() as folder:  # 0700; the context keeps the key after the files go
+            chain_file, key_file = Path(folder) / "chain.pem", Path(folder) / "key.pem"
+            chain_file.write_text(settings["chain"])
+            pki.write_private(key_file, settings["key"].encode())
+            context = server_context(chain_file, key_file)
+
+        def approve(csr: x509.CertificateSigningRequest) -> bytes | None:
+            channel.write({"type": "csr", "csr": csr.public_bytes(serialization.Encoding.PEM).decode()})
+            answer = channel.read(server.remaining())
+            if not answer or answer.get("type") != "chain":
+                return None
+            chain = answer["chain"].encode()
+            device = x509.load_pem_x509_certificates(chain)[0]
+            try:
+                store.add_device(name, pki.sha256_hex(device), format(device.serial_number, "x"))
+            except Exception as exc:  # the owner must see why; the phone only gets a refusal
+                channel.write({"type": "error", "message": f"Cihaz kaydedilemedi: {exc}"})
+                return None
+            return chain
+
+        server = EnrollServer(parse_address(settings["bind"]), context, settings["token"], approve,
+                              ca_pem=settings["ca"].encode(), window_s=float(settings["window"]))
+        host, port = server.address
+        channel.write({"type": "ready", "address": f"{host}:{port}"})
+        enrolled = server.serve() is not None
+        channel.write({"type": "done", "enrolled": enrolled})
+        return 0
+    finally:
+        store.close()
+
+
 def _https(context: ssl.SSLContext, address: tuple[str, int], method: str, path: str,
-           body: str | None = None, timeout: float = ENROLL_TIMEOUT_SECONDS) -> tuple[int, bytes]:
+           body: str | None = None, timeout: float = CLIENT_TIMEOUT_SECONDS) -> tuple[int, bytes]:
     connection = http.client.HTTPSConnection(address[0], address[1], context=context, timeout=timeout)
     try:
         headers = {"Content-Type": "application/json"} if body is not None else {}
@@ -811,13 +1107,18 @@ def enroll(payload: dict, key: ec.EllipticCurvePrivateKey) -> list[x509.Certific
     return chain
 
 
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Eşleştirme test istemcisi: telefonun yaptığını yapar.")
-    parser.add_argument("--payload", required=True, help="sisyphos-pair'in yazdığı QR içeriği (JSON)")
-    parser.add_argument("--out", required=True, type=Path, help="anahtar ve sertifikanın yazılacağı yeni dizin")
+def main(argv: list[str] | None = None, stdin=None) -> int:
+    parser = argparse.ArgumentParser(description="Sisyphos eşleştirme: dinleyici işçisi ve test istemcisi.")
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("worker", help="sisyphos-pair'in başlattığı yetkisiz dinleyici")
+    client = commands.add_parser("client", help="telefonun yaptığını yapar; QR içeriğini stdin'den okur")
+    client.add_argument("--out", required=True, type=Path, help="anahtar ve sertifikanın yazılacağı yeni dizin")
     args = parser.parse_args(argv)
+    if args.command == "worker":
+        return worker(Channel(sys.stdin.fileno(), sys.stdout.fileno()))
+    payload = json.loads((stdin or sys.stdin).read())
     key = ec.generate_private_key(ec.SECP256R1())
-    chain = enroll(json.loads(args.payload), key)
+    chain = enroll(payload, key)
     args.out.mkdir(mode=0o700, parents=True)
     pki.write_private(args.out / "device.key", pki.key_pem(key))
     (args.out / "device.crt").write_bytes(b"".join(pki.pem(cert) for cert in chain[:-1]))
@@ -830,6 +1131,8 @@ if __name__ == "__main__":
     raise SystemExit(main())
 ```
 
+`approve` refers to `server`, which is assigned before `serve()` runs, so the closure is safe. The worker writes only protocol lines to stdout; errors go to stderr.
+
 - [ ] **Step 4: Run the tests five times**
 
 Run: `for i in 1 2 3 4 5; do .venv/bin/pytest -q tests/test_enroll.py | tail -1; done`
@@ -839,7 +1142,7 @@ Expected: PASS every time.
 
 ```bash
 git add gateway/sisyphos_gateway/enroll.py gateway/tests/test_enroll.py
-git commit -m "gateway: one-shot enrollment listener with a pinned-CA client"
+git commit -m "gateway: enrollment listener, unprivileged worker and pinned-CA client"
 ```
 
 ---
@@ -848,21 +1151,33 @@ git commit -m "gateway: one-shot enrollment listener with a pinned-CA client"
 
 **Files:**
 - Create: `gateway/sisyphos_gateway/pair.py`
-- Modify: `gateway/pyproject.toml`: add `"segno>=1.6"` to `dependencies`, and `sisyphos-pair = "sisyphos_gateway.pair:main"` under `[project.scripts]`. Then run `.venv/bin/pip install -e '.[dev]'`.
+- Modify: `gateway/pyproject.toml`. Add `"segno>=1.6"` to `dependencies` and `sisyphos-pair = "sisyphos_gateway.pair:main"` under `[project.scripts]`. Then run `.venv/bin/pip install -e '.[dev]'`.
 - Test: `gateway/tests/test_pair.py`
 
-**Behaviour:**
-- `init`, `add`, `list` and `revoke` all require root. The logic functions take explicit parameters, so tests run them without root.
-- `add` reads the CA, the server key and `host.env` as root. It then calls `drop_privileges()` and only after that binds `LAN_IP:25567`, prints the QR and waits.
-- `list` and `revoke` drop privileges before opening the database.
-- An active device with the same name is refused with a Turkish message. The database already has a unique index on active names.
-- If the database write fails during approval, the CLI prints the error and the phone gets `403 rejected`.
+**Behaviour (D3, D9):**
+
+- **Root and core dumps:** every command requires root. `main` sets `RLIMIT_CORE` to 0 before it reads a key.
+- **`init`:**
+  - Creates the PKI once and atomically.
+  - On a valid existing PKI it prints "kept" and exits 0.
+  - On a broken PKI it stops with the reason.
+- **`renew-server`:** issues a new server certificate for the current `host.env` addresses and keeps the CA. Then the edge must be reloaded.
+- **`add`:**
+  - Stays root and never touches the network or the database.
+  - Loads the CA, issues a 10-minute enrollment certificate, then `exec`s the worker as `sisyphos` (`subprocess.Popen(..., user=, group=, extra_groups=[])`).
+  - Validates every CSR the worker forwards a second time, asks the owner, checks the deadline again and only then signs.
+  - Kills the worker at the deadline.
+  - Prints the JSON payload only with `--show-json`, for the live test. The QR is always printed.
+- **`list` and `revoke`:** drop to `sisyphos` before opening the database.
+- **`host.env`:** `PUBLIC_IP` and `LAN_IP` must parse as IP addresses.
 
 - [ ] **Step 1: Write the failing tests**
 
 ```python
 # gateway/tests/test_pair.py
+import os
 import threading
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -875,40 +1190,35 @@ from sisyphos_gateway.store import Store
 @pytest.fixture
 def setup(tmp_path):
     paths = pki.PkiPaths(tmp_path / "pki")
-    pair.run_init(paths, "203.0.113.10", "127.0.0.1")
+    pki.init_pki(paths, ["203.0.113.10", "127.0.0.1"])
     ca_key, ca_cert = pki.load_ca(paths)
-    return {"paths": paths, "ca_key": ca_key, "ca_cert": ca_cert, "db": tmp_path / "state" / "gateway.sqlite"}
+    return {"ca_key": ca_key, "ca_cert": ca_cert, "db": tmp_path / "state" / "gateway.sqlite"}
 
 
-def add_in_thread(setup, name="pixel", answer=True):
-    announced = {}
-    ready = threading.Event()
+def add_in_thread(setup, name="pixel", answer=True, window=10.0):
+    announced, ready, outcome = {}, threading.Event(), {}
 
     def announce(payload):
         announced.update(payload)
         ready.set()
 
-    outcome = {}
-    thread = threading.Thread(target=lambda: outcome.setdefault("ok", pair.run_add(
-        name=name, ca_key=setup["ca_key"], ca_cert=setup["ca_cert"],
-        context=enroll.server_context(setup["paths"].server_chain, setup["paths"].server_key),
-        store_path=setup["db"], bind=("127.0.0.1", 0), public="203.0.113.10:25565", lan="127.0.0.1:25565",
-        window=5.0, announce=announce, approve_prompt=lambda prompt, timeout: answer)), daemon=True)
+    def run():
+        outcome["ok"] = pair.run_add(name=name, ca_key=setup["ca_key"], ca_cert=setup["ca_cert"],
+                                     enroll_ip="127.0.0.1", port=0, db=setup["db"], public="203.0.113.10:25565",
+                                     lan="127.0.0.1:25565", window=window, announce=announce,
+                                     approve_prompt=lambda prompt, timeout: answer)
+
+    thread = threading.Thread(target=run, daemon=True)
     thread.start()
-    assert ready.wait(5)
-    return thread, outcome, announced
-
-
-def test_init_creates_the_pki_with_both_addresses(setup):
-    assert setup["paths"].server_chain.exists()
-    assert pki.sha256_hex(setup["ca_cert"])
+    return thread, outcome, announced, ready
 
 
 def test_add_pairs_a_device_and_records_its_fingerprint(setup):
-    thread, outcome, payload = add_in_thread(setup)
+    thread, outcome, payload, ready = add_in_thread(setup)
+    assert ready.wait(10)
     assert payload["v"] == 1 and payload["public"] == "203.0.113.10:25565" and payload["name"] == "pixel"
     chain = enroll.enroll(payload, ec.generate_private_key(ec.SECP256R1()))
-    thread.join(5)
+    thread.join(10)
     assert outcome["ok"] is True
     store = Store(setup["db"])
     device = store.device_by_fingerprint(pki.sha256_hex(chain[0]))
@@ -917,28 +1227,60 @@ def test_add_pairs_a_device_and_records_its_fingerprint(setup):
 
 
 def test_the_owner_can_refuse(setup):
-    thread, outcome, payload = add_in_thread(setup, answer=False)
+    thread, outcome, payload, ready = add_in_thread(setup, answer=False)
+    assert ready.wait(10)
     with pytest.raises(pki.PkiError, match="403"):
         enroll.enroll(payload, ec.generate_private_key(ec.SECP256R1()))
-    thread.join(5)
+    thread.join(10)
     assert outcome["ok"] is False
     store = Store(setup["db"])
     assert store.list_devices() == []
     store.close()
 
 
-def test_an_active_name_cannot_be_paired_twice(setup):
+def test_an_active_name_is_refused_before_anything_listens(setup):
     store = Store(setup["db"])
     store.add_device("pixel", "ab" * 32, "1")
     store.close()
-    with pytest.raises(SystemExit, match="revoke pixel"):
-        pair.run_add(name="pixel", ca_key=setup["ca_key"], ca_cert=setup["ca_cert"], context=None,
-                     store_path=setup["db"], bind=("127.0.0.1", 0), public="x:1", lan="y:1",
-                     announce=lambda p: None, approve_prompt=lambda p, t: True)
+    thread, outcome, payload, ready = add_in_thread(setup)
+    thread.join(10)
+    assert outcome["ok"] is False and not ready.is_set()
 
 
-def test_ask_accepts_only_yes_and_times_out(monkeypatch):
-    import os
+def test_the_window_is_a_hard_limit(setup):
+    started = time.monotonic()
+    thread, outcome, payload, ready = add_in_thread(setup, window=1.0)
+    assert ready.wait(10)
+    thread.join(10)
+    assert outcome["ok"] is False and time.monotonic() - started < 4
+
+
+def test_the_parent_does_not_trust_the_workers_csr_check(setup):
+    answer = pair.answer_csr({"type": "csr", "csr": "garbage"}, name="pixel", ca_key=setup["ca_key"],
+                             ca_cert=setup["ca_cert"], deadline=time.monotonic() + 10,
+                             approve_prompt=lambda prompt, timeout: pytest.fail("must not ask"))
+    assert answer == {"type": "reject"}
+
+
+def test_an_answer_after_the_deadline_is_a_refusal(setup):
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.x509.oid import NameOID
+    csr = (x509.CertificateSigningRequestBuilder()
+           .subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "x")]))
+           .sign(ec.generate_private_key(ec.SECP256R1()), hashes.SHA256()))
+    message = {"type": "csr", "csr": csr.public_bytes(serialization.Encoding.PEM).decode()}
+
+    def slow_yes(prompt, timeout):
+        time.sleep(0.2)
+        return True
+
+    answer = pair.answer_csr(message, name="pixel", ca_key=setup["ca_key"], ca_cert=setup["ca_cert"],
+                             deadline=time.monotonic() + 0.1, approve_prompt=slow_yes)
+    assert answer == {"type": "reject"}
+
+
+def test_ask_accepts_only_yes_and_times_out():
     read, write = os.pipe()
     os.write(write, b"e\n")
     assert pair.ask("?", 1.0, stream=os.fdopen(read)) is True
@@ -983,10 +1325,13 @@ def test_main_refuses_without_root(monkeypatch, capsys):
     assert "sudo" in capsys.readouterr().err
 
 
-def test_host_env_parsing(tmp_path):
+def test_host_env_is_data_and_its_addresses_are_checked(tmp_path):
     env = tmp_path / "host.env"
     env.write_text('# comment\nPUBLIC_IP="203.0.113.10"\nLAN_IP=10.10.10.10\n\n')
     assert pair.read_host_env(env) == {"PUBLIC_IP": "203.0.113.10", "LAN_IP": "10.10.10.10"}
+    env.write_text("PUBLIC_IP=$(touch /tmp/pwned)\n")
+    with pytest.raises(SystemExit, match="PUBLIC_IP"):
+        pair.read_host_env(env)
 ```
 
 - [ ] **Step 2: Run them to see them fail**
@@ -997,15 +1342,22 @@ Expected: FAIL. `sisyphos_gateway.pair` does not exist.
 - [ ] **Step 3: Implement `gateway/sisyphos_gateway/pair.py`**
 
 ```python
-"""sisyphos-pair: create the CA, pair, list and revoke devices (spec §4). Run with sudo on the server."""
+"""sisyphos-pair: create the CA, pair, list and revoke devices (spec §4). Run with sudo on the server.
+
+`add` is split in two (P1b D3): this root process holds the CA key and never touches the network or the
+database; the listener runs as `sisyphos` in a separately exec'd worker (`enroll.worker`).
+"""
 
 import argparse
 import hashlib
+import ipaddress
 import json
 import os
 import pwd
+import resource
 import secrets
 import select
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -1014,7 +1366,7 @@ import segno
 from cryptography.hazmat.primitives import serialization
 
 from . import pki
-from .enroll import EnrollServer, parse_address, server_context
+from .enroll import Channel
 from .store import Store
 
 DEFAULT_PKI = Path("/etc/sisyphos/pki")
@@ -1024,20 +1376,28 @@ SERVICE_USER = "sisyphos"
 API_PORT = 25565
 ENROLL_PORT = 25567
 WINDOW_SECONDS = 120.0
+ADDRESS_KEYS = ("PUBLIC_IP", "LAN_IP")
 
 
 def read_host_env(path: Path) -> dict[str, str]:
+    """KEY=VALUE lines as data, never as shell. The addresses must be IP addresses."""
     values = {}
     for line in path.read_text().splitlines():
         line = line.strip()
         if line and not line.startswith("#") and "=" in line:
             key, value = line.split("=", 1)
             values[key.strip()] = value.strip().strip('"')
+    for key in ADDRESS_KEYS:
+        if key in values:
+            try:
+                ipaddress.ip_address(values[key])
+            except ValueError:
+                raise SystemExit(f"{path}: {key} bir IP adresi değil.") from None
     return values
 
 
 def drop_privileges(user: str = SERVICE_USER) -> None:
-    """Become the gateway's user. Root is needed only to read the keys (P1b D3)."""
+    """Become the gateway's user before opening its database."""
     if os.geteuid() != 0:
         return
     entry = pwd.getpwnam(user)
@@ -1051,17 +1411,17 @@ def drop_privileges(user: str = SERVICE_USER) -> None:
 def ask(prompt: str, timeout: float, stream=None) -> bool:
     stream = stream or sys.stdin
     print(prompt, end=" ", flush=True)
-    ready, _, _ = select.select([stream], [], [], max(0.0, timeout))
-    if not ready:
+    if timeout <= 0 or not select.select([stream], [], [], timeout)[0]:
         print("\nSüre doldu.")
         return False
     return stream.readline().strip().lower() in ("e", "evet")
 
 
-def show_qr(payload: dict) -> None:
+def show_qr(payload: dict, with_json: bool = False) -> None:
     text = json.dumps(payload, separators=(",", ":"))
     segno.make(text, error="m").terminal(compact=True)
-    print("QR içeriği (test aracı için):", text)
+    if with_json:
+        print("QR içeriği (yalnız test için, kimseyle paylaşmayın):", text)
     print(f"{int(WINDOW_SECONDS)} sn içinde telefonla, ev Wi-Fi'sinden okutun.")
 
 
@@ -1072,41 +1432,58 @@ def key_summary(csr) -> str:
     return ":".join(digest[i:i + 4] for i in range(0, 16, 4))
 
 
-def run_init(paths: pki.PkiPaths, public_ip: str, lan_ip: str) -> str:
-    pki.init_pki(paths, [public_ip, lan_ip])
-    return pki.sha256_hex(pki.load_ca(paths)[1])
+def answer_csr(message: dict, *, name: str, ca_key, ca_cert, deadline: float, approve_prompt) -> dict:
+    """The parent's reply to a forwarded CSR: check it again, ask the owner, re-check the time, sign."""
+    try:
+        csr = pki.validate_csr(str(message.get("csr", "")).encode())  # never trust the worker's check
+    except pki.PkiError:
+        return {"type": "reject"}
+    question = f"{name} · anahtar özeti {key_summary(csr)} · onaylıyor musun? [e/H]"
+    if not approve_prompt(question, deadline - time.monotonic()) or time.monotonic() >= deadline:
+        return {"type": "reject"}
+    cert = pki.issue_device_cert(ca_key, ca_cert, name, csr)
+    return {"type": "chain", "chain": (pki.pem(cert) + pki.pem(ca_cert)).decode()}
 
 
-def run_add(*, name: str, ca_key, ca_cert, context, store_path: Path, bind: tuple[str, int], public: str,
-            lan: str, window: float = WINDOW_SECONDS, announce=show_qr, approve_prompt=ask) -> bool:
+def run_add(*, name: str, ca_key, ca_cert, enroll_ip: str, db: Path, public: str, lan: str,
+            port: int = ENROLL_PORT, window: float = WINDOW_SECONDS, worker_user: str | None = None,
+            announce=show_qr, approve_prompt=ask) -> bool:
     if not pki.NAME_PATTERN.match(name):
         raise SystemExit("Geçersiz cihaz adı: küçük harf, rakam ve '-', en fazla 32 karakter.")
-    store = Store(store_path)
+    deadline = time.monotonic() + window
+    enroll_key, enroll_cert = pki.issue_enroll_cert(ca_key, ca_cert, enroll_ip)
+    token = secrets.token_urlsafe(32)
+    identity = {"user": worker_user, "group": worker_user, "extra_groups": []} if worker_user else {}
+    child = subprocess.Popen([sys.executable, "-m", "sisyphos_gateway.enroll", "worker"], stdin=subprocess.PIPE,
+                             stdout=subprocess.PIPE, bufsize=0, close_fds=True, **identity)
+    channel = Channel(child.stdout.fileno(), child.stdin.fileno())
     try:
-        if any(device["name"] == name and not device["revoked_at"] for device in store.list_devices()):
-            raise SystemExit(f"'{name}' adında etkin bir cihaz var. Önce iptal edin: sisyphos-pair revoke {name}")
-        deadline = time.monotonic() + window
-
-        def approve(csr):
-            question = f"{name} · anahtar özeti {key_summary(csr)} · onaylıyor musun? [e/H]"
-            if not approve_prompt(question, deadline - time.monotonic()):
-                return None
-            try:
-                cert = pki.issue_device_cert(ca_key, ca_cert, name, csr)
-                store.add_device(name, pki.sha256_hex(cert), format(cert.serial_number, "x"))
-            except Exception as exc:  # the owner must see why, the phone only gets a refusal
-                print(f"Cihaz kaydedilemedi: {exc}", file=sys.stderr)
-                return None
-            return pki.pem(cert) + pki.pem(ca_cert)
-
-        token = secrets.token_urlsafe(32)
-        server = EnrollServer(bind, context, token, approve, ca_pem=pki.pem(ca_cert), window_s=window)
-        host, port = server.address
-        announce({"v": 1, "name": name, "public": public, "lan": lan, "enroll": f"{host}:{port}",
-                  "token": token, "ca_sha256": pki.sha256_hex(ca_cert)})
-        return server.serve() is not None
+        channel.write({"name": name, "db": str(db), "bind": f"{enroll_ip}:{port}", "token": token,
+                       "chain": (pki.pem(enroll_cert) + pki.pem(ca_cert)).decode(),
+                       "key": pki.key_pem(enroll_key).decode(), "ca": pki.pem(ca_cert).decode(), "window": window})
+        first = channel.read(min(10.0, deadline - time.monotonic()))
+        if not first or first.get("type") != "ready":
+            print((first or {}).get("message", "Eşleştirme dinleyicisi başlamadı."), file=sys.stderr)
+            return False
+        announce({"v": 1, "name": name, "public": public, "lan": lan, "enroll": first["address"], "token": token,
+                  "ca_sha256": pki.sha256_hex(ca_cert)})
+        while True:
+            message = channel.read(deadline - time.monotonic())
+            if message is None:
+                print("Süre doldu ya da dinleyici kapandı.", file=sys.stderr)
+                return False
+            kind = message.get("type")
+            if kind == "done":
+                return bool(message.get("enrolled"))
+            if kind == "error":
+                print(message.get("message", "Dinleyici hatası."), file=sys.stderr)
+            elif kind == "csr":
+                channel.write(answer_csr(message, name=name, ca_key=ca_key, ca_cert=ca_cert, deadline=deadline,
+                                         approve_prompt=approve_prompt))
     finally:
-        store.close()
+        if child.poll() is None:
+            child.kill()
+        child.wait()
 
 
 def print_devices(devices: list[dict]) -> None:
@@ -1125,12 +1502,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--state", type=Path, default=DEFAULT_STATE)
     parser.add_argument("--host-env", type=Path, default=DEFAULT_HOST_ENV)
     commands = parser.add_subparsers(dest="command", required=True)
-    init = commands.add_parser("init", help="CA'yı ve sunucu sertifikasını bir kez oluşturur")
-    init.add_argument("--public-ip")
-    init.add_argument("--lan-ip")
+    for command, text in (("init", "CA'yı ve sunucu sertifikasını bir kez oluşturur"),
+                          ("renew-server", "CA'yı koruyarak sunucu sertifikasını yeniler")):
+        sub = commands.add_parser(command, help=text)
+        sub.add_argument("--public-ip")
+        sub.add_argument("--lan-ip")
     add = commands.add_parser("add", help="yeni bir cihazı QR ile eşleştirir")
     add.add_argument("--name", required=True)
-    add.add_argument("--bind", help="eşleştirme dinleyicisi, varsayılan LAN_IP:25567")
+    add.add_argument("--show-json", action="store_true", help="QR içeriğini metin olarak da yazar (test için)")
     commands.add_parser("list", help="cihazları listeler")
     revoke = commands.add_parser("revoke", help="bir cihazı iptal eder")
     revoke.add_argument("name")
@@ -1139,28 +1518,37 @@ def main(argv: list[str] | None = None) -> int:
     if os.geteuid() != 0:
         print("sisyphos-pair root ister: sudo sisyphos-pair ...", file=sys.stderr)
         return 1
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))  # no core file may ever hold the CA key
     env = read_host_env(args.host_env) if args.host_env.exists() else {}
     paths = pki.PkiPaths(args.pki)
     db = args.state / "gateway.sqlite"
     lan_ip = getattr(args, "lan_ip", None) or env.get("LAN_IP", "10.10.10.10")
     public_ip = getattr(args, "public_ip", None) or env.get("PUBLIC_IP")
+    for value in (lan_ip, public_ip):
+        if value:
+            ipaddress.ip_address(value)
 
-    if args.command == "init":
-        if not public_ip:
-            print("PUBLIC_IP yok: --public-ip verin ya da host.env'e yazın.", file=sys.stderr)
-            return 1
-        print("CA özeti (sha256):", run_init(paths, public_ip, lan_ip))
-        return 0
+    if args.command in ("init", "renew-server", "add") and not public_ip:
+        print("PUBLIC_IP yok: --public-ip verin ya da /etc/sisyphos/host.env'e yazın.", file=sys.stderr)
+        return 1
+    try:
+        if args.command == "init":
+            created = pki.init_pki(paths, [public_ip, lan_ip])
+            print("PKI oluşturuldu." if created else "PKI zaten var ve doğrulandı; korundu.")
+            print("CA özeti (sha256):", pki.sha256_hex(pki.load_ca(paths)[1]))
+            return 0
+        if args.command == "renew-server":
+            pki.renew_server_cert(paths, [public_ip, lan_ip])
+            print("Sunucu sertifikası yenilendi. Uygulamak için: sudo systemctl reload sisyphos-edge")
+            return 0
+    except pki.PkiError as exc:
+        print(f"PKI hatası: {exc}", file=sys.stderr)
+        return 1
     if args.command == "add":
-        if not public_ip:
-            print("PUBLIC_IP yok: /etc/sisyphos/host.env'e yazın.", file=sys.stderr)
-            return 1
-        ca_key, ca_cert = pki.load_ca(paths)  # as root
-        context = server_context(paths.server_chain, paths.server_key)  # as root
-        bind = parse_address(args.bind or f"{lan_ip}:{ENROLL_PORT}")
-        drop_privileges()
-        ok = run_add(name=args.name, ca_key=ca_key, ca_cert=ca_cert, context=context, store_path=db, bind=bind,
-                     public=f"{public_ip}:{API_PORT}", lan=f"{lan_ip}:{API_PORT}")
+        ca_key, ca_cert = pki.load_ca(paths)
+        ok = run_add(name=args.name, ca_key=ca_key, ca_cert=ca_cert, enroll_ip=lan_ip, db=db,
+                     public=f"{public_ip}:{API_PORT}", lan=f"{lan_ip}:{API_PORT}", worker_user=SERVICE_USER,
+                     announce=lambda payload: show_qr(payload, with_json=args.show_json))
         print("Eşleştirildi." if ok else "Eşleştirme tamamlanmadı.")
         return 0 if ok else 1
 
@@ -1183,16 +1571,18 @@ if __name__ == "__main__":
     raise SystemExit(main())
 ```
 
+In production the worker is started as `sisyphos`. Its interpreter is `sys.executable`, the release venv's Python under `/opt/sisyphos-gateway/current`, which `sisyphos` can read and execute.
+
 - [ ] **Step 4: Run the tests and the whole suite**
 
-Run: `.venv/bin/pytest -q tests/test_pair.py && .venv/bin/pytest -q`
+Run: `for i in 1 2 3; do .venv/bin/pytest -q tests/test_pair.py | tail -1; done; .venv/bin/pytest -q`
 Expected: all pass.
 
 - [ ] **Step 5: Commit**
 
 ```bash
 git add gateway/sisyphos_gateway/pair.py gateway/tests/test_pair.py gateway/pyproject.toml
-git commit -m "gateway: sisyphos-pair CLI (init, add with QR and owner approval, list, revoke)"
+git commit -m "gateway: sisyphos-pair (root signer, unprivileged listener worker, init, renew-server, list, revoke)"
 ```
 
 ---
@@ -1250,6 +1640,9 @@ def test_every_proxied_location_writes_both_identity_headers():
         assert "proxy_set_header X-Client-Cert $ssl_client_escaped_cert;" in body
     assert "ssl_verify_client on;" in text and "ssl_protocols TLSv1.3;" in text
     assert "underscores_in_headers on" not in text
+    events = next(body for body in locations if "$connection_upgrade" in body)
+    assert "limit_conn perip 8;" in events and "limit_req zone=ws" in events
+    assert "client_header_timeout 10s;" in text
 
 
 @pytest.mark.skipif(NGINX is None, reason="nginx is not installed")
@@ -1280,7 +1673,7 @@ pid @RUN_DIR@/edge.pid;
 error_log @LOG_DIR@/error.log warn;
 
 events {
-    worker_connections 256;
+    worker_connections 1024;
 }
 
 http {
@@ -1297,7 +1690,10 @@ http {
     access_log @LOG_DIR@/access.log edge;
 
     limit_req_zone $binary_remote_addr zone=api:1m rate=20r/s;
+    limit_req_zone $binary_remote_addr zone=ws:1m rate=1r/s;
+    limit_conn_zone $binary_remote_addr zone=perip:1m;
     limit_req_status 429;
+    limit_conn_status 429;
 
     upstream gateway {
         server unix:@GATEWAY_SOCKET@;
@@ -1323,11 +1719,14 @@ http {
         ssl_session_tickets off;
 
         client_max_body_size 1m;
+        client_header_timeout 10s;  # also bounds the TLS handshake (nginx 1.24 has no ssl_handshake_timeout)
         client_body_timeout 30s;
         send_timeout 60s;
         keepalive_timeout 75s;
 
         location = /api/v1/events {
+            limit_req zone=ws burst=10 nodelay;
+            limit_conn perip 8;
             proxy_pass http://gateway;
             proxy_http_version 1.1;
             proxy_set_header X-Client-Verify $ssl_client_verify;
@@ -1422,7 +1821,9 @@ git commit -m "deploy: edge nginx template with mTLS, header overwrite per locat
 **Files:**
 - Test: `gateway/tests/test_edge.py`
 
-This is spec §12 "Nginx (host integration)", run without root. It starts:
+This is spec §12 "Nginx (host integration)", run without root.
+
+A unix socket path must fit in 108 bytes (`sun_path`). nginx refuses a longer one with "too long path in the unix domain socket", and so does `bind()`. pytest's default temporary directories (`/tmp/pytest-of-<user>/…`) are short enough. If a run uses a long `--basetemp`, create the socket directory with `tempfile.mkdtemp(dir="/tmp")` instead. Production uses `/run/sisyphos-gateway/gateway.sock`. It starts:
 - the gateway app on a unix socket, with the in-process fake upstream;
 - the rendered template in nginx on a free loopback port.
 
@@ -1594,11 +1995,16 @@ def test_forged_identity_headers_never_win(stack):
 
 def test_the_websocket_upgrade_reaches_the_event_stream(stack):
     with client(stack, stack["phone"]) as phone:
-        assert phone.post("/api/v1/conversations", json={"title": "edge"}).status_code == 201
+        created = phone.post("/api/v1/conversations", json={"title": "edge"})
+        assert created.status_code == 201
+        conversation_id = created.json()["id"]
+        # creating publishes nothing; renaming publishes conversation.updated (routes/conversations.py)
+        assert phone.patch(f"/api/v1/conversations/{conversation_id}", json={"title": "edge 2"}).status_code == 200
     with connect(f"{stack['wss']}/api/v1/events", ssl=tls(stack, stack["phone"]), open_timeout=10) as ws:
         ws.send(json.dumps({"type": "hello", "data": {"last_seq": 0, "app_version": "edge-test"}}))
         frame = json.loads(ws.recv(timeout=10))
-    assert isinstance(frame.get("seq"), int) and frame["type"]
+    assert frame["type"] == "conversation.updated" and frame["data"]["conversation_id"] == conversation_id
+    assert isinstance(frame["seq"], int)
 
 
 def test_body_limits(stack):
@@ -1653,6 +2059,14 @@ git commit -m "gateway: edge integration test (unprivileged nginx, gateway on a 
 - Create: `deploy/host.env.example`
 - Test: `gateway/tests/test_deploy.py`
 
+**Install model (D10):**
+
+- **Source:** the script installs only what is **committed**. It refuses to run if `gateway/` or `deploy/` has uncommitted changes. It then exports `HEAD` with `git archive` into a temporary directory, so the build never writes root-owned files into the checkout.
+- **One venv per release:** each release gets its own venv at `/opt/sisyphos-gateway/releases/<sha>`. It is built from the lock with `--no-build-isolation` (`setuptools` is pinned in the lock), checked with `pip check` and an import, and marked complete.
+- **Switching:** the script then switches `/opt/sisyphos-gateway/current` atomically.
+- **Rollback:** point `current` back to the previous release and restart.
+- **`host.env`:** read as data. Only `PUBLIC_IP` and `LAN_IP` are taken, and both are validated as IP addresses.
+
 - [ ] **Step 1: Write the failing tests**
 
 ```python
@@ -1662,6 +2076,7 @@ import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+SCRIPT = ROOT / "deploy" / "install-gateway.sh"
 
 
 def unit(name: str) -> dict[str, list[str]]:
@@ -1673,9 +2088,10 @@ def unit(name: str) -> dict[str, list[str]]:
     return values
 
 
-def test_the_gateway_runs_unprivileged_on_its_socket():
+def test_the_gateway_runs_unprivileged_on_its_socket_from_the_current_release():
     gateway = unit("sisyphos-gateway.service")
     assert gateway["User"] == ["sisyphos"] and gateway["Group"] == ["sisyphos"]
+    assert gateway["ExecStart"] == ["/opt/sisyphos-gateway/current/bin/sisyphos-gateway"]
     assert "SISYPHOS_UDS=/run/sisyphos-gateway/gateway.sock" in gateway["Environment"]
     assert "SISYPHOS_CAPABILITIES=/etc/sisyphos/capabilities.yaml" in gateway["Environment"]
     assert gateway["RuntimeDirectoryMode"] == ["0750"] and gateway["StateDirectoryMode"] == ["0700"]
@@ -1684,18 +2100,31 @@ def test_the_gateway_runs_unprivileged_on_its_socket():
 
 
 def test_the_edge_unit_and_the_install_script_agree():
-    script = (ROOT / "deploy" / "install-gateway.sh").read_text()
+    script = SCRIPT.read_text()
     edge = unit("sisyphos-edge.service")
     assert all("/etc/sisyphos/edge/nginx.conf" in line for line in edge["ExecStart"] + edge["ExecStartPre"])
     assert edge["PIDFile"] == ["/run/sisyphos-edge/edge.pid"] and "RUN_DIR=/run/sisyphos-edge" in script
     assert "user www-data sisyphos;" in script  # workers join the gateway's group to open its socket (D2)
     assert "GATEWAY_SOCKET=/run/sisyphos-gateway/gateway.sock" in script
+
+
+def test_the_install_script_treats_host_env_as_data_and_installs_only_committed_code():
+    script = SCRIPT.read_text()
+    assert not re.search(r"(?m)^\s*(source|\.)\s", script)  # host.env is never executed
+    assert "read_ip PUBLIC_IP" in script and "read_ip LAN_IP" in script
+    assert "git -C \"$REPO\" -c safe.directory=\"$REPO\" archive" in script
+    assert "status --porcelain -- gateway deploy" in script
+    assert "--no-build-isolation" in script and "pip\" check" in script
+
+
+def test_the_install_script_never_does_the_cutover():
+    script = SCRIPT.read_text()
     for forbidden in ("ufw ", "docker ", "systemctl enable", "systemctl start"):
-        assert forbidden not in script  # the cutover stays a separate, explicit step
+        assert forbidden not in script
 
 
 def test_the_install_script_is_valid_bash():
-    subprocess.run(["bash", "-n", str(ROOT / "deploy" / "install-gateway.sh")], check=True)
+    subprocess.run(["bash", "-n", str(SCRIPT)], check=True)
 
 
 def test_the_host_env_example_uses_a_documentation_address():
@@ -1703,12 +2132,12 @@ def test_the_host_env_example_uses_a_documentation_address():
     assert "PUBLIC_IP=203.0.113.10" in text and "LAN_IP=10.10.10.10" in text
 
 
-def test_the_lock_pins_every_runtime_dependency():
-    lock = (ROOT / "gateway" / "requirements.lock").read_text()
+def test_the_lock_pins_every_runtime_dependency_and_the_build_backend():
+    lock = (ROOT / "gateway" / "requirements.lock").read_text().replace("_", "-")
     for name in ("fastapi", "uvicorn", "httpx", "cryptography", "segno", "pillow", "pypdf", "pyyaml",
-                 "python-multipart", "websockets"):
-        assert re.search(rf"(?im)^{re.escape(name)}==", lock.replace("_", "-")), name
-    assert not re.search(r"(?im)^(pytest|sisyphos-gateway)\b", lock)
+                 "python-multipart", "websockets", "setuptools"):
+        assert re.search(rf"(?im)^{re.escape(name)}==", lock), name
+    assert not re.search(r"(?im)^(pytest|pip|sisyphos-gateway)\b", lock)
 ```
 
 - [ ] **Step 2: Run them to see them fail**
@@ -1720,16 +2149,18 @@ Expected: FAIL. None of the files exist.
 
 ```bash
 cd /mnt/2tb_ssd/sisyphos/gateway
-.venv/bin/pip freeze --exclude-editable | grep -viE '^(pytest|iniconfig|pluggy|pygments|sisyphos-gateway)[=@ ]' \
-    > requirements.lock
+.venv/bin/pip install --quiet 'setuptools>=69'
+.venv/bin/pip freeze --all --exclude-editable \
+    | grep -viE '^(pip|pytest|iniconfig|pluggy|pygments|sisyphos-gateway)[=@ ]' > requirements.lock
 ```
 
-Expected: one `name==version` line per package. It includes `segno`, `anyio` (a runtime dependency of httpx and starlette) and `uvloop`.
+Expected: one `name==version` line per package, including `setuptools`, `segno`, `anyio` (a runtime dependency of httpx and starlette) and `uvloop`.
 
 - [ ] **Step 4: Write `deploy/host.env.example`**
 
 ```bash
 # Copy to deploy/host.env (git-ignored) and fill in the real public address. Never commit host.env.
+# Read as data by the install script and sisyphos-pair: only PUBLIC_IP and LAN_IP, both IP addresses.
 PUBLIC_IP=203.0.113.10
 LAN_IP=10.10.10.10
 ```
@@ -1751,7 +2182,7 @@ Environment=SISYPHOS_UDS=/run/sisyphos-gateway/gateway.sock
 Environment=SISYPHOS_CAPABILITIES=/etc/sisyphos/capabilities.yaml
 Environment=SISYPHOS_UPSTREAM=http://127.0.0.1:11435
 Environment=SISYPHOS_MODEL_DISK=/mnt/2tb_ssd/gguf_models
-ExecStart=/opt/sisyphos-gateway/venv/bin/sisyphos-gateway
+ExecStart=/opt/sisyphos-gateway/current/bin/sisyphos-gateway
 StateDirectory=sisyphos-gateway
 StateDirectoryMode=0700
 RuntimeDirectory=sisyphos-gateway
@@ -1820,25 +2251,40 @@ WantedBy=multi-user.target
 
 ```bash
 #!/usr/bin/env bash
-# Install or upgrade sisyphos-gateway and its nginx edge (spec §13, P1b D1-D4). From the repository:
+# Install or upgrade sisyphos-gateway and its nginx edge (spec §13, P1b D1-D4, D9-D10). From the repository:
 #   sudo deploy/install-gateway.sh
-# It never touches the firewall, containers or the 25565 listener: the cutover is a separate, explicit step.
+# Installs only the committed tree (git archive of HEAD) into a new release venv, then switches
+# /opt/sisyphos-gateway/current. It never touches the firewall, containers or the 25565 listener:
+# the cutover is a separate, explicit step.
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PREFIX=/opt/sisyphos-gateway
-VENV="$PREFIX/venv"
 ETC=/etc/sisyphos
 STATE=/var/lib/sisyphos-gateway
 
 step() { printf '\n== %s\n' "$*"; }
 die() { printf 'install-gateway: %s\n' "$*" >&2; exit 1; }
 
+read_ip() {  # KEY from deploy/host.env as data, never as shell; must be an IP address
+    local value
+    value="$(grep -E "^$1=" "$REPO/deploy/host.env" | tail -n 1 | cut -d= -f2- | tr -d '"[:space:]')"
+    python3 -c 'import ipaddress, sys; ipaddress.ip_address(sys.argv[1])' "$value" 2>/dev/null \
+        || die "$1 in deploy/host.env is not an IP address"
+    printf '%s' "$value"
+}
+
 [[ $EUID -eq 0 ]] || die "run it with sudo"
 [[ -f "$REPO/deploy/host.env" ]] || die "create deploy/host.env from deploy/host.env.example first"
-# shellcheck source=/dev/null
-source "$REPO/deploy/host.env"
-[[ -n "${PUBLIC_IP:-}" && -n "${LAN_IP:-}" ]] || die "host.env must set PUBLIC_IP and LAN_IP"
+PUBLIC_IP="$(read_ip PUBLIC_IP)"
+LAN_IP="$(read_ip LAN_IP)"
+GIT=(git -C "$REPO" -c safe.directory="$REPO")
+[[ -z "$("${GIT[@]}" status --porcelain -- gateway deploy)" ]] \
+    || die "gateway/ or deploy/ has uncommitted changes; install only a reviewed, committed tree"
+RELEASE="$("${GIT[@]}" rev-parse --short=12 HEAD)"
+SRC="$(mktemp -d)"
+trap 'rm -rf "$SRC"' EXIT
+git -C "$REPO" -c safe.directory="$REPO" archive HEAD gateway deploy | tar -x -C "$SRC"
 
 step "System user"
 if ! id sisyphos >/dev/null 2>&1; then
@@ -1846,26 +2292,34 @@ if ! id sisyphos >/dev/null 2>&1; then
 fi
 
 step "Directories and host settings"
-install -d -m 0755 "$ETC" "$ETC/edge" "$PREFIX"
+install -d -m 0755 "$ETC" "$ETC/edge" "$PREFIX" "$PREFIX/releases"
 install -d -m 0700 -o sisyphos -g sisyphos "$STATE"
-install -m 0600 "$REPO/deploy/host.env" "$ETC/host.env"
-install -m 0644 "$REPO/gateway/capabilities.yaml" "$ETC/capabilities.yaml"
+printf 'PUBLIC_IP=%s\nLAN_IP=%s\n' "$PUBLIC_IP" "$LAN_IP" > "$ETC/host.env.new"
+chmod 0600 "$ETC/host.env.new" && mv "$ETC/host.env.new" "$ETC/host.env"
+install -m 0644 "$SRC/gateway/capabilities.yaml" "$ETC/capabilities.yaml"
 
-step "Python environment (locked versions)"
-[[ -x "$VENV/bin/python" ]] || python3 -m venv "$VENV"
-"$VENV/bin/pip" install --quiet --require-virtualenv -r "$REPO/gateway/requirements.lock"
-"$VENV/bin/pip" install --quiet --require-virtualenv --no-deps --force-reinstall "$REPO/gateway"
-ln -sf "$VENV/bin/sisyphos-pair" /usr/local/sbin/sisyphos-pair
-
-step "PKI"
-if [[ -f "$ETC/pki/device-ca.key" ]]; then
-    echo "The CA already exists; kept."
-else
-    "$VENV/bin/sisyphos-pair" init --public-ip "$PUBLIC_IP" --lan-ip "$LAN_IP"
+step "Release $RELEASE (locked versions)"
+TARGET="$PREFIX/releases/$RELEASE"
+if [[ ! -f "$TARGET/.complete" ]]; then
+    rm -rf "$TARGET"
+    python3 -m venv "$TARGET"
+    "$TARGET/bin/pip" install --quiet --require-virtualenv -r "$SRC/gateway/requirements.lock"
+    "$TARGET/bin/pip" install --quiet --require-virtualenv --no-deps --no-build-isolation "$SRC/gateway"
+    "$TARGET/bin/pip" check
+    "$TARGET/bin/python" -c "import sisyphos_gateway.api, sisyphos_gateway.pair, sisyphos_gateway.edge"
+    touch "$TARGET/.complete"
 fi
+PREVIOUS="$(readlink "$PREFIX/current" 2>/dev/null || true)"
+ln -sfn "releases/$RELEASE" "$PREFIX/current.new"
+mv -T "$PREFIX/current.new" "$PREFIX/current"
+ln -sfn "$PREFIX/current/bin/sisyphos-pair" /usr/local/sbin/sisyphos-pair
+echo "current -> releases/$RELEASE (previous: ${PREVIOUS:-none})"
+
+step "PKI (created once; a broken PKI stops here)"
+"$PREFIX/current/bin/sisyphos-pair" init
 
 step "Edge configuration"
-"$VENV/bin/python" -m sisyphos_gateway.edge --template "$REPO/deploy/edge/nginx.conf.template" \
+"$PREFIX/current/bin/python" -m sisyphos_gateway.edge --template "$SRC/deploy/edge/nginx.conf.template" \
     --out "$ETC/edge/nginx.conf" \
     --set "USER_LINE=user www-data sisyphos;" \
     --set RUN_DIR=/run/sisyphos-edge \
@@ -1879,14 +2333,17 @@ install -d -m 0755 /run/sisyphos-edge /var/log/sisyphos-edge
 nginx -t -q -e /var/log/sisyphos-edge/error.log -c "$ETC/edge/nginx.conf"
 
 step "systemd units"
-install -m 0644 "$REPO/deploy/systemd/sisyphos-gateway.service" "$REPO/deploy/systemd/sisyphos-edge.service" \
+install -m 0644 "$SRC/deploy/systemd/sisyphos-gateway.service" "$SRC/deploy/systemd/sisyphos-edge.service" \
     /etc/systemd/system/
 systemctl daemon-reload
 if systemctl is-active --quiet sisyphos-gateway; then systemctl restart sisyphos-gateway; fi
 if systemctl is-active --quiet sisyphos-edge; then systemctl reload sisyphos-edge; fi
 
-printf '\nInstalled. Gateway not started by this script; see the P1b plan, Task 9.\n'
+printf '\nInstalled release %s. Rollback: point %s/current at the previous release and restart.\n' \
+    "$RELEASE" "$PREFIX"
 ```
+
+`sisyphos-pair init` reads `/etc/sisyphos/host.env`, which the script has just written from the validated values.
 
 - [ ] **Step 8: Run the tests and the whole suite**
 
@@ -1899,7 +2356,7 @@ Expected: all pass.
 chmod 0755 deploy/install-gateway.sh
 git add gateway/requirements.lock deploy/systemd deploy/install-gateway.sh deploy/host.env.example \
     gateway/tests/test_deploy.py
-git commit -m "deploy: locked runtime, hardened gateway and edge units, install script"
+git commit -m "deploy: locked releases, hardened gateway and edge units, install script"
 ```
 
 ---
@@ -1942,10 +2399,12 @@ Expected:
 sudo systemctl enable --now sisyphos-gateway
 ```
 
-- [ ] **Step 3: Claude verifies read-only**
-  - `systemctl status sisyphos-gateway` is `active`.
-  - The journal has no errors.
-  - `ls -l /run/sisyphos-gateway` shows a `sisyphos:sisyphos 0750` directory. As `ika`, the socket cannot be opened (permission denied), which is the point of D2.
+- [ ] **Step 3: Claude verifies read-only (D2 in production, Astra review 8)**
+  - `systemctl status sisyphos-gateway` is `active`, and the journal has no errors.
+  - `stat -c '%U:%G %a' /run/sisyphos-gateway` prints `sisyphos:sisyphos 750`.
+  - As `ika`, `curl --unix-socket /run/sisyphos-gateway/gateway.sock http://x/api/v1/hello` fails with permission denied.
+  - `ss -ltn | grep -c ':11450 '` prints `0`: no TCP listener.
+  - `readlink /opt/sisyphos-gateway/current` names the installed commit.
   - `systemd-analyze security sisyphos-gateway` gives an exposure score. Record the score.
 
 ---
@@ -1984,6 +2443,7 @@ sudo systemctl enable --now sisyphos-edge
 
 - [ ] **Step 5: Claude verifies read-only.**
   - `ss -ltn` shows nginx on `:25565`.
+  - `ps -o user,group,cmd -C nginx` shows the master as `root` and the workers as `www-data sisyphos`.
   - `curl -sk https://10.10.10.10:25565/api/v1/hello` returns the `400 No required SSL certificate` page.
 
 **Rollback**, each line its own command:
@@ -2011,14 +2471,14 @@ The panel and `:11435` are never touched, so they keep working throughout.
 ### Task 11: Live verification
 
 - [ ] **Step 1: Pair a throwaway device without the phone.**
-  - Kağan runs `sudo sisyphos-pair add --name smoke`. The QR and the one-line JSON appear.
-  - Claude runs the client as `ika`:
+  - Kağan runs `sudo sisyphos-pair add --name smoke --show-json`. The QR and the one-line JSON appear.
+  - Claude reads the JSON from the Terminal panel and feeds it to the client as `ika` on **stdin** (a heredoc), never as an argument:
 
     ```bash
-    /opt/sisyphos-gateway/venv/bin/python -m sisyphos_gateway.enroll --payload '<JSON>' --out <scratchpad>/smoke-id
+    /opt/sisyphos-gateway/current/bin/python -m sisyphos_gateway.enroll client --out <scratchpad>/smoke-id
     ```
 
-  - Kağan answers `e`. Expected: "Eşleştirildi."
+  - The terminal shows `smoke · anahtar özeti …`. Kağan answers `e`. Expected: "Eşleştirildi."
 - [ ] **Step 2: LAN.**
 
   ```bash
@@ -2027,7 +2487,10 @@ The panel and `:11435` are never touched, so they keep working throughout.
 
   Expected: `"device": "smoke"`.
 - [ ] **Step 3: Hairpin (spec §15.1).** Run the same request against `https://<PUBLIC_IP>:25565`. Record whether it works. If it does not, the app's endpoint selector uses the LAN address at home, as the spec already plans.
-- [ ] **Step 4: WebSocket.** A Python `websockets` client with the smoke certificate sends `hello{last_seq:0}` and receives frames.
+- [ ] **Step 4: WebSocket.**
+  - Create a conversation with the smoke certificate, then rename it with `PATCH`, so the log has an event.
+  - A Python `websockets` client with the same certificate sends `hello{last_seq:0}` and receives the `conversation.updated` frame.
+  - Delete the conversation afterwards.
 - [ ] **Step 5: From the internet.** Kağan opens `https://<PUBLIC_IP>:25565/` in the phone's browser over mobile data. Expected: a certificate warning, then nginx's 400 page. This proves the port forward and that nothing is served without a certificate.
 - [ ] **Step 6 (optional; Kağan must first confirm AURA is idle): the `on_open` honesty check from the P1a follow-up.**
   - With the router empty, send one message on a small model through the edge.
@@ -2044,8 +2507,8 @@ The panel and `:11435` are never touched, so they keep working throughout.
 
 - [ ] **Step 1: Update the spec.**
   - **§3:** replace the diagram's `127.0.0.1:11450` with the unix socket, and name `sisyphos-edge` (D1, D2). Body limits are 1m and 21m.
-  - **§4.2:** add `GET /ca` and the pinning order (D5); the enrollment response may take up to 120 s while the owner answers.
-  - **§13:** add the installed layout (`/opt/sisyphos-gateway`, `/etc/sisyphos/{pki,edge,host.env,capabilities.yaml}`) and the cutover and rollback commands.
+  - **§4.2:** add `GET /ca` and the pinning order (D5), the 10-minute enrollment certificate and the signer/worker split (D3), and `renew-server` (D9). The enrollment response may take up to 120 s while the owner answers.
+  - **§13:** add the installed layout (`/opt/sisyphos-gateway/{releases,current}`, `/etc/sisyphos/{pki,edge,host.env,capabilities.yaml}`), the release model (D10) and the cutover and rollback commands.
   - **§15:** answer open questions 1 (hairpin) and 6 (root: Kağan runs the commands).
 - [ ] **Step 2: Close the P1a "P1b follow-ups".**
   - The socket replaces 11450 (D2).
@@ -2055,6 +2518,21 @@ The panel and `:11435` are never touched, so they keep working throughout.
 - [ ] **Step 3:** Run the suite, commit, scan for secrets, push. Then merge to `main` only with Kağan's go-ahead.
 
 ---
+
+## Review history
+
+- **2026-12-21, Astra (read-only), plan `623393d`:** architecture approved. Ten findings, all accepted and folded into this version:
+  1. a hard enrollment deadline (D3, Tasks 3–4);
+  2. `host.env` read as data (D10, Task 7);
+  3. the CA signer split from the listener (D3);
+  4. atomic, verified PKI creation and `renew-server` (D9);
+  5. WebSocket limits and a handshake timeout (D11);
+  6. the token never on argv (D8);
+  7. the WebSocket test made to produce an event (Task 6);
+  8. production socket checks (Tasks 9–10);
+  9. one error boundary for CSR parsing (Task 2);
+  10. locked, per-release installs with `pip check` (D10).
+- **Template checked with `nginx -t`** without root, against the spike certificates. This found the 108-byte `sun_path` limit, now noted in Task 6.
 
 ## Self-review
 
