@@ -1,6 +1,7 @@
 """Read web pages for web search without becoming an SSRF proxy (spec §7.1 step 3, §7.3, P2 E2-E5)."""
 
 import asyncio
+import contextlib
 import inspect
 import ipaddress
 import json
@@ -34,11 +35,13 @@ ACCEPT = "text/html,application/xhtml+xml,application/pdf;q=0.9,text/plain;q=0.8
 REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 HTML_TYPES = frozenset({"text/html", "application/xhtml+xml", ""})
 MAX_URL_CHARS = 4096
+EXTRACT_SLOTS = 4
+DNS_SLOTS = 8
+DNS_TIMEOUT_SECONDS = 5.0
+CLEANUP_SECONDS = 2.0
 # Transition ranges that can smuggle an IPv4 address past the checks (E3).
 REFUSED_V6_NETWORKS = tuple(ipaddress.ip_network(n) for n in (
     "2002::/16", "2001::/32", "64:ff9b::/96", "64:ff9b:1::/48"))
-
-_EXTRACT_SLOTS = asyncio.Semaphore(4)
 
 
 class ReadError(Exception):
@@ -62,7 +65,7 @@ def public_address(address) -> bool:
     if address.version == 6:
         if address.ipv4_mapped is not None:
             address = address.ipv4_mapped
-        elif address.scope_id or any(address in network for network in REFUSED_V6_NETWORKS):
+        elif address.scope_id or address.is_site_local or any(address in network for network in REFUSED_V6_NETWORKS):
             return False
     return bool(address.is_global and not (address.is_multicast or address.is_loopback or address.is_link_local
                                            or address.is_unspecified or address.is_reserved or address.is_private))
@@ -72,7 +75,7 @@ async def resolve_host(host: str, port: int) -> list:
     """Default resolver: an IP literal is used as is, a name goes through getaddrinfo (scope ids are refused)."""
     literal = host[1:-1] if host.startswith("[") and host.endswith("]") else host
     if "%" in literal:
-        raise ReadError("address with a scope id")
+        raise PolicyError("address with a scope id")
     try:
         return [ipaddress.ip_address(literal)]
     except ValueError:
@@ -85,11 +88,11 @@ async def resolve_host(host: str, port: int) -> list:
     for info in infos:
         text = str(info[4][0])
         if "%" in text:
-            raise ReadError("address with a scope id")
+            raise PolicyError("address with a scope id")
         try:
             address = ipaddress.ip_address(text)
         except ValueError:
-            raise ReadError("unparseable address") from None
+            raise PolicyError("unparseable address") from None
         if address not in addresses:
             addresses.append(address)
     return addresses
@@ -103,16 +106,27 @@ class GuardedBackend(httpcore.AsyncNetworkBackend):
         self._resolve = resolve or resolve_host
         self._ports = frozenset(ports)
         self._inner = inner or httpcore.AnyIOBackend()
+        self._dns_slots: asyncio.Semaphore | None = None  # created lazily, inside the running loop
+
+    async def _lookup(self, host: str, port: int) -> list:
+        if self._dns_slots is None:
+            self._dns_slots = asyncio.Semaphore(DNS_SLOTS)
+        async with self._dns_slots:
+            try:
+                answer = self._resolve(host, port)
+                return list(await asyncio.wait_for(answer, DNS_TIMEOUT_SECONDS) if inspect.isawaitable(answer)
+                            else answer)
+            except TimeoutError:
+                raise ReadError("name resolution timed out") from None
 
     async def connect_tcp(self, host, port, timeout=None, local_address=None, socket_options=None):
         if port not in self._ports:
-            raise ReadError(f"port {port} is not allowed")
-        answer = self._resolve(host, port)
-        addresses = list(await answer if inspect.isawaitable(answer) else answer)
+            raise PolicyError(f"port {port} is not allowed")
+        addresses = await self._lookup(host, port)
         if not addresses:
             raise ReadError("host has no address")
         if not all(self._allow(address) for address in addresses):
-            raise ReadError("host resolves to an address that is not allowed")
+            raise PolicyError("host resolves to an address that is not allowed")
         last: Exception | None = None
         for address in addresses:
             try:
@@ -123,7 +137,7 @@ class GuardedBackend(httpcore.AsyncNetworkBackend):
         raise last  # type: ignore[misc]  # addresses is non-empty, so a connect error was recorded
 
     async def connect_unix_socket(self, path, timeout=None, socket_options=None):
-        raise ReadError("unix sockets are not allowed")
+        raise PolicyError("unix sockets are not allowed")
 
     async def sleep(self, seconds):
         await self._inner.sleep(seconds)
@@ -204,33 +218,52 @@ async def _write_input(proc: asyncio.subprocess.Process, body: bytes) -> None:
         pass  # the child quit early; its exit status and output tell why
 
 
-async def extract(kind: str, url: str, body: bytes) -> dict:
-    """Run the extractor child (E5). Returns its JSON object; raises ReadError on any failure."""
+async def _cleanup(proc: asyncio.subprocess.Process, writer: asyncio.Task) -> None:
+    """Kill the child, stop feeding it, discard what it still wrote and reap it, all within CLEANUP_SECONDS."""
+    if proc.returncode is None:
+        try:
+            proc.kill()
+        except ProcessLookupError:
+            pass
+    writer.cancel()
+
+    async def drain_and_reap() -> None:
+        while await proc.stdout.read(65536):
+            pass
+        await proc.wait()
+
+    try:
+        await asyncio.wait_for(drain_and_reap(), CLEANUP_SECONDS)
+    except (TimeoutError, OSError):
+        LOG.warning("extractor child did not exit promptly after kill")
+    try:
+        await asyncio.wait_for(proc.wait(), CLEANUP_SECONDS)
+    except TimeoutError:
+        LOG.warning("extractor child could not be reaped")
+
+
+async def extract(kind: str, url: str, body: bytes, slots: asyncio.Semaphore | None = None) -> dict:
+    """Run the extractor child (E5). Returns its JSON object; raises ReadError on any failure.
+
+    `slots` bounds how many children run at once; the Reader owns it (a semaphore belongs to one event loop).
+    """
     env = {"PATH": "/usr/bin:/bin"}
     if os.environ.get(SELFTEST_ENV) == "1":  # only tests set this; the gateway's own environment never does
         env[SELFTEST_ENV] = "1"
-    async with _EXTRACT_SLOTS:
+    async with slots if slots is not None else contextlib.nullcontext():
         proc = await asyncio.create_subprocess_exec(
             sys.executable, "-I", "-m", "sisyphos_gateway.extract", kind, url,
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
             cwd="/", env=env)
+        writer = asyncio.ensure_future(_write_input(proc, body))
         try:
             async with asyncio.timeout(EXTRACT_TIMEOUT_SECONDS):
-                writer = asyncio.ensure_future(_write_input(proc, body))
-                try:
-                    output = await _read_output(proc)
-                finally:
-                    writer.cancel()
+                output = await _read_output(proc)
                 await proc.wait()
         except TimeoutError:
             raise ReadError("extraction timed out") from None
         finally:
-            if proc.returncode is None:
-                try:
-                    proc.kill()
-                except ProcessLookupError:
-                    pass
-            await proc.wait()
+            await _cleanup(proc, writer)
     try:
         result = json.loads(output)
     except ValueError:
@@ -250,6 +283,7 @@ class Reader:
     def __init__(self, *, allow=public_address, ports=ALLOWED_PORTS, resolve=None, timeout=PAGE_TIMEOUT_SECONDS):
         self._ports = frozenset(ports)
         self._timeout = timeout
+        self._extract_slots: asyncio.Semaphore | None = None  # created lazily, inside the running loop
         transport = httpx.AsyncHTTPTransport(trust_env=False, retries=0)
         # httpx has no hook for a network backend, but its transport only calls `self._pool.handle_async_request`,
         # so the pool is replaced. The version pins in requirements.lock keep `_pool` stable, and
@@ -267,20 +301,20 @@ class Reader:
 
     def _check_url(self, url: str) -> None:
         if len(url) > MAX_URL_CHARS:
-            raise ReadError("url is too long")
+            raise PolicyError("url is too long")
         try:
             parsed = httpx.URL(url)
         except httpx.InvalidURL:
-            raise ReadError("invalid url") from None
+            raise PolicyError("invalid url") from None
         if parsed.scheme not in ("http", "https"):
-            raise ReadError("only http and https are allowed")
+            raise PolicyError("only http and https are allowed")
         if not parsed.host:
-            raise ReadError("url has no host")
+            raise PolicyError("url has no host")
         if parsed.userinfo:
-            raise ReadError("credentials in the url")
+            raise PolicyError("credentials in the url")
         port = parsed.port or (443 if parsed.scheme == "https" else 80)
         if port not in self._ports:
-            raise ReadError(f"port {port} is not allowed")
+            raise PolicyError(f"port {port} is not allowed")
 
     async def read(self, url: str) -> Page:
         try:
@@ -290,25 +324,38 @@ class Reader:
             raise ReadError("page timed out") from None
         except httpx.HTTPError as exc:
             raise ReadError(f"fetch failed: {type(exc).__name__}") from None
-        result = await extract(kind, final_url, body)
+        if self._extract_slots is None:
+            self._extract_slots = asyncio.Semaphore(EXTRACT_SLOTS)
+        result = await extract(kind, final_url, body, self._extract_slots)
         title = result.get("title")
         published = result.get("published")
         return Page(url=final_url, title=title if isinstance(title, str) else None,
                     text=result["text"].strip()[:MAX_SOURCE_CHARS],
                     published=published if isinstance(published, str) else None)
 
+    @contextlib.asynccontextmanager
+    async def _stream(self, url: str):
+        try:
+            async with self._client.stream("GET", url) as response:
+                yield response
+        except httpx.InvalidURL:  # httpx rejects e.g. "http:evil.test" when it builds the request
+            raise PolicyError("invalid url") from None
+
     async def _fetch(self, url: str) -> tuple[str, str, bytes]:
         current = url
         for hops in range(MAX_REDIRECTS + 1):
             self._check_url(current)
-            async with self._client.stream("GET", current) as response:
+            async with self._stream(current) as response:
                 if response.status_code in REDIRECT_STATUSES:
                     if hops == MAX_REDIRECTS:
                         raise ReadError("too many redirects")
                     location = response.headers.get("location", "").strip()
                     if not location or any(ord(c) <= 0x20 or ord(c) == 0x7F or c == "\\" for c in location):
-                        raise ReadError("unusable redirect location")
-                    current = urljoin(current, location)
+                        raise PolicyError("unusable redirect location")
+                    try:
+                        current = urljoin(current, location)
+                    except ValueError:
+                        raise PolicyError("unusable redirect location") from None
                     continue
                 if response.status_code != 200:
                     raise ReadError(f"status {response.status_code}")

@@ -1,6 +1,7 @@
 import asyncio
 import gzip
 import ipaddress
+import platform
 import socket
 import threading
 import time
@@ -11,7 +12,8 @@ import httpcore
 import pytest
 
 from sisyphos_gateway import reader
-from sisyphos_gateway.reader import GuardedBackend, Reader, ReadError, public_address
+from sisyphos_gateway import extract as extract_module
+from sisyphos_gateway.reader import GuardedBackend, PolicyError, Reader, ReadError, public_address
 
 pytestmark = pytest.mark.anyio
 
@@ -143,7 +145,7 @@ async def read(site: Site, path: str, **kwargs):
 @pytest.mark.parametrize("text", [
     "127.0.0.1", "10.1.2.3", "172.16.0.1", "192.168.1.1", "100.64.0.1", "169.254.169.254", "::1", "fe80::1",
     "fd00::1", "224.0.0.1", "239.255.255.250", "ff02::1", "ff0e::1", "::ffff:127.0.0.1", "0.0.0.0", "240.0.0.1",
-    "2002:7f00:1::", "2001::1", "64:ff9b::7f00:1"])
+    "2002:7f00:1::", "2001::1", "64:ff9b::7f00:1", "fec0::1"])
 def test_non_public_addresses_are_refused(text):
     assert public_address(ipaddress.ip_address(text)) is False
 
@@ -464,3 +466,177 @@ async def test_every_read_opens_a_new_connection(site):
     await client.read(site.url("/a"))
     await client.aclose()
     assert site.connections == 2
+
+
+# 15. seccomp sandbox in the extractor child
+
+X86_ONLY = pytest.mark.skipif(platform.machine() != "x86_64", reason="the seccomp filter is x86_64 only")
+
+
+def test_the_seccomp_program_has_the_exact_layout():
+    program = extract_module.seccomp_program()
+    assert program[0] == (0x20, 0, 0, 4)                          # load arch
+    assert program[1] == (0x15, 1, 0, 0xC000003E)                 # AUDIT_ARCH_X86_64 else fall into the kill
+    assert program[2] == (0x06, 0, 0, 0x80000000)                 # SECCOMP_RET_KILL_PROCESS
+    assert program[3] == (0x20, 0, 0, 0)                          # load nr
+    assert program[4] == (0x35, 4, 0, 0x40000000)                 # x32 -> deny
+    assert [item[3] for item in program[5:8]] == [41, 53, 425]    # socket, socketpair, io_uring_setup
+    assert program[8] == (0x06, 0, 0, 0x7FFF0000)                 # allow
+    assert program[9] == (0x06, 0, 0, 0x00050001)                 # ERRNO | EPERM
+    for index in (4, 5, 6, 7):  # every deny jump lands on the last instruction
+        assert index + 1 + program[index][1] == 9
+
+
+@X86_ONLY
+async def test_the_child_cannot_open_a_socket_even_through_the_c_module(monkeypatch):
+    monkeypatch.setenv("SISYPHOS_EXTRACT_SELFTEST", "1")
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(1)
+    listener.settimeout(0.5)
+    try:
+        result = await reader.extract("selftest-seccomp", str(listener.getsockname()[1]), b"")
+        assert result["text"] == "socket=errno1 socketpair=errno1 seccomp=2"  # EPERM, filter mode active
+        with pytest.raises(socket.timeout):
+            listener.accept()  # nothing connected
+    finally:
+        listener.close()
+
+
+@X86_ONLY
+def test_a_failing_prctl_makes_the_child_exit_with_sandbox_failed(monkeypatch, capsys):
+    def broken():
+        raise OSError(1, "no")
+
+    monkeypatch.setattr(extract_module, "install_seccomp", broken)
+    assert extract_module.main(["text", "http://x.invalid/"]) == 1
+    assert '"sandbox_failed"' in capsys.readouterr().out
+
+
+# 16. bounded cleanup
+
+async def test_a_flooding_child_is_cut_off_and_reaped(monkeypatch):
+    monkeypatch.setenv("SISYPHOS_EXTRACT_SELFTEST", "1")
+    procs = []
+    real = asyncio.create_subprocess_exec
+
+    async def spy(*args, **kwargs):
+        procs.append(await real(*args, **kwargs))
+        return procs[-1]
+
+    monkeypatch.setattr(reader.asyncio, "create_subprocess_exec", spy)
+    started = time.monotonic()
+    with pytest.raises(ReadError, match="too large"):
+        await reader.extract("selftest-flood", "", b"")
+    assert time.monotonic() - started < 5
+    assert procs and procs[0].returncode is not None  # reaped, not left as a zombie
+
+
+async def test_a_timed_out_child_is_reaped(monkeypatch):
+    monkeypatch.setenv("SISYPHOS_EXTRACT_SELFTEST", "1")
+    monkeypatch.setattr(reader, "EXTRACT_TIMEOUT_SECONDS", 0.5)
+    procs = []
+    real = asyncio.create_subprocess_exec
+
+    async def spy(*args, **kwargs):
+        procs.append(await real(*args, **kwargs))
+        return procs[-1]
+
+    monkeypatch.setattr(reader.asyncio, "create_subprocess_exec", spy)
+    with pytest.raises(ReadError):
+        await reader.extract("selftest-sleep", "", b"")
+    assert procs[0].returncode is not None
+
+
+# 17. PolicyError versus plain ReadError
+
+@pytest.mark.parametrize("url", [
+    "ftp://127.0.0.1/x", "file:///etc/passwd", "http://user:pw@127.0.0.1:{port}/", "http://127.0.0.1:{other}/",
+    "http:///nohost", "http://[::1", "javascript:alert(1)", "http:evil.test", "http://127.0.0.1:{port}/" + "a" * 5000])
+async def test_policy_refusals_raise_policy_error(site, url):
+    client = open_reader(site)
+    with pytest.raises(PolicyError):
+        await client.read(url.format(port=site.port, other=site.port + 1))
+    await client.aclose()
+
+
+@pytest.mark.parametrize("location", [
+    "file:///etc/passwd", "http:evil.test", "javascript:alert(1)", "http://127.0.0.1:{other}/x",
+    "http://user:pw@127.0.0.1:{port}/", "http://127.0.0.1:{port}/a b", ""])
+async def test_unusable_redirects_raise_policy_error(site, location):
+    site.routes["/r"] = (302, {"Location": location.format(port=site.port, other=site.port + 1)}, b"")
+    with pytest.raises(PolicyError):
+        await read(site, "/r")
+
+
+async def test_address_and_resolver_refusals_raise_policy_error(site):
+    client = Reader(ports={site.port}, resolve=lambda host, port: [LOOPBACK])
+    with pytest.raises(PolicyError):
+        await client.read(f"http://evil.example:{site.port}/")
+    await client.aclose()
+    with pytest.raises(PolicyError):
+        await reader.resolve_host("fe80::1%eth0", 80)
+    with pytest.raises(PolicyError):
+        await GuardedBackend(ports={80}).connect_unix_socket("/var/run/docker.sock")
+    with pytest.raises(PolicyError):
+        await GuardedBackend(ports={80}).connect_tcp("x.example", 8080)
+
+
+async def test_fetch_failures_are_plain_read_errors(site):
+    site.routes["/missing"] = (404, {}, b"")
+    site.routes["/img"] = (200, {"Content-Type": "image/png"}, b"0" * 500)
+    for path in ("/missing", "/img"):
+        with pytest.raises(ReadError) as caught:
+            await read(site, path)
+        assert not isinstance(caught.value, PolicyError)
+    with pytest.raises(ReadError) as caught:  # a connection refused on an allowed port is a fetch failure
+        await Reader(allow=ALLOW_ALL, ports={1}).read("http://127.0.0.1:1/")
+    assert not isinstance(caught.value, PolicyError)
+
+
+# 18. per-instance semaphores and bounded DNS
+
+async def test_the_extractor_semaphore_belongs_to_the_reader(site):
+    assert not hasattr(reader, "_EXTRACT_SLOTS")
+    site.html("/a")
+    client = open_reader(site)
+    assert client._extract_slots is None
+    await client.read(site.url("/a"))
+    assert isinstance(client._extract_slots, asyncio.Semaphore)
+    await client.aclose()
+    assert open_reader(site)._extract_slots is None
+
+
+async def test_a_dns_timeout_is_a_plain_read_error(monkeypatch):
+    monkeypatch.setattr(reader, "DNS_TIMEOUT_SECONDS", 0.2)
+
+    async def stuck(host, port):
+        await asyncio.sleep(30)
+
+    backend = GuardedBackend(resolve=stuck, ports={80}, inner=RecordingBackend())
+    started = time.monotonic()
+    with pytest.raises(ReadError) as caught:
+        await backend.connect_tcp("slow.example", 80)
+    assert not isinstance(caught.value, PolicyError)
+    assert time.monotonic() - started < 2
+
+
+async def test_dns_lookups_are_limited_to_eight_at_once():
+    running = peak = 0
+
+    async def resolve(host, port):
+        nonlocal running, peak
+        running += 1
+        peak = max(peak, running)
+        await asyncio.sleep(0.05)
+        running -= 1
+        return [ipaddress.ip_address("1.1.1.1")]
+
+    backend = GuardedBackend(resolve=resolve, ports={80}, inner=RecordingBackend())
+
+    async def one():
+        with pytest.raises(httpcore.ConnectError):
+            await backend.connect_tcp("many.example", 80)
+
+    await asyncio.gather(*(one() for _ in range(20)))
+    assert peak == 8

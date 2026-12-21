@@ -5,10 +5,17 @@ line: `{"title", "text", "published"}`, or `{"error": "<code>"}` with exit statu
 are applied before pypdf or trafilatura are imported, so a hostile document can neither exhaust the gateway nor
 reach the network through a parser library. Nothing here imports httpx, and trafilatura's fetch helpers are never
 called.
+
+Network denial has two layers. The real one, on x86_64 Linux, is a seccomp-BPF filter that makes `socket`,
+`socketpair` and `io_uring_setup` fail with EPERM (and kills the process on any other architecture or x32 ABI), so
+not even C code or `_socket.socket` can open a socket. The second layer is a Python-level patch of the `socket`
+module, which is all there is on other architectures (the filter is skipped there) and stays as defence in depth.
+If the filter cannot be installed on x86_64 the child exits with `sandbox_failed` (fail closed).
 """
 
 import json
 import os
+import platform
 import socket
 import sys
 import time
@@ -17,7 +24,25 @@ MAX_SOURCE_CHARS = 12_000
 MAX_PDF_PAGES = 50
 SELFTEST_ENV = "SISYPHOS_EXTRACT_SELFTEST"
 KINDS = ("html", "pdf", "text")
-SELFTEST_KINDS = ("selftest-network", "selftest-sleep")
+SELFTEST_KINDS = ("selftest-network", "selftest-sleep", "selftest-seccomp", "selftest-flood")
+
+# seccomp (linux/seccomp.h, linux/filter.h, linux/audit.h); the filter is for x86_64 only.
+PR_SET_NO_NEW_PRIVS = 38
+PR_SET_SECCOMP = 22
+SECCOMP_MODE_FILTER = 2
+AUDIT_ARCH_X86_64 = 0xC000003E
+SECCOMP_RET_KILL_PROCESS = 0x80000000
+SECCOMP_RET_ERRNO = 0x00050000
+SECCOMP_RET_ALLOW = 0x7FFF0000
+EPERM = 1
+X32_SYSCALL_BIT = 0x40000000
+SYS_SOCKET, SYS_SOCKETPAIR, SYS_IO_URING_SETUP = 41, 53, 425
+BPF_LD_W_ABS = 0x20   # BPF_LD | BPF_W | BPF_ABS
+BPF_JEQ_K = 0x15      # BPF_JMP | BPF_JEQ | BPF_K
+BPF_JGE_K = 0x35      # BPF_JMP | BPF_JGE | BPF_K
+BPF_RET_K = 0x06      # BPF_RET | BPF_K
+SECCOMP_DATA_NR = 0   # struct seccomp_data { int nr; __u32 arch; ... }
+SECCOMP_DATA_ARCH = 4
 
 
 def apply_limits() -> None:
@@ -26,6 +51,50 @@ def apply_limits() -> None:
     resource.setrlimit(resource.RLIMIT_CPU, (10, 10))
     resource.setrlimit(resource.RLIMIT_NOFILE, (32, 32))
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+
+
+def seccomp_program() -> list[tuple[int, int, int, int]]:
+    """The BPF program as (code, jt, jf, k) tuples; jump offsets count instructions after the jumping one."""
+    deny = SECCOMP_RET_ERRNO | EPERM
+    return [
+        (BPF_LD_W_ABS, 0, 0, SECCOMP_DATA_ARCH),
+        (BPF_JEQ_K, 1, 0, AUDIT_ARCH_X86_64),          # right architecture: skip the kill
+        (BPF_RET_K, 0, 0, SECCOMP_RET_KILL_PROCESS),
+        (BPF_LD_W_ABS, 0, 0, SECCOMP_DATA_NR),
+        (BPF_JGE_K, 4, 0, X32_SYSCALL_BIT),            # x32 ABI numbers: deny
+        (BPF_JEQ_K, 3, 0, SYS_SOCKET),
+        (BPF_JEQ_K, 2, 0, SYS_SOCKETPAIR),
+        (BPF_JEQ_K, 1, 0, SYS_IO_URING_SETUP),
+        (BPF_RET_K, 0, 0, SECCOMP_RET_ALLOW),
+        (BPF_RET_K, 0, 0, deny),
+    ]
+
+
+def install_seccomp() -> bool:
+    """Install the network-denial filter. Returns False when skipped (not x86_64); raises OSError on failure."""
+    if platform.machine() != "x86_64":
+        return False
+    import ctypes
+
+    class SockFilter(ctypes.Structure):  # struct sock_filter
+        _fields_ = [("code", ctypes.c_uint16), ("jt", ctypes.c_uint8), ("jf", ctypes.c_uint8),
+                    ("k", ctypes.c_uint32)]
+
+    class SockFprog(ctypes.Structure):  # struct sock_fprog
+        _fields_ = [("len", ctypes.c_uint16), ("filter", ctypes.POINTER(SockFilter))]
+
+    program = seccomp_program()
+    filters = (SockFilter * len(program))(*(SockFilter(*item) for item in program))
+    fprog = SockFprog(len(program), ctypes.cast(filters, ctypes.POINTER(SockFilter)))
+    libc = ctypes.CDLL(None, use_errno=True)
+    libc.prctl.restype = ctypes.c_int
+    no_args = [ctypes.c_ulong(0)] * 3
+    if libc.prctl(ctypes.c_int(PR_SET_NO_NEW_PRIVS), ctypes.c_ulong(1), *no_args) != 0:
+        raise OSError(ctypes.get_errno(), "PR_SET_NO_NEW_PRIVS failed")
+    if libc.prctl(ctypes.c_int(PR_SET_SECCOMP), ctypes.c_ulong(SECCOMP_MODE_FILTER),
+                  ctypes.c_void_p(ctypes.addressof(fprog)), ctypes.c_ulong(0), ctypes.c_ulong(0)) != 0:
+        raise OSError(ctypes.get_errno(), "PR_SET_SECCOMP failed")
+    return True
 
 
 class _BlockedSocket(socket.socket):
@@ -70,6 +139,32 @@ def _html(body: bytes, url: str) -> dict:
 
 
 def _selftest(kind: str, argument: str) -> dict:
+    if kind == "selftest-flood":  # writes without end and never exits: the parent must cut it off and reap us
+        chunk = b"x" * 65536
+        while True:
+            sys.stdout.buffer.write(chunk)
+            sys.stdout.buffer.flush()
+    if kind == "selftest-seccomp":  # the C-level socket calls, which the Python patch does not cover
+        import _socket
+        parts = []
+        for name, call in (("socket", lambda: _socket.socket(_socket.AF_INET, _socket.SOCK_STREAM)),
+                           ("socketpair", lambda: _socket.socketpair())):
+            try:
+                opened = call()
+            except OSError as exc:
+                parts.append(f"{name}=errno{exc.errno}")
+            else:
+                parts.append(f"{name}=open")
+                if name == "socket":
+                    try:
+                        opened.settimeout(2)
+                        opened.connect(("127.0.0.1", int(argument)))
+                        parts.append("connected")
+                    except OSError:
+                        pass
+        with open("/proc/self/status") as status:
+            mode = next((line.split()[1] for line in status if line.startswith("Seccomp:")), "?")
+        return {"title": None, "text": " ".join(parts) + f" seccomp={mode}", "published": None}
     if kind == "selftest-sleep":
         time.sleep(60)
         return {"title": None, "text": "slept", "published": None}
@@ -98,7 +193,13 @@ def run(kind: str, url: str, body: bytes) -> dict:
 
 
 def main(argv: list[str]) -> int:
-    apply_limits()
+    try:
+        apply_limits()
+        install_seccomp()
+    except Exception:  # fail closed: without the sandbox no page is parsed
+        sys.stdout.write(json.dumps({"error": "sandbox_failed"}) + "\n")
+        sys.stdout.flush()
+        return 1
     disable_network()
     try:
         if len(argv) != 2:
