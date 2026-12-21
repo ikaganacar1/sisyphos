@@ -212,3 +212,16 @@ def test_database_refuses_second_open_alert(store):
     with store.transaction():
         assert store.open_alert("r", "s", "warning", "t", "b") is None
     assert len(store.open_alerts()) == 1
+
+
+def test_request_hash_and_finish_reason_round_trip(store):
+    conversation = store.create_conversation()
+    message = store.add_message(conversation["id"], "user", "a", device_id="d1", client_msg_id="m-0001",
+                                request_hash="abc")
+    assert store.get_message(message["id"])["request_hash"] == "abc"
+    assistant = store.add_message(conversation["id"], "assistant", "", status="pending")
+    run = store.create_run(conversation_id=conversation["id"], user_message_id=message["id"],
+                           assistant_message_id=assistant["id"], model="m", web=False)
+    assert store.get_run(run["id"])["finish_reason"] is None
+    store.update_run(run["id"], finish_reason="length")
+    assert store.get_run(run["id"])["finish_reason"] == "length"

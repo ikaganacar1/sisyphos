@@ -2,15 +2,16 @@
 
 import json
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 
 import httpx
 
 LOG = logging.getLogger(__name__)
 
-# One vocabulary for REST and `model.state` events: queued | loading | ready | unloading | unloaded | failed.
+# One vocabulary for REST: loading | ready | unloading | unloaded | unknown (`model.state` events add failed).
 STATE_ALIASES = {"running": "ready", "starting": "loading", "stopping": "unloading",
                  "stopped": "unloaded", "shutdown": "unloaded"}
+KNOWN_STATES = {"loading", "ready", "unloading", "unloaded"}  # anything else is reported as "unknown"
 # The phone only ever sees these; raw panel/llama-swap text is logged, never forwarded.
 MESSAGES = {
     "upstream_unreachable": "Model sunucusuna ulaşılamıyor.",
@@ -37,7 +38,8 @@ class UpstreamError(Exception):
 
 def state_value(value) -> str:
     state = str(value.get("value", "unknown")) if isinstance(value, dict) else str(value)
-    return STATE_ALIASES.get(state, state)
+    state = STATE_ALIASES.get(state, state)
+    return state if state in KNOWN_STATES else "unknown"
 
 
 def fail(code: str, raw: str = "", status: int | None = None) -> UpstreamError:
@@ -105,12 +107,14 @@ class Upstream:
         if response.status_code >= 400:
             raise fail("model_action_failed", response.text, response.status_code)
 
-    async def chat_stream(self, payload: dict, info: dict) -> AsyncIterator[str]:
+    async def chat_stream(self, payload: dict, info: dict,
+                          on_open: Callable[[], None] | None = None) -> AsyncIterator[str]:
         """Yield the answer's content pieces of a streamed chat completion.
 
         Fills `info` with `usage` (may stay None), `finish_reason` and `reasoning` (whether thinking
         text was seen). Raises UpstreamError("stream_interrupted") if the stream ends without
-        `[DONE]` or a finish_reason.
+        `[DONE]` or a finish_reason, or sends a `data:` line that is not JSON. `on_open` is called once,
+        right after the status check passes and before any chunk is parsed.
         """
         body = {**payload, "stream": True, "stream_options": {"include_usage": True}}
         info.update(usage=None, finish_reason=None, reasoning=False)
@@ -122,17 +126,21 @@ class Upstream:
                     text = (await response.aread()).decode(errors="replace")
                     raise classify(response.status_code, response.headers, text)
                 opened = True
+                if on_open is not None:
+                    on_open()
                 async for line in response.aiter_lines():
                     if not line.startswith("data:"):
                         continue
                     data = line[5:].strip()
+                    if not data:
+                        continue
                     if data == "[DONE]":
                         finished = True
                         break
                     try:
                         chunk = json.loads(data)
                     except ValueError:
-                        continue
+                        raise fail("stream_interrupted", f"invalid chunk: {data}") from None
                     if not isinstance(chunk, dict):
                         continue
                     if chunk.get("error"):

@@ -147,7 +147,7 @@ async def test_non_dict_json_lines_are_ignored():
 @pytest.mark.parametrize("raw,expected", [
     ("running", "ready"), ("ready", "ready"), ("starting", "loading"), ("loading", "loading"),
     ("stopping", "unloading"), ("stopped", "unloaded"), ("shutdown", "unloaded"),
-    ("unloaded", "unloaded"), ("weird", "weird")])
+    ("unloaded", "unloaded"), ("weird", "unknown"), ("failed", "unknown"), ("unknown", "unknown")])
 def test_state_vocabulary_is_normalised(raw, expected):
     assert state_value(raw) == expected
     assert state_value({"value": raw}) == expected
@@ -241,3 +241,41 @@ def test_raw_text_is_logged_truncated(caplog):
     with caplog.at_level("WARNING"):
         classify(500, httpx.Headers(), "x" * 900)
     assert any("x" * 500 in r.getMessage() and "x" * 501 not in r.getMessage() for r in caplog.records)
+
+
+@pytest.mark.anyio
+async def test_garbage_data_line_is_a_stream_interruption():
+    body = (b'data: {"choices":[{"delta":{"content":"Hi"}}]}\n\n'
+            b"data: {oops\n\n"
+            b"data: [DONE]\n\n")
+
+    def handler(request):
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=body)
+
+    client = Upstream("http://panel", transport=httpx.MockTransport(handler))
+    pieces = []
+    with pytest.raises(UpstreamError) as error:
+        async for piece in client.chat_stream(CHAT, {}):
+            pieces.append(piece)
+    await client.aclose()
+    assert pieces == ["Hi"] and error.value.code == "stream_interrupted"
+    assert error.value.message == "Model akışı yarıda kesildi."
+
+
+@pytest.mark.anyio
+async def test_on_open_is_called_once_before_any_chunk_and_not_on_http_errors():
+    seen = []
+    body = b'data: {"choices":[{"delta":{"content":"Hi"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n'
+    client = Upstream("http://panel", transport=httpx.MockTransport(
+        lambda request: httpx.Response(200, headers={"content-type": "text/event-stream"}, content=body)))
+    async for piece in client.chat_stream(CHAT, {}, on_open=lambda: seen.append("open")):
+        seen.append(piece)
+    await client.aclose()
+    assert seen == ["open", "Hi"]
+
+    failing = Upstream("http://panel", transport=httpx.MockTransport(lambda request: httpx.Response(500, text="x")))
+    with pytest.raises(UpstreamError):
+        async for _ in failing.chat_stream(CHAT, {}, on_open=lambda: seen.append("never")):
+            pass
+    await failing.aclose()
+    assert "never" not in seen

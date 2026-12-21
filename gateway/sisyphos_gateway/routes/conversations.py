@@ -3,6 +3,7 @@ from pydantic import BaseModel, Field
 
 from ..deps import app_state, current_device
 from ..errors import ApiError
+from ..runs import request_hash
 
 router = APIRouter()
 PAGE = 50
@@ -20,6 +21,7 @@ def conversation_view(conversation: dict) -> dict:
 def message_view(message: dict, run: dict | None = None) -> dict:
     view = {key: message[key] for key in ("id", "role", "text", "model", "status", "sources", "attachments",
                                           "created_at")}
+    view["text_length"] = len(message["text"])
     failed = (run is not None and message["role"] == "assistant" and run["state"] in ("error", "cancelled")
               and run["error_code"])
     view["run_id"] = run["id"] if run else None
@@ -78,6 +80,8 @@ async def patch_conversation(conversation_id: str, body: ConversationIn, state=D
         raise ApiError(422, "empty_patch", "Değiştirilecek bir alan yok.")
     await require_model(state, body.model)
     conversation = state.store.update_conversation(conversation_id, title=body.title, model=body.model)
+    if conversation is None:  # deleted while the model check awaited
+        raise ApiError(404, "conversation_not_found", "Sohbet bulunamadı.")
     state.bus.publish("conversation.updated", {"conversation_id": conversation_id})
     return conversation_view(conversation)
 
@@ -92,7 +96,7 @@ async def delete_conversation(conversation_id: str, state=Depends(app_state), _=
 
 class MessageIn(BaseModel):
     client_msg_id: str = Field(min_length=8, max_length=64)
-    text: str = Field(min_length=1, max_length=32_000)
+    text: str = Field(max_length=32_000)  # emptiness is checked by the route: one code (empty_message)
     model: str | None = Field(None, min_length=1, max_length=128)
     web: bool = False
     attachments: list[str] = Field(default_factory=list, max_length=8)
@@ -101,7 +105,8 @@ class MessageIn(BaseModel):
 @router.post("/conversations/{conversation_id}/messages", status_code=202)
 async def post_message(conversation_id: str, body: MessageIn, state=Depends(app_state),
                        device: dict = Depends(current_device)):
-    replayed = state.runs.replay(conversation_id, device, body.client_msg_id, body.text)  # before any other check
+    fingerprint = request_hash(conversation_id, body.text, body.model, body.web, body.attachments)
+    replayed = state.runs.replay(conversation_id, device, body.client_msg_id, fingerprint)  # before any other check
     if replayed:
         return replayed
     conversation = existing(state, conversation_id)

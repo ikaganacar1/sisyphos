@@ -24,6 +24,8 @@ class FakeUpstream:
         self.reply = ["Mer", "haba", "!"]
         self.cut_after: int | None = None  # end the stream after this many content pieces, with no finish
         self.delay = 0.0
+        self.finish_reason = "stop"
+        self.garbage_after: int | None = None  # emit one non-JSON data line after this many content pieces
         self.busy_times = 0
         self.fail_with: tuple[int, str] | None = None
         self.online = True
@@ -95,10 +97,14 @@ class FakeUpstream:
                 for index, piece in enumerate(self.reply):
                     if self.cut_after is not None and index == self.cut_after:
                         return
+                    if self.garbage_after is not None and index == self.garbage_after:
+                        yield "data: {not json\n\n"
                     if self.delay:
                         await asyncio.sleep(self.delay)
                     yield sse({"choices": [{"delta": {"content": piece}}]})
-                yield sse({"choices": [{"delta": {}, "finish_reason": "stop"}]})
+                if self.garbage_after is not None and self.garbage_after >= len(self.reply):
+                    yield "data: {not json\n\n"
+                yield sse({"choices": [{"delta": {}, "finish_reason": self.finish_reason}]})
                 yield sse({"choices": [], "usage": {"prompt_tokens": 10, "completion_tokens": len(self.reply)}})
                 yield "data: [DONE]\n\n"
 

@@ -260,7 +260,7 @@ def run_deltas(ctx, run_id):
 
 
 def test_cancel_mid_stream_flushes_buffered_text(client, device, ctx):
-    async def endless(payload, info):  # the in-process fake cannot stream incrementally, so stall by hand
+    async def endless(payload, info, on_open=None):  # the in-process fake cannot stream incrementally, so stall by hand
         for piece in ("Mer", "ha", "ba"):
             yield piece
         await asyncio.sleep(30)
@@ -583,3 +583,252 @@ def test_photo_switch_status_is_published_at_submit_time(client, device, fake, c
     client.post(f"/api/v1/runs/{first['run_id']}/cancel", headers=headers)
     client.post(f"/api/v1/runs/{second['run_id']}/cancel", headers=headers)
     wait_run(client, headers, second["run_id"])
+
+
+# Contract review: offsets, durable deltas, fingerprint, ready/failed, finish_reason
+
+TURKISH = ["Şu ", "🙂", " çok güzel", " 🙂🙂"]
+
+
+def deltas_of(ctx, run_id):
+    return [e["data"] for e in events_of(ctx, "run.delta") if e["data"]["run_id"] == run_id]
+
+
+def test_delta_offsets_are_contiguous_in_code_points(client, device, ctx, fake):
+    fake.reply = TURKISH
+    headers = device["headers"]
+    conversation = new_conversation(client, headers)
+    ids = send(client, headers, conversation["id"]).json()
+    run = wait_run(client, headers, ids["run_id"])
+    deltas = deltas_of(ctx, ids["run_id"])
+    assert deltas
+    expected = 0
+    for delta in deltas:
+        assert set(delta) == {"run_id", "assistant_message_id", "offset", "text"}
+        assert delta["offset"] == expected
+        expected += len(delta["text"])
+    text = "".join(TURKISH)
+    assert "".join(d["text"] for d in deltas) == text
+    assert run["text_so_far"] == text and run["text_length"] == len(text) != len(text.encode())
+    detail = client.get(f"/api/v1/conversations/{conversation['id']}", headers=headers).json()
+    assistant = detail["messages"][-1]
+    assert assistant["text_length"] == len(assistant["text"]) == len(text)
+
+
+def test_offsets_continue_across_several_flushes(client, device, ctx, monkeypatch):
+    monkeypatch.setattr("sisyphos_gateway.runs.FLUSH_SECONDS", 0.0)
+
+    async def pieces(payload, info, on_open=None):
+        info.update(usage=None, finish_reason="stop", reasoning=False)
+        for piece in TURKISH:
+            yield piece
+
+    ctx.runs._upstream.chat_stream = pieces
+    headers = device["headers"]
+    conversation = new_conversation(client, headers)
+    ids = send(client, headers, conversation["id"]).json()
+    wait_run(client, headers, ids["run_id"])
+    deltas = deltas_of(ctx, ids["run_id"])
+    assert [d["text"] for d in deltas] == TURKISH
+    assert [d["offset"] for d in deltas] == [0, 3, 4, 14]
+
+
+def test_persisted_text_equals_published_deltas_at_every_flush(client, device, ctx, monkeypatch):
+    monkeypatch.setattr("sisyphos_gateway.runs.FLUSH_SECONDS", 0.0)
+    samples = []
+    original = ctx.bus.deliver
+
+    def sampling_deliver(event):
+        if event["type"] == "run.delta":
+            data = event["data"]
+            stored = ctx.store.get_message(data["assistant_message_id"])["text"]
+            logged = "".join(e["data"]["text"] for e in ctx.store.events_after(0)
+                             if e["type"] == "run.delta" and e["data"]["run_id"] == data["run_id"])
+            samples.append((stored, logged))
+        return original(event)
+
+    ctx.bus.deliver = sampling_deliver
+
+    async def pieces(payload, info, on_open=None):
+        info.update(usage=None, finish_reason="stop", reasoning=False)
+        for piece in TURKISH:
+            yield piece
+
+    ctx.runs._upstream.chat_stream = pieces
+    headers = device["headers"]
+    conversation = new_conversation(client, headers)
+    ids = send(client, headers, conversation["id"]).json()
+    wait_run(client, headers, ids["run_id"])
+    assert len(samples) == len(TURKISH)
+    assert all(stored == logged for stored, logged in samples)
+    assert samples[-1][0] == "".join(TURKISH)
+
+
+def test_delta_text_and_event_are_written_in_one_transaction(client, device, ctx, monkeypatch):
+    monkeypatch.setattr("sisyphos_gateway.runs.FLUSH_SECONDS", 0.0)
+    real = ctx.store.append_event
+
+    def failing(type_, data):
+        if type_ == "run.delta":
+            raise RuntimeError("disk full")
+        return real(type_, data)
+
+    ctx.store.append_event = failing
+
+    async def pieces(payload, info, on_open=None):
+        yield "ab"
+        yield "cd"
+
+    ctx.runs._upstream.chat_stream = pieces
+    headers = device["headers"]
+    conversation = new_conversation(client, headers)
+    ids = send(client, headers, conversation["id"]).json()
+    run = wait_run(client, headers, ids["run_id"])
+    assert run["state"] == "error"
+    assert ctx.store.get_message(ids["assistant_message_id"])["text"] == ""  # the text write rolled back too
+
+
+def test_no_two_second_checkpoint_remains():
+    import sisyphos_gateway.runs as runs_module
+    assert not hasattr(runs_module, "CHECKPOINT_SECONDS")
+
+
+def test_idempotency_covers_attachments_web_and_model(client, device, ctx, fake):
+    headers = device["headers"]
+    owner = ctx.store.list_devices()[0]
+    for upload_id in ("UP1", "UP2"):
+        path = ctx.settings.uploads_dir / f"{upload_id}.txt"
+        path.write_text("x")
+        ctx.store.add_upload(upload_id=upload_id, device_id=owner["id"], kind="text", mime="text/plain",
+                             path=str(path), size=1, text="metin", meta={"name": "a.txt"})
+    conversation = new_conversation(client, headers)
+    first = send(client, headers, conversation["id"], attachments=["UP1"], web=False, model="muse-fast").json()
+    wait_run(client, headers, first["run_id"])
+    assert send(client, headers, conversation["id"], attachments=["UP1"], web=False,
+                model="muse-fast").json() == first
+    for change in ({"attachments": ["UP2"]}, {"attachments": []}, {"attachments": ["UP1", "UP2"]},
+                   {"web": True}, {"model": "qwen3.8-27b"}, {"model": None}):
+        body = {"attachments": ["UP1"], "web": False, "model": "muse-fast", **change}
+        response = send(client, headers, conversation["id"], **body)
+        assert response.status_code == 409, change
+        assert response.json()["error"]["code"] == "idempotency_conflict"
+    assert len(fake.requests) == 1
+
+
+def test_attachment_order_is_part_of_the_fingerprint(client, device, ctx):
+    headers = device["headers"]
+    owner = ctx.store.list_devices()[0]
+    for upload_id in ("UP1", "UP2"):
+        path = ctx.settings.uploads_dir / f"{upload_id}.txt"
+        path.write_text("x")
+        ctx.store.add_upload(upload_id=upload_id, device_id=owner["id"], kind="text", mime="text/plain",
+                             path=str(path), size=1, text="metin", meta={"name": "a.txt"})
+    conversation = new_conversation(client, headers)
+    first = send(client, headers, conversation["id"], attachments=["UP1", "UP2"]).json()
+    wait_run(client, headers, first["run_id"])
+    assert send(client, headers, conversation["id"], attachments=["UP2", "UP1"]).status_code == 409
+
+
+def test_run_model_ready_is_published_before_any_content(client, device, ctx, fake):
+    fake.reasoning = ["Düşünüyorum"]
+    fake.reply = []
+    run = run_for(client, device["headers"], model="qwen3.8-27b")
+    assert run["error"]["code"] == "empty_completion"
+    states = [e["data"]["state"] for e in events_of(ctx, "model.state")]
+    assert states == ["loading", "ready"]
+
+
+def test_ready_is_published_when_the_stream_opens_not_at_first_content(client, device, ctx, fake):
+    fake.states["qwen3.8-27b"] = "unloaded"
+    order = []
+    original = ctx.bus.publish
+
+    def spy(type_, data):
+        order.append((type_, data.get("state") or data.get("stage")))
+        return original(type_, data)
+
+    ctx.bus.publish = spy
+
+    async def slow(payload, info, on_open=None):
+        info.update(usage=None, finish_reason="stop", reasoning=True)
+        if on_open:
+            on_open()
+        order.append(("upstream", "reasoning"))
+        await asyncio.sleep(0.2)
+        yield "Merhaba"
+
+    ctx.runs._upstream.chat_stream = slow
+    run = run_for(client, device["headers"], model="qwen3.8-27b")
+    assert run["state"] == "done"
+    assert order.index(("model.state", "ready")) < order.index(("upstream", "reasoning"))
+
+
+def test_context_too_large_during_a_cold_load_publishes_no_failed(client, device, ctx, fake):
+    owner = ctx.store.list_devices()[0]
+    path = ctx.settings.uploads_dir / "BIG.txt"
+    path.write_text("x")
+    ctx.store.add_upload(upload_id="BIG", device_id=owner["id"], kind="text", mime="text/plain", path=str(path),
+                         size=1, text="kelime " * 20_000, meta={"name": "big.txt"})
+    headers = device["headers"]
+    conversation = new_conversation(client, headers, model="qwen3.8-27b")
+    run = wait_run(client, headers, send(client, headers, conversation["id"], attachments=["BIG"]).json()["run_id"])
+    assert run["error"]["code"] == "context_too_large"
+    assert "failed" not in [e["data"]["state"] for e in events_of(ctx, "model.state")]
+
+
+def test_plain_model_error_during_a_cold_load_publishes_no_failed(client, device, ctx, fake, monkeypatch):
+    monkeypatch.setattr("sisyphos_gateway.models.LOADING_POLL_SECONDS", 0.01)
+    fake.fail_with = (502, "llama-swap servisine erişilemiyor.")
+    run = run_for(client, device["headers"], model="qwen3.8-27b")
+    assert run["error"]["code"] == "model_error"
+    assert [e["data"]["state"] for e in events_of(ctx, "model.state")] == ["loading"]
+
+
+def test_finish_reason_reaches_run_done_and_the_run_view(client, device, ctx, fake):
+    fake.finish_reason = "length"
+    headers = device["headers"]
+    conversation = new_conversation(client, headers)
+    ids = send(client, headers, conversation["id"]).json()
+    run = wait_run(client, headers, ids["run_id"])
+    assert run["finish_reason"] == "length"
+    (done,) = events_of(ctx, "run.done")
+    assert done["data"] == {"run_id": ids["run_id"], "assistant_message_id": ids["assistant_message_id"],
+                            "usage": {"prompt_tokens": 10, "completion_tokens": 3}, "finish_reason": "length"}
+
+
+def test_unfinished_runs_have_a_null_finish_reason(client, device, fake):
+    fake.fail_with = (500, "boom")
+    run = run_for(client, device["headers"])
+    assert run["finish_reason"] is None
+
+
+def test_a_garbage_stream_line_interrupts_the_run(client, device, fake):
+    fake.garbage_after = 1
+    run = run_for(client, device["headers"])
+    assert run["state"] == "error" and run["error"]["code"] == "stream_interrupted"
+    assert run["text_so_far"] == "Mer"
+
+
+@pytest.mark.parametrize("text", ["", "   "])
+def test_empty_text_is_one_error_code(client, device, text):
+    headers = device["headers"]
+    conversation = new_conversation(client, headers)
+    response = send(client, headers, conversation["id"], text=text)
+    assert response.status_code == 422 and response.json()["error"]["code"] == "empty_message"
+
+
+def test_patch_racing_delete_is_not_found_and_silent(client, device, ctx):
+    headers = device["headers"]
+    conversation = new_conversation(client, headers)
+    original = ctx.catalog.exists
+
+    async def exists_then_delete(name):
+        ctx.store.delete_conversation(conversation["id"])
+        return await original(name)
+
+    ctx.catalog.exists = exists_then_delete
+    before = len(events_of(ctx, "conversation.updated"))
+    response = client.patch(f"/api/v1/conversations/{conversation['id']}", json={"model": "muse-fast"},
+                            headers=headers)
+    assert response.status_code == 404 and response.json()["error"]["code"] == "conversation_not_found"
+    assert len(events_of(ctx, "conversation.updated")) == before

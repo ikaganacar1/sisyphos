@@ -47,6 +47,7 @@ CREATE TABLE IF NOT EXISTS messages (
     attachments TEXT NOT NULL DEFAULT '[]',
     device_id TEXT,
     client_msg_id TEXT,
+    request_hash TEXT,
     created_at TEXT NOT NULL,
     UNIQUE (device_id, client_msg_id)
 );
@@ -63,6 +64,7 @@ CREATE TABLE IF NOT EXISTS runs (
     error_code TEXT,
     error_message TEXT,
     usage TEXT,
+    finish_reason TEXT,
     created_at TEXT NOT NULL,
     finished_at TEXT
 );
@@ -246,15 +248,16 @@ class Store:
 
     def add_message(self, conversation_id: str, role: str, text: str, *, model: str | None = None,
                     status: str = "done", attachments=(), device_id: str | None = None,
-                    client_msg_id: str | None = None) -> dict:
+                    client_msg_id: str | None = None, request_hash: str | None = None) -> dict:
         message = {"id": new_id(), "conversation_id": conversation_id, "role": role, "text": text,
                    "model": model, "status": status, "sources": [], "attachments": list(attachments),
-                   "device_id": device_id, "client_msg_id": client_msg_id, "created_at": utcnow()}
+                   "device_id": device_id, "client_msg_id": client_msg_id, "request_hash": request_hash,
+                   "created_at": utcnow()}
         self._exec(
             "INSERT INTO messages (id, conversation_id, role, text, model, status, sources, attachments, "
-            "device_id, client_msg_id, created_at) VALUES (?, ?, ?, ?, ?, ?, '[]', ?, ?, ?, ?)",
+            "device_id, client_msg_id, request_hash, created_at) VALUES (?, ?, ?, ?, ?, ?, '[]', ?, ?, ?, ?, ?)",
             (message["id"], conversation_id, role, text, model, status, json.dumps(message["attachments"]),
-             device_id, client_msg_id, message["created_at"]),
+             device_id, client_msg_id, request_hash, message["created_at"]),
         )
         return message
 
@@ -305,7 +308,7 @@ class Store:
         run = {"id": new_id(), "conversation_id": conversation_id, "user_message_id": user_message_id,
                "assistant_message_id": assistant_message_id, "model": model, "web": bool(web),
                "state": "queued", "stage": "queued", "error_code": None, "error_message": None,
-               "usage": None, "created_at": utcnow(), "finished_at": None}
+               "usage": None, "finish_reason": None, "created_at": utcnow(), "finished_at": None}
         self._exec(
             "INSERT INTO runs (id, conversation_id, user_message_id, assistant_message_id, model, web, state, "
             "stage, created_at) VALUES (?, ?, ?, ?, ?, ?, 'queued', 'queued', ?)",
@@ -336,10 +339,11 @@ class Store:
 
     def update_run(self, run_id: str, *, state: str | None = None, stage: str | None = None,
                    error_code: str | None = None, error_message: str | None = None,
-                   usage: dict | None = None, finished: bool = False) -> None:
+                   usage: dict | None = None, finish_reason: str | None = None,
+                   finished: bool = False) -> None:
         fields, params = [], []
         for column, value in (("state", state), ("stage", stage), ("error_code", error_code),
-                              ("error_message", error_message)):
+                              ("error_message", error_message), ("finish_reason", finish_reason)):
             if value is not None:
                 fields.append(f"{column} = ?")
                 params.append(value)
