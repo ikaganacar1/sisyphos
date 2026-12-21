@@ -1,6 +1,6 @@
 # Sisyphos P4: Telefon araçları — tasarım (taslak)
 
-> **Durum:** TASLAK, 2026-12-22 gece modunda yazıldı. Kağan onaylamadan uygulanmaz: telefonun kişisel verisine (SMS, rehber, bildirim, konum) yerel bir modelin erişmesi bir risk kararıdır ve o karar onun. Astra'nın salt okunur incelemesi aşağıdaki "İnceleme geçmişi"nde.
+> **Durum:** TASLAK (revizyon 1: Astra incelemesi işlendi), 2026-12-22 gece modunda yazıldı. Kağan onaylamadan uygulanmaz: telefonun kişisel verisine (SMS, rehber, bildirim, konum) yerel bir modelin erişmesi bir risk kararıdır ve o karar onun. Astra'nın salt okunur incelemesi aşağıdaki "İnceleme geçmişi"nde.
 >
 > Üst belge: `2026-12-21-sisyphos-mobile-v1-design.md` (v1 spec). Bu belge v1 §5.4'te ayrılan yeri doldurur. `/api/v1` yalnız geriye uyumlu büyür.
 
@@ -77,13 +77,13 @@ Risk sınıfı **telefonda** sabittir (sunucu önerse bile telefon kendi tablosu
 | `sensors.steps_today` | sensitive | Health Connect | izin ayrı |
 | `calendar.list_events` | sensitive | CalendarContract | `READ_CALENDAR`, tarih aralığı ≤ 31 gün |
 | `contacts.search` | sensitive | ContactsContract | `READ_CONTACTS`, en fazla 10 sonuç, yalnız ad + numara + e-posta |
-| `notifications.recent` | sensitive | NotificationListenerService | özel erişim, son 24 saat, en fazla 30, uygulama süzgeci |
+| `notifications.recent` | sensitive | NotificationListenerService | özel erişim, son 24 saat, en fazla 30, uygulama süzgeci, OTP benzeri içerik maskelenir, Sisyphos'un kendi bildirimleri çıkarılır |
 | `sms.recent` | sensitive | Telephony.Sms | `READ_SMS`, en fazla 20, OTP benzeri gövdeler maskelenir |
 | `files.search` | sensitive | SAF (kullanıcının seçtiği klasör) | yalnız izin verilen ağaç, ad + boyut + tarih |
 | `files.read_text` | sensitive | SAF | ≤ 64 KiB, metin türleri |
 | `calendar.create_event` | critical | CalendarContract insert | onay kartında tüm alanlar |
-| `sms.send` | critical | `SmsManager` | onay kartında alıcı adı + numara + tam metin; hız sınırı |
-| `notifications.post` | low | NotificationManager | Sisyphos'un kendi bildirimi (hatırlatma) |
+| `sms.draft` | critical | `ACTION_SENDTO` | SMS uygulamasını alıcı ve metin hazır açar; **gönderme düğmesi kullanıcıdadır**. Doğrudan `SmsManager` ile gönderme ilk sürümde yok (Astra'nın ve bu belgenin önerisi). |
+| `notifications.post` | critical (ilk sürümde hep `ask`) | NotificationManager | Sisyphos'un kendi bildirimi (hatırlatma). Yanıltıcı içerik gösterebilir. Kendi bildirimleri `notifications.recent` sonuçlarından çıkarılır. |
 | `app.open` | critical | `PackageManager` + launch intent | yalnız kurulu uygulamalar, derin bağlantı yok |
 | `clipboard.set` | critical | ClipboardManager | |
 
@@ -167,6 +167,49 @@ Her alt aşama: plan → Astra incelemesi → Sonnet uygulaması → inceleme �
 4. Konum: yalnız yaklaşık mı, kesin de olsun mu?
 5. Bildirim okuma için hangi uygulamalar hariç tutulsun (bankacılık, 2FA)?
 
+## 11. Revizyon 1: Astra incelemesiyle gelen bağlayıcı değişiklikler
+
+Bu bölüm yukarıdakilerle çelişirse bu bölüm geçerlidir.
+
+**11.1 Kalıcı kirlenme (KRİTİK).** Kirlenme yalnız run'a değil **mesaja** yazılır (`messages.tainted`). Kirlenmiş bir mesaj bağlama girerse yeni run da kirlenir. Kirlenmiş run'ın cevabı işareti miras alır. Kaynaklar: web kaynakları, ekler (görsel ve dosya adları dahil), dışarıdan metin döndüren her araç sonucu (`notifications.recent`, `sms.recent`, `files.*`, `contacts.search`, `calendar.list_events` açıklamaları). Android geçmişi kendi başına doğrulayamadığı durumda `ask` uygular.
+
+**11.2 Politika önceliği (KRİTİK).** `forced_ask` yalnız `auto → ask` yükseltmesi yapar, `deny`'ı hiçbir zaman açmaz. Karar tablosu, yukarıdan aşağı ilk eşleşen:
+
+| Koşul | Karar |
+|---|---|
+| Araç kapalı, desteklenmiyor ya da politika `deny` | DENY |
+| Gereken Android izni yok | DENY (`unsupported`) |
+| critical | ASK (yürütücünün içinde de denetlenir) |
+| Kirlenmiş bağlam | ASK |
+| Diğer | yerel politika |
+
+**11.3 Kalıcı yürütme günlüğü (KRİTİK).** Android, Room'da öneri başına `received → approved → executing → executed → reported` durumlarını tutar. `executing` yürütmeden **önce** kalıcı yazılır. Yeniden başlatmada `executing`'de kalmış critical bir işlem kendiliğinden tekrarlanmaz: kullanıcıya "sonuç belirsiz" diye gösterilir. WebSocket tekrar oynatması aynı `proposal_id`'yi ikinci kez yürütmez. Kota sayaçları ve tekrar engeli de telefonda kalıcıdır. Critical bir işlemden hemen önce Android, gateway'e önerinin hâlâ beklediğini sorar (`GET /runs/{id}` → `pending_proposals`). İptal, zaman aşımı, yeniden başlatma ve ret terminaldir; açık kart kapanır.
+
+**11.4 Telefon verisi web aramasına sızmaz (KRİTİK).** `sensitive_origin` kirlenmeden ayrı bir işarettir: telefondan gelen kişisel veri ve ondan türeyen cevaplar. Bu mesajlar web aramasının yeniden yazma geçmişine (P2 E6, son 4 mesaj) girmez. Ham araç sonuçları hiçbir zaman SearXNG'ye gitmez.
+
+**11.5 Cihaza özel olaylar.** `tool.proposal`/`tool.resolved` yalnız run'ı başlatan cihaza yayınlanır ve oynatılır (`device_id` öneriyle saklanır). `pending_proposals` de öyle. Global `seq` süzüldüğü için Android sıra boşluklarını olay kaybı saymaz.
+
+**11.6 Kilit ve kapı.** Sohbet kilidi run boyunca tutulur. Model kapısı yalnız model üretimi sırasında alınır, `waiting_tool`'da bırakılır. Model turu sınırı (5) ve öneri sınırı (5) ayrı sayaçlardır. P4a'da tek turdaki birden fazla çağrı **sırayla** önerilir.
+
+**11.7 Araç çağrısı birleştirici.** `upstream.py` akışında çağrılar `choice.index + tool_call.index` ile birleştirilir. `id`, ad ve parçalı `arguments` ayrı biriktirilir. JSON tamamlanmadan öneri yayınlanmaz. Şema dışı alan, bilinmeyen araç ya da kesilmiş çağrı yürütülmez (`failed`). Muse şablonu araç sonucunda ad ya da eşleşen `tool_call_id` ister: ikisi de korunur. Araç turundaki konuşma metni `run.delta` olarak yayınlanır.
+
+**11.8 Saklama.** Ham sensitive araç sonuçları yalnız run süresince tutulur. Kalıcı kayıtta araç adı, karar, süre ve kısa özet kalır. Sohbet silme olay günlüğündeki öneri argümanlarını ve Room'u da kapsar (bugünkü yumuşak silmeden farklı olarak ham veri gerçekten silinir).
+
+**11.9 Küçükler.**
+- `tools: false` eski istemcilerin idempotens parmak izini değiştirmez (geriye uyum testi).
+- `hello.tools` her aracın etkin karar türünü de bildirir, böylece gateway doğru zaman aşımını seçer.
+- 16 KiB kırpma UTF-8 ve JSON bütünlüğünü korur (`truncated: true`).
+- `capabilities.yaml`'da `tools_verified` ayrı bir alan olur (`verified` görsel içindir).
+- AURA'nın API davranışı değişmez, ama ortak GPU ve model takası yüzünden performansı etkilenebilir.
+
+**11.10 Teslim sırası (8'in yerine).**
+
+| Alt aşama | İçerik |
+|---|---|
+| P4a | Protokol, politika tablosu, kalıcı kirlenme ve `sensitive_origin`, yürütme günlüğü, cihaza özel olaylar, araç çağrısı birleştirici, `device.status`, `device.time`. |
+| P4b | `location.current`, `calendar.list_events`, `contacts.search`, `notifications.recent`. |
+| P4c | `files.*`, `sensors.steps_today`, `app.open`, `calendar.create_event`, `sms.draft`, `notifications.post`. |
+
 ## İnceleme geçmişi
 
-- (Astra incelemesi bekleniyor.)
+- **2026-12-22, Astra (salt okunur):** "Model önerir, Android yetkilendirir" mimarisi onaylandı, REST ile sonuç gönderme onaylandı. "Önce şunlar: kirlenmeyi sohbet geçmişine taşı, Android'de öneri yürütme idempotency'sini garanti et, araç olaylarını cihaz bazında izole et ve telefon verisinin web aramalarına sızmasını engelle." Dört kritik, altı önemli ve beş küçük bulgunun hepsi §11'e işlendi. Kararı: "Taslak Kağan'a sunulabilir."
