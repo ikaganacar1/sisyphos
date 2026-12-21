@@ -62,8 +62,9 @@ class RunManager:
             self._finish(run, "error", *RESTARTED)
 
     async def submit(self, *, conversation: dict, device: dict, client_msg_id: str, text: str,
-                     model: str | None, web: bool, attachment_ids: list[str]) -> tuple[str, str]:
-        replayed = self._replayed(conversation, device, client_msg_id, text)
+                     model: str | None, web: bool, attachment_ids: list[str]) -> dict:
+        """Create the turn. Returns {run_id, user_message_id, assistant_message_id}."""
+        replayed = self.replay(conversation["id"], device, client_msg_id, text)
         if replayed:
             return replayed
         if model is not None and not await self._catalog.exists(model):
@@ -86,7 +87,7 @@ class RunManager:
                 self._store.update_conversation(conversation["id"], title=title)
         except sqlite3.IntegrityError:
             # A concurrent request with the same client_msg_id committed first (we awaited above).
-            replayed = self._replayed(conversation, device, client_msg_id, text)
+            replayed = self.replay(conversation["id"], device, client_msg_id, text)
             if replayed:
                 return replayed
             raise
@@ -94,7 +95,7 @@ class RunManager:
         task = asyncio.create_task(self._execute(run, switched))
         self._tasks[run["id"]] = (task, conversation["id"])
         task.add_done_callback(lambda done, run=run: self._task_done(run, done))
-        return user["id"], run["id"]
+        return self._ids(run)
 
     def cancel(self, run_id: str) -> bool:
         entry = self._tasks.get(run_id)
@@ -120,17 +121,23 @@ class RunManager:
     def view(self, run: dict) -> dict:
         message = self._store.get_message(run["assistant_message_id"])
         error = {"code": run["error_code"], "message": run["error_message"]} if run["error_code"] else None
-        return {"id": run["id"], "conversation_id": run["conversation_id"], "message_id": run["assistant_message_id"],
-                "model": run["model"], "state": run["state"], "stage": run["stage"], "text_so_far": message["text"],
+        return {"id": run["id"], "conversation_id": run["conversation_id"], "user_message_id": run["user_message_id"],
+                "assistant_message_id": run["assistant_message_id"], "model": run["model"], "state": run["state"], "stage": run["stage"], "text_so_far": message["text"],
                 "sources": message["sources"], "error": error}
 
-    def _replayed(self, conversation: dict, device: dict, client_msg_id: str, text: str) -> tuple[str, str] | None:
+    @staticmethod
+    def _ids(run: dict) -> dict:
+        return {"run_id": run["id"], "user_message_id": run["user_message_id"],
+                "assistant_message_id": run["assistant_message_id"]}
+
+    def replay(self, conversation_id: str, device: dict, client_msg_id: str, text: str) -> dict | None:
+        """The original ids of an already accepted client_msg_id, even if its conversation is gone since."""
         existing = self._store.find_message_by_client_id(device["id"], client_msg_id)
         if existing is None:
             return None
-        if existing["conversation_id"] != conversation["id"] or existing["text"] != text:
+        if existing["conversation_id"] != conversation_id or existing["text"] != text:
             raise ApiError(409, "idempotency_conflict", "Bu mesaj kimliği başka bir mesaj için kullanılmış.")
-        return existing["id"], self._store.run_for_user_message(existing["id"])["id"]
+        return self._ids(self._store.run_for_user_message(existing["id"]))
 
     def _owned_upload(self, upload_id: str, device: dict) -> dict:
         upload = self._store.get_upload(upload_id)
@@ -162,14 +169,13 @@ class RunManager:
         watcher = None
         loading_since = None
         try:
-            self._status(run, "queued", "")
+            self._status(run, "queued", f"Fotoğraf için {run['model']} kullanılacak." if switched else "")
             lock = self._conversation_locks.setdefault(run["conversation_id"], asyncio.Lock())
             async with lock, self.gate.slot(run["model"]):
-                if switched:
-                    self._status(run, "queued", f"Fotoğraf için {run['model']} kullanılacak.")
                 if await self._model_state(run["model"]) not in ("ready", "unknown"):
                     loading_since = time.time()
                     self._status(run, "loading_model", "Model yükleniyor.")
+                    self._model_state_event(run["model"], "loading")
                     watcher = asyncio.create_task(self._catalog.watch_loading(self._bus, run["model"], loading_since))
                     watcher.add_done_callback(self._watcher_done)
                 user = self._store.get_message(run["user_message_id"])
@@ -193,13 +199,26 @@ class RunManager:
             if (code == "model_error" and loading_since is not None and not progress["text"]
                     and await self._catalog.load_failed_since(run["model"], loading_since)):
                 code = "model_load_failed"
+            self._load_failed(run, loading_since, progress, exc.message)
             self._finish(run, "error", code, exc.message, text=progress["text"])
         except Exception:
             LOG.exception("run %s failed", run["id"])
+            self._load_failed(run, loading_since, progress, "Beklenmeyen bir hata oluştu.")
             self._finish(run, "error", "internal_error", "Beklenmeyen bir hata oluştu.", text=progress["text"])
         finally:
             if watcher is not None:
                 watcher.cancel()
+
+    def _model_state_event(self, model: str, state: str, message: str | None = None) -> None:
+        data = {"name": model, "state": state}
+        if message is not None:
+            data["message"] = message
+        self._bus.publish("model.state", data)
+
+    def _load_failed(self, run: dict, loading_since, progress: dict, message: str) -> None:
+        """A run-triggered load that ended in an error before any text (and before `ready`) failed."""
+        if loading_since is not None and not progress["text"] and not progress.get("ready"):
+            self._model_state_event(run["model"], "failed", message)
 
     @staticmethod
     def _watcher_done(task: asyncio.Task) -> None:
@@ -213,13 +232,18 @@ class RunManager:
             return "unknown"
 
     async def _gather_sources(self, run: dict, user: dict, history: list[dict]):
-        sources = await self._search.gather(user["text"], history, run["model"],
-                                            lambda stage, detail="": self._status(run, stage, detail))
+        try:
+            sources = await self._search.gather(user["text"], history, run["model"],
+                                                lambda stage, detail="": self._status(run, stage, detail))
+        except Exception:
+            LOG.exception("run %s: web search failed, answering without sources", run["id"])
+            self._status(run, "searching", "Web araması yapılamadı, cevap web olmadan üretiliyor.")
+            return []
         if sources:
             views = [{"n": s.n, "title": s.title, "url": s.url, "domain": urlsplit(s.url).hostname or "",
                       "published": s.published} for s in sources]
             self._store.update_message(run["assistant_message_id"], sources=views)
-            self._bus.publish("run.sources", {"run_id": run["id"], "sources": views})
+            self._bus.publish("run.sources", {**self._event_ids(run), "sources": views})
         return sources
 
     def _attachment(self, upload_id: str) -> Attachment:
@@ -242,6 +266,8 @@ class RunManager:
                         started = True
                         if watcher is not None:
                             watcher.cancel()
+                            progress["ready"] = True
+                            self._model_state_event(run["model"], "ready")
                             self._status(run, "generating", "")
                     progress["text"] += piece
                     buffer += piece
@@ -268,10 +294,14 @@ class RunManager:
 
     def _status(self, run: dict, stage: str, detail: str) -> None:
         self._store.update_run(run["id"], state="queued" if stage == "queued" else "running", stage=stage)
-        self._bus.publish("run.status", {"run_id": run["id"], "stage": stage, "detail": detail})
+        self._bus.publish("run.status", {**self._event_ids(run), "stage": stage, "detail": detail})
+
+    @staticmethod
+    def _event_ids(run: dict) -> dict:
+        return {"run_id": run["id"], "assistant_message_id": run["assistant_message_id"]}
 
     def _delta(self, run: dict, text: str) -> None:
-        self._bus.publish("run.delta", {"run_id": run["id"], "message_id": run["assistant_message_id"], "text": text})
+        self._bus.publish("run.delta", {**self._event_ids(run), "text": text})
 
     def _finish(self, run: dict, state: str, code: str | None = None, message: str | None = None, *,
                 text: str | None = None, usage: dict | None = None) -> None:
@@ -283,7 +313,7 @@ class RunManager:
             self._store.update_message(run["assistant_message_id"], text=text, status=state)
             self._store.update_run(run["id"], state=state, stage=state, error_code=code, error_message=message,
                                    usage=usage, finished=True)
-            ids = {"run_id": run["id"], "message_id": run["assistant_message_id"]}
+            ids = self._event_ids(run)
             if state == "done":
                 event = self._store.append_event("run.done", {**ids, "usage": usage})
             else:

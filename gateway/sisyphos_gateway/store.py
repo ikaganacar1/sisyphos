@@ -320,6 +320,20 @@ class Store:
     def run_for_user_message(self, message_id: str) -> dict | None:
         return self._run(self._one("SELECT * FROM runs WHERE user_message_id = ?", (message_id,)))
 
+    def runs_for_messages(self, message_ids: list[str]) -> dict[str, dict]:
+        """Runs that started or write any of the given messages, keyed by message id. One query."""
+        if not message_ids:
+            return {}
+        marks = ", ".join("?" for _ in message_ids)
+        rows = self._all(f"SELECT * FROM runs WHERE user_message_id IN ({marks}) OR assistant_message_id IN ({marks})",
+                         [*message_ids, *message_ids])
+        found = {}
+        for row in rows:
+            run = self._run(row)
+            found[run["user_message_id"]] = run
+            found[run["assistant_message_id"]] = run
+        return {message_id: found[message_id] for message_id in message_ids if message_id in found}
+
     def update_run(self, run_id: str, *, state: str | None = None, stage: str | None = None,
                    error_code: str | None = None, error_message: str | None = None,
                    usage: dict | None = None, finished: bool = False) -> None:

@@ -17,9 +17,14 @@ def conversation_view(conversation: dict) -> dict:
     return {key: conversation[key] for key in ("id", "title", "model", "created_at", "updated_at")}
 
 
-def message_view(message: dict) -> dict:
-    return {key: message[key] for key in ("id", "role", "text", "model", "status", "sources", "attachments",
+def message_view(message: dict, run: dict | None = None) -> dict:
+    view = {key: message[key] for key in ("id", "role", "text", "model", "status", "sources", "attachments",
                                           "created_at")}
+    failed = (run is not None and message["role"] == "assistant" and run["state"] in ("error", "cancelled")
+              and run["error_code"])
+    view["run_id"] = run["id"] if run else None
+    view["error"] = {"code": run["error_code"], "message": run["error_message"]} if failed else None
+    return view
 
 
 def existing(state, conversation_id: str) -> dict:
@@ -59,8 +64,10 @@ async def get_conversation(conversation_id: str, before: str | None = None, stat
             raise ApiError(404, "message_not_found", "Mesaj bulunamadı.")
     messages = state.store.list_messages(conversation_id, before=before, limit=PAGE + 1)
     has_more = len(messages) > PAGE
+    page = messages[-PAGE:]
+    runs = state.store.runs_for_messages([m["id"] for m in page])
     return {"conversation": conversation_view(conversation),
-            "messages": [message_view(m) for m in messages[-PAGE:]], "has_more": has_more}
+            "messages": [message_view(m, runs.get(m["id"])) for m in page], "has_more": has_more}
 
 
 @router.patch("/conversations/{conversation_id}")
@@ -94,10 +101,12 @@ class MessageIn(BaseModel):
 @router.post("/conversations/{conversation_id}/messages", status_code=202)
 async def post_message(conversation_id: str, body: MessageIn, state=Depends(app_state),
                        device: dict = Depends(current_device)):
+    replayed = state.runs.replay(conversation_id, device, body.client_msg_id, body.text)  # before any other check
+    if replayed:
+        return replayed
     conversation = existing(state, conversation_id)
     if not body.text.strip():
         raise ApiError(422, "empty_message", "Mesaj boş olamaz.")
-    message_id, run_id = await state.runs.submit(
+    return await state.runs.submit(
         conversation=conversation, device=device, client_msg_id=body.client_msg_id, text=body.text,
         model=body.model, web=body.web, attachment_ids=body.attachments)
-    return {"message_id": message_id, "run_id": run_id}

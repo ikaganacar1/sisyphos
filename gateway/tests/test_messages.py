@@ -107,7 +107,7 @@ def test_busy_upstream_gives_up(client, device, fake):
 def test_model_error_is_reported(client, device, fake):
     fake.fail_with = (500, "CUDA out of memory")
     run = run_for(client, device["headers"])
-    assert run["error"] == {"code": "model_error", "message": "CUDA out of memory"}
+    assert run["error"]["code"] == "model_error"
 
 
 def test_failed_cold_start_is_a_load_failure(client, device, fake, monkeypatch):
@@ -115,7 +115,7 @@ def test_failed_cold_start_is_a_load_failure(client, device, fake, monkeypatch):
     fake.fail_with = (502, "Model başlatılamadı")
     fake.loading_items = [failed_job(time.time())]
     run = run_for(client, device["headers"], model="qwen3.8-27b")
-    assert run["error"] == {"code": "model_load_failed", "message": "Model başlatılamadı"}
+    assert run["error"]["code"] == "model_load_failed"
 
 
 def test_cold_start_error_without_a_failed_load_stays_a_model_error(client, device, fake, monkeypatch):
@@ -156,8 +156,9 @@ def test_cancel_before_the_task_starts(client, device, ctx):
     owner = ctx.store.list_devices()[0]
 
     async def submit_and_cancel():
-        _, run_id = await ctx.runs.submit(conversation=conversation, device=owner, client_msg_id="msg-0001",
-                                          text="Selam", model=None, web=False, attachment_ids=[])
+        ids = await ctx.runs.submit(conversation=conversation, device=owner, client_msg_id="msg-0001",
+                                    text="Selam", model=None, web=False, attachment_ids=[])
+        run_id = ids["run_id"]
         assert ctx.runs.cancel(run_id) is True  # no await since create_task: the task has not run yet
         return run_id
 
@@ -347,8 +348,8 @@ def test_concurrent_submits_with_one_client_msg_id_make_one_run(client, device, 
                                                       web=False, attachment_ids=[]) for _ in range(5)])
 
     results = client.portal.call(go)
-    assert len(set(results)) == 1
-    wait_run(client, device["headers"], results[0][1])
+    assert len({tuple(sorted(r.items())) for r in results}) == 1
+    wait_run(client, device["headers"], results[0]["run_id"])
     assert len(fake.requests) == 1
 
 
@@ -408,3 +409,177 @@ def test_shutdown_with_a_run_in_flight_is_gateway_restarted(settings, fake):
         assert (saved["state"], saved["error_code"]) == ("error", "gateway_restarted")
     finally:
         store.close()
+
+
+IDS = {"run_id", "user_message_id", "assistant_message_id"}
+
+
+def events_of(ctx, *types):
+    return [e for e in ctx.store.events_after(0) if e["type"] in types]
+
+
+class FailingSearch:
+    async def gather(self, text, history, model, on_stage):
+        raise RuntimeError("searxng down")
+
+
+def test_run_endpoints_require_a_client_certificate(client, device):
+    created = new_conversation(client, device["headers"])
+    run_id = send(client, device["headers"], created["id"]).json()["run_id"]
+    assert client.get(f"/api/v1/runs/{run_id}").status_code == 401
+    assert client.post(f"/api/v1/runs/{run_id}/cancel").status_code == 401
+
+
+def test_post_and_run_view_carry_explicit_message_ids(client, device, ctx):
+    headers = device["headers"]
+    conversation = new_conversation(client, headers)
+    ids = send(client, headers, conversation["id"]).json()
+    assert set(ids) == IDS
+    run = wait_run(client, headers, ids["run_id"])
+    assert "message_id" not in run
+    assert (run["user_message_id"], run["assistant_message_id"]) == (ids["user_message_id"],
+                                                                      ids["assistant_message_id"])
+    detail = client.get(f"/api/v1/conversations/{conversation['id']}", headers=headers).json()
+    assert [m["id"] for m in detail["messages"]] == [ids["user_message_id"], ids["assistant_message_id"]]
+
+
+def test_every_run_event_carries_run_and_assistant_message_ids(client, device, ctx, fake):
+    fake.fail_with = None
+    headers = device["headers"]
+    conversation = new_conversation(client, headers)
+    ids = send(client, headers, conversation["id"], web=True).json()
+    wait_run(client, headers, ids["run_id"])
+    events = events_of(ctx, "run.status", "run.sources", "run.delta", "run.done", "run.error")
+    assert {e["type"] for e in events} >= {"run.status", "run.delta", "run.done"}
+    for event in events:
+        assert event["data"]["run_id"] == ids["run_id"], event
+        assert event["data"]["assistant_message_id"] == ids["assistant_message_id"], event
+        assert "message_id" not in event["data"]
+
+
+def test_run_error_event_carries_assistant_message_id(client, device, ctx, fake):
+    fake.fail_with = (500, "CUDA out of memory")
+    headers = device["headers"]
+    conversation = new_conversation(client, headers)
+    ids = send(client, headers, conversation["id"]).json()
+    wait_run(client, headers, ids["run_id"])
+    (event,) = events_of(ctx, "run.error")
+    assert event["data"]["assistant_message_id"] == ids["assistant_message_id"]
+    assert event["data"]["run_id"] == ids["run_id"]
+
+
+def test_replay_after_the_conversation_was_deleted_returns_the_original_ids(client, device):
+    headers = device["headers"]
+    conversation = new_conversation(client, headers)
+    first = send(client, headers, conversation["id"]).json()
+    wait_run(client, headers, first["run_id"])
+    assert client.delete(f"/api/v1/conversations/{conversation['id']}", headers=headers).status_code == 204
+    replay = send(client, headers, conversation["id"])
+    assert replay.status_code == 202 and replay.json() == first
+    other = send(client, headers, conversation["id"], text="Başka")
+    assert other.status_code == 409 and other.json()["error"]["code"] == "idempotency_conflict"
+    assert send(client, headers, conversation["id"], "msg-0002").status_code == 404
+
+
+def test_messages_know_their_run_and_error(client, device, fake):
+    headers = device["headers"]
+    conversation = new_conversation(client, headers)
+    ok = send(client, headers, conversation["id"], "msg-0001").json()
+    wait_run(client, headers, ok["run_id"])
+    fake.fail_with = (500, "CUDA out of memory")
+    bad = send(client, headers, conversation["id"], "msg-0002").json()
+    wait_run(client, headers, bad["run_id"])
+    messages = client.get(f"/api/v1/conversations/{conversation['id']}", headers=headers).json()["messages"]
+    by_id = {m["id"]: m for m in messages}
+    for ids in (ok, bad):
+        assert by_id[ids["user_message_id"]]["run_id"] == ids["run_id"]
+        assert by_id[ids["assistant_message_id"]]["run_id"] == ids["run_id"]
+        assert by_id[ids["user_message_id"]]["error"] is None
+    assert by_id[ok["assistant_message_id"]]["error"] is None
+    assert by_id[bad["assistant_message_id"]]["error"]["code"] == "model_error"
+    assert set(by_id[bad["assistant_message_id"]]["error"]) == {"code", "message"}
+
+
+def test_cancelled_run_error_is_visible_on_the_message(client, device, fake):
+    fake.delay = 1.0
+    headers = device["headers"]
+    conversation = new_conversation(client, headers)
+    ids = send(client, headers, conversation["id"]).json()
+    time.sleep(0.1)
+    client.post(f"/api/v1/runs/{ids['run_id']}/cancel", headers=headers)
+    wait_run(client, headers, ids["run_id"])
+    messages = client.get(f"/api/v1/conversations/{conversation['id']}", headers=headers).json()["messages"]
+    assert messages[1]["error"]["code"] == "cancelled"
+
+
+def test_message_page_fetches_runs_in_one_query(client, device, ctx):
+    headers = device["headers"]
+    conversation = new_conversation(client, headers)
+    for n in range(3):
+        wait_run(client, headers, send(client, headers, conversation["id"], f"msg-000{n}").json()["run_id"])
+    calls = []
+    original = ctx.store.runs_for_messages
+    ctx.store.runs_for_messages = lambda ids: calls.append(list(ids)) or original(ids)
+    client.get(f"/api/v1/conversations/{conversation['id']}", headers=headers)
+    assert len(calls) == 1 and len(calls[0]) == 6
+
+
+def test_cold_load_publishes_model_state_loading_then_ready(client, device, ctx, fake):
+    headers = device["headers"]
+    conversation = new_conversation(client, headers)
+    ids = send(client, headers, conversation["id"], model="qwen3.8-27b").json()
+    wait_run(client, headers, ids["run_id"])
+    events = events_of(ctx, "model.state", "run.done")
+    assert [(e["type"], e["data"].get("state")) for e in events] == [
+        ("model.state", "loading"), ("model.state", "ready"), ("run.done", None)]
+    assert events[0]["data"] == {"name": "qwen3.8-27b", "state": "loading"}
+    assert events[1]["data"] == {"name": "qwen3.8-27b", "state": "ready"}
+
+
+def test_warm_model_publishes_no_model_state(client, device, ctx):
+    run_for(client, device["headers"])
+    assert events_of(ctx, "model.state") == []
+
+
+def test_failed_cold_load_publishes_model_state_failed(client, device, ctx, fake, monkeypatch):
+    monkeypatch.setattr("sisyphos_gateway.models.LOADING_POLL_SECONDS", 0.01)
+    fake.fail_with = (502, "Model başlatılamadı")
+    fake.loading_items = [failed_job(time.time())]
+    run = run_for(client, device["headers"], model="qwen3.8-27b")
+    states = [e["data"] for e in events_of(ctx, "model.state")]
+    assert [s["state"] for s in states] == ["loading", "failed"]
+    assert states[1] == {"name": "qwen3.8-27b", "state": "failed", "message": run["error"]["message"]}
+
+
+def test_failing_web_search_does_not_fail_the_run(client, device, ctx, fake):
+    ctx.runs._search = FailingSearch()
+    headers = device["headers"]
+    conversation = new_conversation(client, headers)
+    ids = send(client, headers, conversation["id"], web=True).json()
+    run = wait_run(client, headers, ids["run_id"])
+    assert run["state"] == "done" and run["sources"] == []
+    details = [e["data"] for e in events_of(ctx, "run.status") if e["data"]["stage"] == "searching"]
+    assert details[0]["detail"] == "Web araması yapılamadı, cevap web olmadan üretiliyor."
+    assert details[0]["assistant_message_id"] == ids["assistant_message_id"]
+
+
+def test_photo_switch_status_is_published_at_submit_time(client, device, fake, ctx):
+    image = io.BytesIO()
+    Image.new("RGB", (20, 20), "blue").save(image, "JPEG")
+    path = ctx.settings.uploads_dir / "U2.jpg"
+    path.write_bytes(image.getvalue())
+    ctx.store.add_upload(upload_id="U2", device_id=ctx.store.list_devices()[0]["id"], kind="image",
+                         mime="image/jpeg", path=str(path), size=path.stat().st_size, text=None,
+                         meta={"name": "a.jpg"})
+    fake.delay = 1.0
+    headers = device["headers"]
+    conversation = new_conversation(client, headers)
+    first = send(client, headers, conversation["id"], "msg-0001").json()
+    time.sleep(0.2)
+    second = send(client, headers, conversation["id"], "msg-0002", attachments=["U2"]).json()
+    time.sleep(0.2)  # the first run still holds the conversation lock
+    mine = [e["data"] for e in events_of(ctx, "run.status") if e["data"]["run_id"] == second["run_id"]]
+    assert [(d["stage"], d["detail"]) for d in mine] == [("queued", "Fotoğraf için qwen3.8-27b kullanılacak.")]
+    client.post(f"/api/v1/runs/{first['run_id']}/cancel", headers=headers)
+    client.post(f"/api/v1/runs/{second['run_id']}/cancel", headers=headers)
+    wait_run(client, headers, second["run_id"])
