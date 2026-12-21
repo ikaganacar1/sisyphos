@@ -67,6 +67,8 @@ async def get_conversation(conversation_id: str, before: str | None = None, stat
 async def patch_conversation(conversation_id: str, body: ConversationIn, state=Depends(app_state),
                        _=Depends(current_device)):
     existing(state, conversation_id)
+    if body.title is None and body.model is None:
+        raise ApiError(422, "empty_patch", "Değiştirilecek bir alan yok.")
     await require_model(state, body.model)
     conversation = state.store.update_conversation(conversation_id, title=body.title, model=body.model)
     state.bus.publish("conversation.updated", {"conversation_id": conversation_id})

@@ -1,7 +1,7 @@
 """Application factory (spec §3)."""
 
 import asyncio
-import contextlib
+import logging
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -24,6 +24,7 @@ from .state import AppState
 from .store import Store, iso
 from .upstream import Upstream
 
+LOG = logging.getLogger(__name__)
 HOUSEKEEPING_SECONDS = 3600
 UPLOAD_GRACE = timedelta(hours=24)
 HTTP_ERRORS = {404: ("not_found", "Bulunamadı."), 405: ("method_not_allowed", "Bu işlem desteklenmiyor.")}
@@ -38,11 +39,14 @@ def purge_stale_uploads(store: Store) -> int:
     return len(stale)
 
 
-async def housekeeping(store: Store, bus: EventBus) -> None:
+async def housekeeping(store: Store, bus: EventBus, interval: float = HOUSEKEEPING_SECONDS) -> None:
     while True:
-        bus.prune()
-        purge_stale_uploads(store)
-        await asyncio.sleep(HOUSEKEEPING_SECONDS)
+        try:
+            bus.prune()
+            purge_stale_uploads(store)
+        except Exception:
+            LOG.exception("housekeeping iteration failed")
+        await asyncio.sleep(interval)
 
 
 def create_app(settings: Settings, *, upstream_transport=None, search=None, background: bool = True) -> FastAPI:
@@ -50,30 +54,46 @@ def create_app(settings: Settings, *, upstream_transport=None, search=None, back
     async def lifespan(app: FastAPI):
         settings.uploads_dir.mkdir(parents=True, exist_ok=True)
         store = Store(settings.db_path)
-        bus = EventBus(store, settings.event_max_rows, settings.event_max_days)
-        upstream = Upstream(settings.upstream_url, transport=upstream_transport)
-        catalog = ModelCatalog(upstream, load_capabilities(settings.capabilities_file))
-        runs = RunManager(store=store, bus=bus, upstream=upstream, catalog=catalog, settings=settings,
-                          search=search or NullSearch())
-        monitor = Monitor(upstream=upstream, store=store, bus=bus, settings=settings,
-                          runs_active=lambda: runs.active_count)
-        app.state.ctx = AppState(settings=settings, store=store, bus=bus,
-                                 auth=DeviceAuth(store, settings.auth_cache_seconds), upstream=upstream,
-                                 catalog=catalog, runs=runs, monitor=monitor)
-        runs.recover()
-        tasks = [asyncio.create_task(monitor.run()), asyncio.create_task(housekeeping(store, bus))] if background else []
+        upstream = runs = None
+        tasks: list[asyncio.Task] = []
         try:
+            bus = EventBus(store, settings.event_max_rows, settings.event_max_days)
+            upstream = Upstream(settings.upstream_url, transport=upstream_transport)
+            catalog = ModelCatalog(upstream, load_capabilities(settings.capabilities_file))
+            runs = RunManager(store=store, bus=bus, upstream=upstream, catalog=catalog, settings=settings,
+                              search=search or NullSearch())
+            monitor = Monitor(upstream=upstream, store=store, bus=bus, settings=settings,
+                              runs_active=lambda: runs.active_count)
+            app.state.ctx = AppState(settings=settings, store=store, bus=bus,
+                                     auth=DeviceAuth(store, settings.auth_cache_seconds), upstream=upstream,
+                                     catalog=catalog, runs=runs, monitor=monitor)
+            runs.recover()
+            if background:
+                tasks = [asyncio.create_task(monitor.run()), asyncio.create_task(housekeeping(store, bus))]
             yield
         finally:
-            for task in tasks:
-                task.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
-            await runs.shutdown()
-            for task in list(app.state.ctx.background):
-                task.cancel()
-            with contextlib.suppress(Exception):
-                await upstream.aclose()
-            store.close()
+            try:
+                for task in tasks:
+                    task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+            except Exception:
+                LOG.exception("background task shutdown failed")
+            if runs is not None:
+                try:
+                    await runs.shutdown()
+                except Exception:
+                    LOG.exception("run manager shutdown failed")
+                for task in list(app.state.ctx.background):
+                    task.cancel()
+            if upstream is not None:
+                try:
+                    await upstream.aclose()
+                except Exception:
+                    LOG.exception("upstream close failed")
+            try:
+                store.close()
+            except Exception:
+                LOG.exception("store close failed")
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
@@ -88,7 +108,14 @@ def create_app(settings: Settings, *, upstream_transport=None, search=None, back
     @app.exception_handler(StarletteHTTPException)
     async def http_error(_request, exc: StarletteHTTPException):
         code, message = HTTP_ERRORS.get(exc.status_code, ("http_error", "İstek işlenemedi."))
-        return JSONResponse({"error": {"code": code, "message": message}}, status_code=exc.status_code)
+        return JSONResponse({"error": {"code": code, "message": message}}, status_code=exc.status_code,
+                            headers=getattr(exc, "headers", None))
+
+    @app.exception_handler(Exception)
+    async def unexpected_error(request, exc: Exception):
+        LOG.error("unhandled error on %s %s", request.method, request.url.path, exc_info=exc)
+        return JSONResponse({"error": {"code": "internal_error",
+                                       "message": "Sunucuda beklenmeyen bir hata oluştu."}}, status_code=500)
 
     for module in (hello, conversations, run_routes):
         app.include_router(module.router, prefix="/api/v1")

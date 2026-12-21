@@ -61,3 +61,220 @@ def test_purge_removes_file_and_row(ctx, tmp_path):
     ctx.store._exec("UPDATE uploads SET created_at = '2000-01-01T00:00:00.000Z'")
     assert purge_stale_uploads(ctx.store) == 1
     assert not path.exists() and ctx.store.get_upload("ORPHAN") is None
+
+
+# --- review fixes ---------------------------------------------------------------------------------------------
+
+import asyncio
+import sqlite3
+
+import httpx
+import pytest
+from fastapi import APIRouter
+from fastapi.testclient import TestClient
+
+from sisyphos_gateway import api as api_module
+from sisyphos_gateway import deps, models
+from sisyphos_gateway.api import create_app, housekeeping
+
+
+def test_unhandled_exception_uses_the_envelope(settings, fake):
+    app = create_app(settings, upstream_transport=httpx.ASGITransport(app=fake.app), background=False)
+    boom = APIRouter()
+
+    @boom.get("/boom")
+    async def raise_error():
+        raise RuntimeError("secret detail")
+
+    app.include_router(boom)
+    with TestClient(app, raise_server_exceptions=False) as test_client:
+        response = test_client.get("/boom")
+    assert response.status_code == 500
+    assert response.json() == {"error": {"code": "internal_error",
+                                         "message": "Sunucuda beklenmeyen bir hata oluştu."}}
+    assert "secret detail" not in response.text
+
+
+def test_startup_failure_closes_the_store(settings, fake, monkeypatch):
+    closed = []
+    real_close = api_module.Store.close
+
+    def spy(self):
+        closed.append(self)
+        real_close(self)
+
+    def fail(_path):
+        raise RuntimeError("bad capabilities")
+
+    monkeypatch.setattr(api_module.Store, "close", spy)
+    monkeypatch.setattr(api_module, "load_capabilities", fail)
+    app = create_app(settings, upstream_transport=httpx.ASGITransport(app=fake.app), background=False)
+    with pytest.raises(RuntimeError, match="bad capabilities"):
+        with TestClient(app):
+            pass
+    assert len(closed) == 1
+    with pytest.raises(sqlite3.ProgrammingError):
+        closed[0].list_devices()
+
+
+def test_background_app_shuts_down_cleanly(settings, fake):
+    app = create_app(settings, upstream_transport=httpx.ASGITransport(app=fake.app), background=True)
+    with TestClient(app) as test_client:
+        store = test_client.app.state.ctx.store
+        assert test_client.get("/api/v1/hello").status_code == 401
+    with pytest.raises(sqlite3.ProgrammingError):
+        store.list_devices()
+
+
+def test_cleanup_steps_all_run_even_if_one_fails(settings, fake, monkeypatch):
+    app = create_app(settings, upstream_transport=httpx.ASGITransport(app=fake.app), background=False)
+    seen = {}
+
+    with TestClient(app) as test_client:
+        ctx = test_client.app.state.ctx
+        seen["store"] = ctx.store
+
+        async def bad_shutdown():
+            raise RuntimeError("shutdown failed")
+
+        monkeypatch.setattr(ctx.runs, "shutdown", bad_shutdown)
+    with pytest.raises(sqlite3.ProgrammingError):
+        seen["store"].list_devices()
+
+
+def test_housekeeping_survives_a_failing_iteration():
+    class FlakyStore:
+        calls = 0
+
+        def stale_uploads(self, _before):
+            self.calls += 1
+            if self.calls == 1:
+                raise RuntimeError("disk error")
+            return []
+
+    class Bus:
+        def prune(self):
+            pass
+
+    store = FlakyStore()
+
+    async def run():
+        task = asyncio.create_task(housekeeping(store, Bus(), interval=0.01))
+        for _ in range(100):
+            if store.calls >= 2:
+                break
+            await asyncio.sleep(0.01)
+        alive = not task.done()
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        return alive
+
+    assert asyncio.run(run()) is True
+    assert store.calls >= 2
+
+
+def test_last_seen_is_throttled(client, device, ctx, monkeypatch):
+    now = [1000.0]
+    monkeypatch.setattr(deps, "clock", lambda: now[0])
+    writes = []
+    real = ctx.store.touch_device
+    monkeypatch.setattr(ctx.store, "touch_device", lambda device_id: (writes.append(device_id), real(device_id)))
+    headers = device["headers"]
+    client.get("/api/v1/hello", headers=headers)
+    now[0] += 30
+    client.get("/api/v1/hello", headers=headers)
+    assert len(writes) == 1
+    now[0] += 31
+    client.get("/api/v1/hello", headers=headers)
+    assert len(writes) == 2
+    assert ctx.store.device_by_fingerprint(device["cert"]["sha256"])["last_seen_at"] is not None
+
+
+def test_http_exception_keeps_headers(client, device):
+    response = client.put("/api/v1/conversations", headers=device["headers"])
+    assert response.status_code == 405
+    assert "GET" in response.headers["allow"]
+    assert response.json()["error"]["code"] == "method_not_allowed"
+
+
+def test_empty_patch_is_rejected(client, device, ctx):
+    headers = device["headers"]
+    conversation = new_conversation(client, headers)
+    seq_before = ctx.store.event_bounds()
+    response = client.patch(f"/api/v1/conversations/{conversation['id']}", json={}, headers=headers)
+    assert response.status_code == 422
+    assert response.json() == {"error": {"code": "empty_patch", "message": "Değiştirilecek bir alan yok."}}
+    assert ctx.store.get_conversation(conversation["id"])["updated_at"] == conversation["updated_at"]
+    assert ctx.store.event_bounds() == seq_before
+
+
+CONVERSATION_ROUTES = [
+    ("get", "/api/v1/conversations", None),
+    ("post", "/api/v1/conversations", {}),
+    ("get", "/api/v1/conversations/X", None),
+    ("patch", "/api/v1/conversations/X", {"title": "t"}),
+    ("delete", "/api/v1/conversations/X", None),
+    ("post", "/api/v1/conversations/X/messages", {"client_msg_id": "12345678", "text": "merhaba"}),
+]
+
+
+@pytest.mark.parametrize("method,path,body", CONVERSATION_ROUTES)
+def test_conversation_routes_require_client_cert(client, method, path, body):
+    response = client.request(method, path, json=body)
+    assert response.status_code == 401
+    assert response.json()["error"]["code"] == "unauthorized"
+
+
+def test_revoked_device_gets_403(client, device, ctx):
+    ctx.store.revoke_device("test-phone")
+    response = client.get("/api/v1/conversations", headers=device["headers"])
+    assert response.status_code == 403 and response.json()["error"]["code"] == "device_revoked"
+
+
+def test_conversation_pagination_visits_each_once(client, device):
+    headers = device["headers"]
+    created = {new_conversation(client, headers)["id"] for _ in range(31)}
+    seen, cursor, pages = [], None, 0
+    while True:
+        url = "/api/v1/conversations" + (f"?cursor={cursor}" if cursor else "")
+        page = client.get(url, headers=headers).json()
+        seen += [c["id"] for c in page["items"]]
+        pages += 1
+        cursor = page["next_cursor"]
+        if cursor is None:
+            break
+    assert pages == 2 and len(seen) == 31 and set(seen) == created
+
+
+def test_message_pagination(client, device, ctx):
+    headers = device["headers"]
+    conversation = new_conversation(client, headers)
+    ids = [ctx.store.add_message(conversation["id"], "user", f"m{i}")["id"] for i in range(51)]
+    first = client.get(f"/api/v1/conversations/{conversation['id']}", headers=headers).json()
+    assert [m["id"] for m in first["messages"]] == ids[1:] and first["has_more"] is True
+    older = client.get(f"/api/v1/conversations/{conversation['id']}?before={ids[1]}", headers=headers).json()
+    assert [m["id"] for m in older["messages"]] == ids[:1] and older["has_more"] is False
+
+
+def test_patch_with_unknown_model_is_rejected(client, device):
+    conversation = new_conversation(client, device["headers"])
+    response = client.patch(f"/api/v1/conversations/{conversation['id']}", json={"model": "nope"},
+                            headers=device["headers"])
+    assert response.status_code == 404 and response.json()["error"]["code"] == "model_not_found"
+
+
+def test_unknown_conversation_is_404(client, device):
+    response = client.get("/api/v1/conversations/NOPE", headers=device["headers"])
+    assert response.status_code == 404 and response.json()["error"]["code"] == "conversation_not_found"
+
+
+def test_patch_moves_conversation_to_top(client, device):
+    import time
+    headers = device["headers"]
+    first = new_conversation(client, headers)
+    time.sleep(0.01)
+    second = new_conversation(client, headers)
+    time.sleep(0.01)
+    client.patch(f"/api/v1/conversations/{first['id']}", json={"title": "Yeni"}, headers=headers)
+    listing = client.get("/api/v1/conversations", headers=headers).json()
+    assert [c["id"] for c in listing["items"]] == [first["id"], second["id"]]
