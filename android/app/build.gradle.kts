@@ -17,8 +17,27 @@ android {
         versionName = "0.1.0"
     }
 
+    // The release key lives outside the repository (README "Release"): a properties file named by the
+    // `sisyphosKeystore` Gradle property, or ~/.config/sisyphos-android/keystore.properties.
+    val keystoreFile = file(
+        (findProperty("sisyphosKeystore") as String?)
+            ?: "${System.getProperty("user.home")}/.config/sisyphos-android/keystore.properties",
+    )
+    if (keystoreFile.isFile) {
+        val props = java.util.Properties().apply { keystoreFile.inputStream().use { load(it) } }
+        signingConfigs {
+            create("release") {
+                storeFile = file(props.getProperty("storeFile"))
+                storePassword = props.getProperty("storePassword")
+                keyAlias = props.getProperty("keyAlias")
+                keyPassword = props.getProperty("keyPassword")
+            }
+        }
+    }
+
     buildTypes {
         release {
+            signingConfig = signingConfigs.findByName("release")
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")

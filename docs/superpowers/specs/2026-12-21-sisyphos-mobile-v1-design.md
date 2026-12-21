@@ -266,17 +266,19 @@ Tek modül `:app`, paketlere ayrılmış. DI elle kurulan bir `AppContainer` ile
 | Paket | Sorumluluk |
 |---|---|
 | `net.tls` | AndroidKeyStore anahtarı + zincir `X509KeyManager`, CA'ya pinli `TrustManager` |
-| `net.api` | OkHttp + Retrofit + kotlinx.serialization, uç seçici (genel / LAN) |
+| `net.api` | OkHttp + kotlinx.serialization, elle yazılmış ince `SisyphosApi` (Retrofit yok, P3 A3), uç seçici (genel / LAN) |
 | `net.events` | WebSocket istemcisi, 1 sn → 60 sn üstel bekleme + jitter, `hello{last_seq}`, olay dağıtıcı |
 | `data` | Room (sohbetler, mesajlar, `last_seq`), DataStore (ayarlar), depolar |
-| `pairing` | CameraX + ML Kit barcode (bundled, çevrimdışı), CSR (bcpkix), enroll istemcisi |
+| `pairing` | QR yükü ve enroll istemcisi. CameraX + ML Kit barcode (bundled, çevrimdışı) taraması `ui` içinde, CSR (bcpkix) `net.tls` içinde |
 | `service` | `SisyphosConnectionService`: `specialUse` ön plan servisi, WebSocket'in sahibi |
-| `notify` | Kanallar: Bağlantı (düşük, kalıcı servis bildirimi), Sunucu uyarıları (yüksek, `monitor.alert`), Yanıt hazır (normal, uygulama ön planda değilken `run.done` ya da `run.error` gelince) |
+| `service` (bildirimler) | `Notifications.kt`, kanallar: Bağlantı (düşük, kalıcı servis bildirimi), Sunucu uyarıları (yüksek, `monitor.alert`), Yanıt hazır (normal, uygulama ön planda değilken `run.done` ya da `run.error` gelince) |
 | `ui` | Compose ekranları, M3 tema |
 
 **Uç seçimi:** Son başarılı uç önce denenir (3 sn bağlantı zaman aşımı), sonra diğeri. LAN ucu için Android 17'nin `ACCESS_LOCAL_NETWORK` izni istenir. Sertifika hatasında TLS asla gevşetilmez.
 
-**Arka plan:** Servis, ayarlardaki "Sürekli bağlı" açıkken çalışır. Pil optimizasyonu muafiyeti ayarlardan istenir. Açılışta başlatma Android 17'de doğrulandıktan sonra eklenir (açık konular).
+**Arka plan:** Servis, ayarlardaki "Sürekli bağlı" açıkken çalışır; kapalıyken yalnız uygulama ön plandayken çalışır ve arka planda bildirim gelmez (emülatörde ölçüldü). Pil optimizasyonu muafiyeti ayarlardan istenir. Açılışta başlatma Android 17'de doğrulandıktan sonra eklenir (açık konular).
+
+**Uygulandığı haliyle (P3, 2026-12-22):** Kararlar A1–A17 ve canlı uçtan uca sonuçlar `docs/superpowers/plans/2026-12-22-p3-android-v1.md` içinde. Derleme, kurulum ve eşleştirme: `android/README.md`. v1'de eksik kalanlar: `ACTION_SEND` paylaşım hedefi ve sohbetteki ek küçük resimleri.
 
 ### 10.2 Ekranlar
 

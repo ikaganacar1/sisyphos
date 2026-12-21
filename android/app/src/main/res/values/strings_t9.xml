@@ -81,7 +81,7 @@
     <string name="settings_endpoint_unset">ayarlı değil</string>
     <string name="settings_background">Arka plan</string>
     <string name="settings_keep_connected">Sürekli bağlı</string>
-    <string name="settings_keep_connected_desc">Kapalıyken de uyarı gelir; kalıcı "Sisyphos bağlı" bildirimi görünür.</string>
+    <string name="settings_keep_connected_desc">Uygulama kapalıyken de uyarı ve yanıt bildirimleri gelir; kalıcı "Sisyphos bağlı" bildirimi görünür.</string>
     <string name="settings_battery">Pil optimizasyonu</string>
     <string name="settings_battery_exempt">Muaf; bağlantı korunur</string>
     <string name="settings_battery_not_exempt">Muaf değil; bağlantı kopabilir</string>
