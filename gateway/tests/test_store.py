@@ -77,3 +77,64 @@ def test_update_message_sources_round_trip(store):
     store.update_message(message["id"], text="cevap", status="done", sources=[{"n": 1, "url": "https://a.example"}])
     saved = store.get_message(message["id"])
     assert (saved["text"], saved["status"], saved["sources"][0]["n"]) == ("cevap", "done", 1)
+
+
+def _run(store):
+    conversation = store.create_conversation()
+    user = store.add_message(conversation["id"], "user", "soru")
+    assistant = store.add_message(conversation["id"], "assistant", "", status="pending")
+    return store.create_run(conversation_id=conversation["id"], user_message_id=user["id"],
+                            assistant_message_id=assistant["id"], model="muse-fast", web=True)
+
+
+def test_runs_and_interrupted_runs(store):
+    run = _run(store)
+    assert store.get_run(run["id"])["web"] is True
+    assert store.run_for_user_message(run["user_message_id"])["id"] == run["id"]
+    assert [r["id"] for r in store.interrupted_runs()] == [run["id"]]
+    store.update_run(run["id"], state="done", stage="done", usage={"completion_tokens": 3}, finished=True)
+    saved = store.get_run(run["id"])
+    assert saved["usage"] == {"completion_tokens": 3} and saved["finished_at"] is not None
+    assert store.interrupted_runs() == []
+
+
+def test_upload_round_trip(store):
+    store.add_upload(upload_id="U1", device_id="d1", kind="pdf", mime="application/pdf",
+                     path="/tmp/U1.pdf", size=10, text="metin", meta={"pages": 2})
+    assert store.get_upload("U1")["meta"] == {"pages": 2}
+    assert store.get_upload("missing") is None
+
+
+def test_events_sequence_bounds_and_prune(store):
+    assert store.event_bounds() == (1, 0)
+    seqs = [store.append_event("t", {"i": i})["seq"] for i in range(5)]
+    assert seqs == sorted(seqs)
+    assert [e["data"]["i"] for e in store.events_after(seqs[1])] == [2, 3, 4]
+    store.prune_events(max_rows=2, max_days=7)
+    assert store.event_bounds() == (seqs[3], seqs[4])
+    assert store.append_event("t", {})["seq"] == seqs[4] + 1
+
+
+def test_stale_uploads_are_unreferenced_or_from_deleted_conversations(store):
+    for upload_id in ("KEPT", "ORPHAN", "DELETED"):
+        store.add_upload(upload_id=upload_id, device_id="d1", kind="text", mime="text/plain",
+                         path=f"/tmp/{upload_id}.txt", size=1, text="x", meta={})
+    live = store.create_conversation()
+    gone = store.create_conversation()
+    store.add_message(live["id"], "user", "a", attachments=["KEPT"])
+    store.add_message(gone["id"], "user", "b", attachments=["DELETED"])
+    store.delete_conversation(gone["id"])
+    assert store.stale_uploads("0000") == []
+    stale = store.stale_uploads("9999")
+    assert sorted(u["id"] for u in stale) == ["DELETED", "ORPHAN"]
+    store.delete_upload("ORPHAN")
+    assert store.get_upload("ORPHAN") is None
+
+
+def test_alert_open_is_deduplicated(store):
+    assert store.open_alert("gpu_hot", "gpu0", "warning", "Sıcak", "90 °C") is not None
+    assert store.open_alert("gpu_hot", "gpu0", "warning", "Sıcak", "90 °C") is None
+    assert [a["subject"] for a in store.open_alerts()] == ["gpu0"]
+    assert store.resolve_alert("gpu_hot", "gpu0")["resolved_at"] is not None
+    assert store.resolve_alert("gpu_hot", "gpu0") is None
+    assert store.open_alerts() == []

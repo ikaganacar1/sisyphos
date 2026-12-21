@@ -275,3 +275,139 @@ class Store:
         if fields:
             params.append(message_id)
             self._exec(f"UPDATE messages SET {', '.join(fields)} WHERE id = ?", params)
+
+    # Runs
+
+    @staticmethod
+    def _run(row: dict | None) -> dict | None:
+        if row is None:
+            return None
+        row["web"] = bool(row["web"])
+        row["usage"] = json.loads(row["usage"]) if row["usage"] else None
+        return row
+
+    def create_run(self, *, conversation_id: str, user_message_id: str, assistant_message_id: str,
+                   model: str, web: bool) -> dict:
+        run = {"id": new_id(), "conversation_id": conversation_id, "user_message_id": user_message_id,
+               "assistant_message_id": assistant_message_id, "model": model, "web": bool(web),
+               "state": "queued", "stage": "queued", "error_code": None, "error_message": None,
+               "usage": None, "created_at": utcnow(), "finished_at": None}
+        self._exec(
+            "INSERT INTO runs (id, conversation_id, user_message_id, assistant_message_id, model, web, state, "
+            "stage, created_at) VALUES (?, ?, ?, ?, ?, ?, 'queued', 'queued', ?)",
+            (run["id"], conversation_id, user_message_id, assistant_message_id, model, int(bool(web)),
+             run["created_at"]),
+        )
+        return run
+
+    def get_run(self, run_id: str) -> dict | None:
+        return self._run(self._one("SELECT * FROM runs WHERE id = ?", (run_id,)))
+
+    def run_for_user_message(self, message_id: str) -> dict | None:
+        return self._run(self._one("SELECT * FROM runs WHERE user_message_id = ?", (message_id,)))
+
+    def update_run(self, run_id: str, *, state: str | None = None, stage: str | None = None,
+                   error_code: str | None = None, error_message: str | None = None,
+                   usage: dict | None = None, finished: bool = False) -> None:
+        fields, params = [], []
+        for column, value in (("state", state), ("stage", stage), ("error_code", error_code),
+                              ("error_message", error_message)):
+            if value is not None:
+                fields.append(f"{column} = ?")
+                params.append(value)
+        if usage is not None:
+            fields.append("usage = ?")
+            params.append(json.dumps(usage))
+        if finished:
+            fields.append("finished_at = ?")
+            params.append(utcnow())
+        if fields:
+            params.append(run_id)
+            self._exec(f"UPDATE runs SET {', '.join(fields)} WHERE id = ?", params)
+
+    def interrupted_runs(self) -> list[dict]:
+        placeholders = ", ".join("?" for _ in TERMINAL_RUN_STATES)
+        rows = self._all(f"SELECT * FROM runs WHERE state NOT IN ({placeholders})", TERMINAL_RUN_STATES)
+        return [self._run(row) for row in rows]
+
+    # Uploads
+
+    def add_upload(self, *, upload_id: str, device_id: str, kind: str, mime: str, path: str, size: int,
+                   text: str | None, meta: dict) -> dict:
+        created_at = utcnow()
+        self._exec(
+            "INSERT INTO uploads (id, device_id, kind, mime, path, bytes, text, meta, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (upload_id, device_id, kind, mime, path, size, text, json.dumps(meta, ensure_ascii=False), created_at),
+        )
+        return {"id": upload_id, "device_id": device_id, "kind": kind, "mime": mime, "path": path,
+                "bytes": size, "text": text, "meta": meta, "created_at": created_at}
+
+    def get_upload(self, upload_id: str) -> dict | None:
+        row = self._one("SELECT * FROM uploads WHERE id = ?", (upload_id,))
+        if row is not None:
+            row["meta"] = json.loads(row["meta"])
+        return row
+
+    def stale_uploads(self, created_before: str) -> list[dict]:
+        """Uploads older than the cutoff that no live conversation's message refers to."""
+        return self._all(
+            "SELECT u.* FROM uploads u WHERE u.created_at < ? AND NOT EXISTS ("
+            " SELECT 1 FROM messages m JOIN conversations c ON c.id = m.conversation_id,"
+            " json_each(m.attachments) a WHERE a.value = u.id AND c.deleted_at IS NULL)",
+            (created_before,),
+        )
+
+    def delete_upload(self, upload_id: str) -> None:
+        self._exec("DELETE FROM uploads WHERE id = ?", (upload_id,))
+
+    # Events
+
+    def append_event(self, type_: str, data: dict) -> dict:
+        ts = utcnow()
+        cursor = self._exec("INSERT INTO events (ts, type, data) VALUES (?, ?, ?)",
+                            (ts, type_, json.dumps(data, ensure_ascii=False)))
+        return {"seq": cursor.lastrowid, "ts": ts, "type": type_, "data": data}
+
+    def events_after(self, seq: int, limit: int = 1000) -> list[dict]:
+        rows = self._all("SELECT * FROM events WHERE seq > ? ORDER BY seq LIMIT ?", (seq, limit))
+        return [{"seq": r["seq"], "ts": r["ts"], "type": r["type"], "data": json.loads(r["data"])} for r in rows]
+
+    def event_bounds(self) -> tuple[int, int]:
+        """(lowest seq still stored, last seq ever assigned). Empty log → (high + 1, high)."""
+        sequence = self._one("SELECT seq FROM sqlite_sequence WHERE name = 'events'")
+        high = sequence["seq"] if sequence else 0
+        low = self._one("SELECT MIN(seq) AS low FROM events")["low"]
+        return (low if low is not None else high + 1), high
+
+    def prune_events(self, max_rows: int, max_days: int) -> None:
+        cutoff = iso(datetime.now(timezone.utc) - timedelta(days=max_days))
+        self._exec("DELETE FROM events WHERE ts < ?", (cutoff,))
+        self._exec("DELETE FROM events WHERE seq <= (SELECT MAX(seq) FROM events) - ?", (max_rows,))
+
+    # Alerts
+
+    def open_alert(self, rule: str, subject: str, level: str, title: str, body: str) -> dict | None:
+        if self._one("SELECT id FROM alerts WHERE rule = ? AND subject = ? AND resolved_at IS NULL",
+                     (rule, subject)):
+            return None
+        alert = {"id": new_id(), "rule": rule, "subject": subject, "level": level, "title": title,
+                 "body": body, "opened_at": utcnow(), "resolved_at": None}
+        self._exec(
+            "INSERT INTO alerts (id, rule, subject, level, title, body, opened_at, resolved_at) "
+            "VALUES (:id, :rule, :subject, :level, :title, :body, :opened_at, :resolved_at)",
+            alert,
+        )
+        return alert
+
+    def resolve_alert(self, rule: str, subject: str) -> dict | None:
+        alert = self._one("SELECT * FROM alerts WHERE rule = ? AND subject = ? AND resolved_at IS NULL",
+                          (rule, subject))
+        if alert is None:
+            return None
+        alert["resolved_at"] = utcnow()
+        self._exec("UPDATE alerts SET resolved_at = ? WHERE id = ?", (alert["resolved_at"], alert["id"]))
+        return alert
+
+    def open_alerts(self) -> list[dict]:
+        return self._all("SELECT * FROM alerts WHERE resolved_at IS NULL ORDER BY opened_at")
