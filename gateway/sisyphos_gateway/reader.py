@@ -45,6 +45,13 @@ class ReadError(Exception):
     """The page could not be read. The message is for logs, never for the phone."""
 
 
+class PolicyError(ReadError):
+    """The URL, its port or its address is refused by policy (spec §7.3), as opposed to a failed fetch.
+
+    Web search drops such a hit entirely: its URL is never shown as a source, not even as a snippet.
+    """
+
+
 def public_address(address) -> bool:
     """E3: globally routable; IPv4-mapped IPv6 is judged by its IPv4 address."""
     if isinstance(address, str):
