@@ -116,7 +116,7 @@ Taban yol `/api/v1`. Gövdeler JSON, alanlar `snake_case`, kimlikler ULID, zaman
 | `GET /runs/{id}` | `{state, stage, text_so_far, sources, error}` |
 | `POST /runs/{id}/cancel` | Yalnız gateway'in kendi run'ını iptal eder |
 | `POST /uploads` | multipart, ≤ 20 MiB. `image/jpeg·png·webp`, `application/pdf`, `text/plain·markdown` → `{upload_id, kind, pages?, chars?}` |
-| `GET /models` | `[{name, backend, capabilities: {text, vision}, verified, state, tuning_active, loading: {stage, detail}?}]`. Embedding modelleri gizlenir. |
+| `GET /models` | `{items: [{name, backend, capabilities: {text, vision}, verified, state, tuning_active, loading: {stage, elapsed_s}?}], default_text, default_vision}`. Embedding modelleri gizlenir. |
 | `POST /models/{name}/load` · `/unload` | 11435 `POST /api/models/load|unload`'a gider. Gateway `X-Llama-Swap-Admin: 1` başlığını kendisi ekler. |
 | `GET /monitor/snapshot` | `{gpus: [{index, name, temp_c, mem_used_mib, mem_total_mib, util_pct, power_w}], running: [...], inflight, router_online, alerts: [...]}` |
 
@@ -134,7 +134,7 @@ Zarf: `{"seq": 123, "ts": "...", "type": "...", "data": {...}}`. `seq` sunucu ge
 | `run.done` | `{run_id, message_id, usage}` |
 | `run.error` | `{run_id, code, message}` |
 | `model.state` | `{name, state}` |
-| `model.loading` | `{name, stage, detail}` (panelin `/api/loading` olaylarından) |
+| `model.loading` | `{name, state, stage, elapsed_s}` (panelin `/api/loading` kayıtlarından, aşama değiştikçe) |
 | `monitor.alert` · `monitor.resolved` | `{alert_id, level: warning·critical, title, body}` |
 | `conversation.updated` | `{conversation_id}` (başlık, model değişimi) |
 | `sync.reset` | İstenen `last_seq` artık günlükte yok, REST'ten yeniden yükle |
@@ -193,7 +193,7 @@ Yalnız `http`/`https`, 80/443 portları. DNS çözülür, adresin hepsi genel o
 
 ## 9. Sunucu izleme ve uyarılar
 
-Gateway 10 sn'de bir 11435'ten `/api/overview` ve `/api/status` okur. v1 kuralları sabittir (`gateway/alerts.yaml`):
+Gateway 10 sn'de bir 11435'ten `/api/overview` ve `/api/status` okur. v1 kuralları koddaki sabitlerdir (`gateway/sisyphos_gateway/monitor.py`):
 
 | Kural | Seviye | Koşul |
 |---|---|---|
@@ -254,7 +254,7 @@ Tek modül `:app`, paketlere ayrılmış. DI elle kurulan bir `AppContainer` ile
 
 ## 12. Testler
 
-**Gateway (pytest + pytest-asyncio):** Sahte bir 11435 (FastAPI: `/v1/models`, akışlı `/v1/chat/completions`, `/api/status`, `/api/overview`, `/api/loading`, load/unload), sahte SearXNG ve yerel test sayfaları kullanılır. Okuyucunun adres denetimi testlerde enjekte edilen bir çözücüyle çalışır.
+**Gateway (pytest + anyio):** Sahte bir 11435 (FastAPI: `/v1/models`, akışlı `/v1/chat/completions`, `/api/status`, `/api/overview`, `/api/loading`, load/unload), sahte SearXNG ve yerel test sayfaları kullanılır. Okuyucunun adres denetimi testlerde enjekte edilen bir çözücüyle çalışır.
 
 - Kimlik: başlıksız ya da geçersiz sertifika → 401. İptal edilmiş cihaz → 403. Açık WebSocket iptalde kapanır.
 - Idempotency: aynı `client_msg_id` → aynı `message_id`/`run_id`.
@@ -276,7 +276,7 @@ Tek modül `:app`, paketlere ayrılmış. DI elle kurulan bir `AppContainer` ile
 ```text
 /mnt/2tb_ssd/sisyphos/              (git; eski yol gguf_models/llama-swap-migration → symlink)
   admin/  install.sh  generate.py … mevcut router ve panel (v1'de değişmez)
-  gateway/                          sisyphos_gateway paketi, tests/, pyproject.toml, capabilities.yaml, alerts.yaml
+  gateway/                          sisyphos_gateway paketi, tests/, pyproject.toml, capabilities.yaml
   android/                          Gradle projesi (:app)
   deploy/
     nginx/sisyphos.conf
@@ -295,12 +295,13 @@ Tek modül `:app`, paketlere ayrılmış. DI elle kurulan bir `AppContainer` ile
 
 | Plan | İçerik | Bağımlılık |
 |---|---|---|
-| P1 | Gateway iskeleti + test düzeni, PKI/`sisyphos-pair`, Nginx, kimlik, sohbet/run/olay/WebSocket, modeller, izleme, yüklemeler, dağıtım | — |
+| P1a | Gateway çekirdeği: test düzeni, kimlik (başlıktan), sohbet/run/olay/WebSocket, modeller, izleme, yüklemeler. Root gerektirmez, sahte 11435 ile test edilir. | — |
+| P1b | PKI/`sisyphos-pair`, Nginx mTLS, systemd birimi, `install-gateway.sh`, host adımları (root) | P1a |
 | P2 | SearXNG dağıtımı + arama/okuyucu/sentez | P1'in API sözleşmesi |
 | P3 | Android v1 (önce taslak onayı) | P1 sözleşmesi. P2 ile paralel. |
 | P4 | Telefon araçları | Ayrı tasarım |
 
-Uygulama Sonnet alt ajanlarıyla görev görev yürütülür. Astra (Codex fork `01a29992-…`, salt okunur) şu kilometre taşlarında inceleme yapar: P1 sözleşmesi donmadan önce, her planın sonunda ve güvenlik açısından kritik değişikliklerde (PKI, Nginx, SSRF).
+Uygulama Sonnet alt ajanlarıyla görev görev yürütülür. Astra (Codex fork `01a29992-…`, salt okunur) şu kilometre taşlarında inceleme yapar: P1a sonunda API sözleşmesi donmadan önce, her planın sonunda ve güvenlik açısından kritik değişikliklerde (PKI, Nginx, SSRF).
 
 ## 15. Açık konular (planın ilk görevlerinde ölçülecek)
 
