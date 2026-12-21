@@ -5,6 +5,7 @@ import contextlib
 import logging
 import time
 from collections.abc import Callable
+from datetime import date
 from typing import Protocol
 
 from .prompt import Source
@@ -25,8 +26,11 @@ class NullSearch:
         return []
 
 
-REWRITE_SYSTEM = ("Son kullanıcı mesajı için bağlamdan bağımsız, tek satırlık bir web arama sorgusu yaz. "
-                  "Yalnız sorguyu yaz.")
+REWRITE_SYSTEM = ("Bugünün tarihi: {today}. Son kullanıcı mesajı için bağlamdan bağımsız, tek satırlık bir web arama "
+                  "sorgusu yaz: soru cümlesi değil, arama motoruna yazılacak anahtar kelimeler. Göreli zaman "
+                  "ifadelerini (bugün, bu hafta, geçen ay) somut tarihe çevir. Yalnız sorguyu yaz.")
+TR_MONTHS = ("Ocak", "Şubat", "Mart", "Nisan", "Mayıs", "Haziran", "Temmuz", "Ağustos", "Eylül", "Ekim", "Kasım",
+             "Aralık")
 REWRITE_TIMEOUT_SECONDS = 10.0
 REWRITE_TURNS = 4
 REWRITE_TURN_CHARS = 500
@@ -43,9 +47,11 @@ class WebSearch:
     gather() runs inside the run's gate slot, so the rewrite never acquires the gate again.
     """
 
-    def __init__(self, searxng, reader, upstream, capabilities, pages: int = 4, model_ready=None):
+    def __init__(self, searxng, reader, upstream, capabilities, pages: int = 4, model_ready=None,
+                 today: Callable[[], date] = date.today):
         # model_ready: async callable(model) -> bool; a cold model skips the rewrite (it must not load the model).
         self._model_ready = model_ready
+        self._today = today
         self._searxng = searxng
         self._reader = reader
         self._upstream = upstream
@@ -102,8 +108,11 @@ class WebSearch:
         return None
 
     async def _query(self, text: str, history: list[dict], model: str) -> str:
-        if not history:
-            return text[:QUERY_MAX_CHARS]
+        """A keyword query written by the chat model when it is already loaded; the user's own text otherwise.
+
+        The first message is rewritten too: search engines (Bing above all) match a long natural-language question
+        on its filler words ("bu", "hafta") and return unrelated pages (measured live, plan E5 amendment).
+        """
         previous = next((m["text"] for m in reversed(history) if m["role"] == "user"), "")
         # The new question first: a long previous message must never push it out of the query.
         fallback = f"{text} {previous}"[:QUERY_MAX_CHARS] if previous else text[:QUERY_MAX_CHARS]
@@ -114,7 +123,7 @@ class WebSearch:
                  for m in history[-REWRITE_TURNS:]]
         lines = [f"{who}: {body}" for who, body in turns] + [f"Yeni kullanıcı mesajı: {text[:REWRITE_TURN_CHARS * 2]}"]
         payload = {"max_tokens": 256, "temperature": 0, **self._capabilities.quick_options(model), "model": model,
-                   "messages": [{"role": "system", "content": REWRITE_SYSTEM},
+                   "messages": [{"role": "system", "content": REWRITE_SYSTEM.format(today=self._today_text())},
                                 {"role": "user", "content": "\n".join(lines)}]}
         try:
             query = await self._rewrite(payload)
@@ -125,6 +134,10 @@ class WebSearch:
             LOG.info("query rewrite unusable, using the message text")
             return fallback
         return query
+
+    def _today_text(self) -> str:
+        today = self._today()
+        return f"{today.day} {TR_MONTHS[today.month - 1]} {today.year}"
 
     async def _ready(self, model: str) -> bool:
         try:

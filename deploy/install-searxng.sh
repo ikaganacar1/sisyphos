@@ -30,6 +30,8 @@ use_default_settings:
 engines:
   - name: bing
     disabled: false
+  - name: duckduckgo
+    weight: 2
 general:
   instance_name: sisyphos
   contact_url: "https://github.com/ikaganacar1/sisyphos"

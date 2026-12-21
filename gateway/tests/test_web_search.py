@@ -5,6 +5,7 @@ import re
 
 import httpx
 import pytest
+from datetime import date
 from fastapi.testclient import TestClient
 
 from sisyphos_gateway import search as search_module
@@ -96,18 +97,38 @@ def web(searxng=None, reader=None, upstream=None, pages=4):
 
 
 @pytest.mark.anyio
-async def test_a_first_message_searches_with_the_raw_text_and_makes_no_rewrite(fake, upstream):
+async def test_a_first_message_is_rewritten_too_with_todays_date(fake, upstream):
+    fake.reply = ["istanbul hava durumu 22 Aralık 2026\n"]
     searxng = FakeSearxng([hit(1)])
     stages = Stages()
-    await web(searxng, upstream=upstream).gather("  bugün hava nasıl?", [], "muse-fast", stages)
-    assert searxng.queries == ["  bugün hava nasıl?"] and fake.requests == []
+    provider = WebSearch(searxng, FakeReader(), upstream, CAPS, today=lambda: date(2026, 12, 22))
+    await provider.gather("  bugün hava nasıl?", [], "muse-fast", stages)
+    assert searxng.queries == ["istanbul hava durumu 22 Aralık 2026"]
+    system, user = fake.requests[0]["messages"]
+    assert system["content"].startswith("Bugünün tarihi: 22 Aralık 2026.")
+    assert user["content"] == "Yeni kullanıcı mesajı:   bugün hava nasıl?"
     assert stages[0] == ("searching", "Web'de aranıyor.")
 
 
 @pytest.mark.anyio
-async def test_the_raw_text_is_cut_to_300_characters(upstream):
+async def test_a_first_message_with_a_cold_model_searches_with_the_raw_text(fake, upstream):
+    async def cold(model):
+        return False
+
     searxng = FakeSearxng([hit(1)])
-    await web(searxng, upstream=upstream).gather("a" * 500, [], "muse-fast", Stages())
+    provider = WebSearch(searxng, FakeReader(), upstream, CAPS, model_ready=cold)
+    await provider.gather("  bugün hava nasıl?", [], "muse-fast", Stages())
+    assert searxng.queries == ["  bugün hava nasıl?"] and fake.requests == []
+
+
+@pytest.mark.anyio
+async def test_the_raw_text_is_cut_to_300_characters(upstream):
+    async def cold(model):
+        return False
+
+    searxng = FakeSearxng([hit(1)])
+    await WebSearch(searxng, FakeReader(), upstream, CAPS, model_ready=cold).gather("a" * 500, [], "muse-fast",
+                                                                                   Stages())
     assert searxng.queries == ["a" * 300]
 
 
@@ -120,7 +141,7 @@ async def test_with_history_the_rewrite_becomes_the_query(fake, upstream):
     payload = fake.requests[0]
     assert payload["max_tokens"] == 256 and payload["temperature"] == 0
     assert payload["chat_template_kwargs"] == {"enable_thinking": False}
-    assert payload["messages"][0]["content"].startswith("Son kullanıcı mesajı için")
+    assert "Son kullanıcı mesajı için" in payload["messages"][0]["content"]
     prompt = payload["messages"][1]["content"]
     assert "Kullanıcı: soru 2" in prompt and "Asistan: cevap 2" in prompt and "soru 0" not in prompt
     assert prompt.rstrip().endswith("peki yarın?")
