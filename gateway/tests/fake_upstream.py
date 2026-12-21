@@ -1,0 +1,100 @@
+import asyncio
+import json
+
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse, StreamingResponse
+
+
+def sse(data: dict) -> str:
+    return "data: " + json.dumps(data) + "\n\n"
+
+
+class FakeUpstream:
+    """In-process stand-in for the panel on 11435. Tests mutate its attributes."""
+
+    def __init__(self):
+        self.models = [
+            {"name": "muse-fast", "backend": "vllm", "embeddings": False},
+            {"name": "qwen3.8-27b", "backend": "vllm", "embeddings": False},
+            {"name": "embedding-gemma2", "backend": "llama-server", "embeddings": True},
+        ]
+        self.states = {"muse-fast": "ready", "qwen3.8-27b": "unloaded", "embedding-gemma2": "unloaded"}
+        self.tuning: dict[str, dict] = {}
+        self.reasoning: list[str] = []
+        self.reply = ["Mer", "haba", "!"]
+        self.cut_after: int | None = None  # end the stream after this many content pieces, with no finish
+        self.delay = 0.0
+        self.busy_times = 0
+        self.fail_with: tuple[int, str] | None = None
+        self.online = True
+        self.gpus = [{"index": "0", "uuid": "GPU-0", "name": "NVIDIA GeForce RTX 3090", "used": "1730",
+                      "total": "24576", "utilization": "3", "temperature": "43", "power": "25.5"}]
+        self.loading_items: list[dict] = []
+        self.requests: list[dict] = []
+        self.actions: list[tuple[str, str]] = []
+        self.app = self._build()
+
+    def _build(self) -> FastAPI:
+        app = FastAPI()
+
+        @app.get("/api/status")
+        async def status():
+            if not self.online:
+                return JSONResponse({"detail": "llama-swap servisine erişilemiyor."}, 503)
+            return {name: {"value": state} for name, state in self.states.items()}
+
+        @app.get("/api/overview")
+        async def overview():
+            if not self.online:
+                return JSONResponse({"detail": "down"}, 503)
+            active = [{"model": name, "state": state} for name, state in self.states.items() if state == "ready"]
+            return {"gpus": self.gpus, "active": active, "sampled_at": 0}
+
+        @app.get("/api/loading")
+        async def loading():
+            return {"online": self.online, "items": self.loading_items}
+
+        @app.get("/api/config")
+        async def config():
+            return {"models": self.models}
+
+        @app.get("/api/tuning")
+        async def tuning(model: str):
+            return self.tuning.get(model, {})
+
+        @app.post("/api/models/{action}")
+        async def model_action(action: str, request: Request):
+            if request.headers.get("x-llama-swap-admin") != "1":
+                return JSONResponse({"detail": "Yönetim isteği doğrulanamadı."}, 403)
+            model = (await request.json())["model"]
+            self.actions.append((action, model))
+            self.states[model] = "ready" if action == "load" else "unloaded"
+            return {"ok": True}
+
+        @app.post("/v1/chat/completions")
+        async def chat(request: Request):
+            body = await request.json()
+            self.requests.append(body)
+            if self.busy_times > 0:
+                self.busy_times -= 1
+                return JSONResponse({"error": {"message": "İstek kapasitesi dolu."}}, 503, headers={"Retry-After": "5"})
+            if self.fail_with:
+                status, message = self.fail_with
+                return JSONResponse({"error": {"message": message}}, status)
+
+            async def stream():
+                for piece in self.reasoning:
+                    yield sse({"choices": [{"delta": {"reasoning_content": piece}}]})
+                for index, piece in enumerate(self.reply):
+                    if self.cut_after is not None and index == self.cut_after:
+                        return
+                    if self.delay:
+                        await asyncio.sleep(self.delay)
+                    yield sse({"choices": [{"delta": {"content": piece}}]})
+                yield sse({"choices": [{"delta": {}, "finish_reason": "stop"}]})
+                yield sse({"choices": [], "usage": {"prompt_tokens": 10, "completion_tokens": len(self.reply)}})
+                yield "data: [DONE]\n\n"
+
+            return StreamingResponse(stream(), media_type="text/event-stream")
+
+        return app
