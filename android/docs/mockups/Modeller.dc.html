@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<title>Modeller</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=IBM+Plex+Mono:wght@400;500&amp;display=swap">
+<style>
+body{margin:0;background:#0f1115}
+a{color:#f1b65a}a:hover{color:#f6c97f}
+button{font:inherit;color:inherit;cursor:pointer}
+button:focus-visible,a:focus-visible,input:focus-visible{outline:2px solid #f1b65a;outline-offset:2px}
+@keyframes spin{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion: reduce){*{animation:none !important}}
+</style>
+</helmet>
+<div style="width: 390px; height: 844px; box-sizing: border-box; padding-top: 24px; background: #0f1115; color: #e8eaf0; font-family: Inter, system-ui, sans-serif; font-size: 15px; line-height: 1.45; display: flex; flex-direction: column; overflow: hidden">
+  <header style="flex: none; display: flex; align-items: center; justify-content: space-between; gap: 12px; height: 64px; padding: 0 12px 0 20px">
+    <h1 style="margin: 0; font-size: 22px; font-weight: 600; letter-spacing: -0.01em">Modeller</h1>
+    <button type="button" style="height: 44px; padding: 0; border: 0; background: transparent; display: flex; align-items: center">
+      <span style="display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 12px; border-radius: 16px; background: #171a21; border: 1px solid #2a2f3a; font-size: 13px; font-weight: 500"><span style="width: 8px; height: 8px; border-radius: 4px; background: #6fd39a"></span>Bağlı · LAN</span>
+    </button>
+  </header>
+  <main style="flex: 1; min-height: 0; overflow: hidden; display: flex; flex-direction: column; padding: 0 16px">
+    <h2 style="margin: 0 0 8px 4px; font-size: 12px; font-weight: 500; color: #9aa3b2">Yükleniyor · 1</h2>
+    <section aria-label="muse-fast yükleniyor" style="padding: 10px 16px; border-radius: 16px; background: #171a21; border: 1px solid #5a4a2c; display: flex; flex-direction: column; gap: 8px">
+      <div style="display: flex; align-items: center; gap: 10px">
+        <h3 style="flex: 1; margin: 0; font-size: 16px; font-weight: 600">muse-fast</h3>
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#f1b65a" stroke-width="2.5" stroke-linecap="round" aria-hidden="true" style="animation: spin 1s linear infinite"><circle cx="12" cy="12" r="9" stroke-opacity="0.25"></circle><path d="M21 12a9 9 0 0 0-9-9"></path></svg>
+        <span style="font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums">58 sn</span>
+      </div>
+      <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 6px">
+        <span style="padding: 1px 7px; border-radius: 5px; border: 1px solid #3a404d; font-family: 'IBM Plex Mono', ui-monospace, monospace; font-size: 11.5px; color: #c3c8d3">vLLM</span>
+        <span style="padding: 2px 8px; border-radius: 6px; background: #1e222b; border: 1px solid #2a2f3a; font-size: 12px; font-weight: 500; color: #c3c8d3">Metin</span>
+      </div>
+      <ol aria-label="Yükleme aşamaları" style="position: relative; list-style: none; margin: 2px 0 0; padding: 0; display: flex; flex-direction: column">
+        <li aria-hidden="true" style="position: absolute; left: 9px; top: 12px; bottom: 12px; width: 2px; background: #2a2f3a"></li>
+        <li style="position: relative; display: flex; align-items: center; gap: 10px; height: 24px; font-size: 13px"><span style="flex: none; width: 20px; display: flex; justify-content: center"><svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10" fill="#1b2a23" stroke="#6fd39a" stroke-width="2.5"></circle><path d="m7.5 12.5 3 3 6-6.5" fill="none" stroke="#6fd39a" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"></path></svg></span><span style="flex: 1; color: #c3c8d3">Model başlatılıyor <span style="color: #9aa3b2">· vllm</span></span><span style="font-size: 12px; color: #9aa3b2; font-variant-numeric: tabular-nums">0 sn</span></li>
+        <li style="position: relative; display: flex; align-items: center; gap: 10px; height: 24px; font-size: 13px"><span style="flex: none; width: 20px; display: flex; justify-content: center"><svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10" fill="#1b2a23" stroke="#6fd39a" stroke-width="2.5"></circle><path d="m7.5 12.5 3 3 6-6.5" fill="none" stroke="#6fd39a" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"></path></svg></span><span style="flex: 1; color: #c3c8d3">Ağırlıklar okunuyor <span style="color: #9aa3b2">· 4 / 4 parça</span></span><span style="font-size: 12px; color: #9aa3b2; font-variant-numeric: tabular-nums">6 sn</span></li>
+        <li style="position: relative; display: flex; align-items: center; gap: 10px; height: 24px; font-size: 13px"><span style="flex: none; width: 20px; display: flex; justify-content: center"><svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10" fill="#1b2a23" stroke="#6fd39a" stroke-width="2.5"></circle><path d="m7.5 12.5 3 3 6-6.5" fill="none" stroke="#6fd39a" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"></path></svg></span><span style="flex: 1; color: #c3c8d3">Ağırlıklar bellekte <span style="color: #9aa3b2">· 15,8 GiB</span></span><span style="font-size: 12px; color: #9aa3b2; font-variant-numeric: tabular-nums">31 sn</span></li>
+        <li style="position: relative; display: flex; align-items: center; gap: 10px; height: 24px; font-size: 13px"><span style="flex: none; width: 20px; display: flex; justify-content: center"><svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10" fill="#1b2a23" stroke="#6fd39a" stroke-width="2.5"></circle><path d="m7.5 12.5 3 3 6-6.5" fill="none" stroke="#6fd39a" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"></path></svg></span><span style="flex: 1; color: #c3c8d3">KV belleği ayrılıyor <span style="color: #9aa3b2">· 4,1 GiB</span></span><span style="font-size: 12px; color: #9aa3b2; font-variant-numeric: tabular-nums">39 sn</span></li>
+        <li aria-current="step" style="position: relative; display: flex; align-items: center; gap: 10px; height: 24px; font-size: 13px"><span style="flex: none; width: 20px; display: flex; justify-content: center"><svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10" fill="#3a3122" stroke="#f1b65a" stroke-width="2.5"></circle><circle cx="12" cy="12" r="4" fill="#f1b65a"></circle></svg></span><span style="flex: 1; font-weight: 600; color: #f1b65a">CUDA grafikleri oluşturuluyor</span><span style="font-size: 12px; color: #9aa3b2; font-variant-numeric: tabular-nums">44 sn</span></li>
+        <li style="position: relative; display: flex; align-items: center; gap: 10px; height: 24px; font-size: 13px"><span style="flex: none; width: 20px; display: flex; justify-content: center"><svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10" fill="#171a21" stroke="#4a5060" stroke-width="2.5"></circle></svg></span><span style="flex: 1; color: #9aa3b2">Sağlık kontrolü</span></li>
+      </ol>
+    </section>
+    <h2 style="margin: 10px 0 8px 4px; font-size: 12px; font-weight: 500; color: #9aa3b2">Hazır · 1</h2>
+    <section aria-label="Qwen3.6-35B-A3B hazır" style="padding: 10px 16px; border-radius: 16px; background: #171a21; border: 1px solid #262b35; display: flex; gap: 12px">
+      <div style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px">
+        <h3 style="margin: 0; display: flex; align-items: center; gap: 8px; font-size: 15px; font-weight: 600"><span style="width: 7px; height: 7px; border-radius: 4px; background: #6fd39a"></span>Qwen3.6-35B-A3B</h3>
+        <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 6px">
+          <span style="padding: 1px 7px; border-radius: 5px; border: 1px solid #3a404d; font-family: 'IBM Plex Mono', ui-monospace, monospace; font-size: 11.5px; color: #c3c8d3">llama.cpp</span>
+          <span style="padding: 2px 8px; border-radius: 6px; background: #1e222b; border: 1px solid #2a2f3a; font-size: 12px; font-weight: 500; color: #c3c8d3">Metin</span>
+        </div>
+        <span style="display: flex; align-items: center; gap: 6px; font-size: 12px; color: #9aa3b2">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"></path></svg>
+          Tuning etkin
+        </span>
+      </div>
+      <button type="button" style="flex: none; align-self: flex-start; height: 44px; padding: 0 16px; border-radius: 22px; border: 1px solid #323845; background: transparent; font-size: 14px; font-weight: 500">Boşalt</button>
+    </section>
+    <h2 style="margin: 10px 0 8px 4px; font-size: 12px; font-weight: 500; color: #9aa3b2">Yüklenebilir · 21</h2>
+    <section aria-label="Yüklenebilir modeller" style="flex: 1; padding: 0 16px; border-radius: 16px 16px 0 0; background: #171a21; border: 1px solid #262b35; border-bottom: 0; display: flex; flex-direction: column">
+      <div style="display: flex; align-items: center; gap: 12px; padding: 8px 0; border-bottom: 1px solid #232833">
+        <div style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px">
+          <h3 style="margin: 0; font-size: 15px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">qwen3.8-27b</h3>
+          <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 6px">
+            <span style="padding: 1px 7px; border-radius: 5px; border: 1px solid #3a404d; font-family: 'IBM Plex Mono', ui-monospace, monospace; font-size: 11.5px; color: #c3c8d3">vLLM</span>
+            <span style="padding: 2px 8px; border-radius: 6px; background: #1e222b; border: 1px solid #2a2f3a; font-size: 12px; font-weight: 500; color: #c3c8d3">Metin</span>
+            <span style="padding: 2px 8px; border-radius: 6px; background: #1e222b; border: 1px solid #2a2f3a; font-size: 12px; font-weight: 500; color: #c3c8d3">Görsel</span>
+            <span style="display: flex; align-items: center; gap: 4px; padding: 2px 8px 2px 6px; border-radius: 6px; border: 1px solid #2c4a39; font-size: 12px; font-weight: 500; color: #6fd39a"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"></path></svg>doğrulandı</span>
+          </div>
+        </div>
+        <button type="button" style="flex: none; height: 44px; padding: 0 16px; border-radius: 22px; border: 1px solid #5a4a2c; background: transparent; color: #f1b65a; font-size: 14px; font-weight: 600">Yükle</button>
+      </div>
+      <div style="display: flex; align-items: center; gap: 12px; padding: 8px 0; border-bottom: 1px solid #232833">
+        <div style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px">
+          <h3 style="margin: 0; font-size: 15px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">gpt-oss-20b-F16</h3>
+          <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 6px">
+            <span style="padding: 1px 7px; border-radius: 5px; border: 1px solid #3a404d; font-family: 'IBM Plex Mono', ui-monospace, monospace; font-size: 11.5px; color: #c3c8d3">llama.cpp</span>
+            <span style="padding: 2px 8px; border-radius: 6px; background: #1e222b; border: 1px solid #2a2f3a; font-size: 12px; font-weight: 500; color: #c3c8d3">Metin</span>
+          </div>
+        </div>
+        <button type="button" style="flex: none; height: 44px; padding: 0 16px; border-radius: 22px; border: 1px solid #5a4a2c; background: transparent; color: #f1b65a; font-size: 14px; font-weight: 600">Yükle</button>
+      </div>
+      <div style="display: flex; align-items: center; gap: 12px; padding: 8px 0; border-bottom: 1px solid #232833">
+        <div style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px">
+          <h3 style="margin: 0; font-size: 15px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">Qwen3.5-27B-UD-Q6_K_XL</h3>
+          <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 6px">
+            <span style="padding: 1px 7px; border-radius: 5px; border: 1px solid #3a404d; font-family: 'IBM Plex Mono', ui-monospace, monospace; font-size: 11.5px; color: #c3c8d3">llama.cpp</span>
+            <span style="padding: 2px 8px; border-radius: 6px; background: #1e222b; border: 1px solid #2a2f3a; font-size: 12px; font-weight: 500; color: #c3c8d3">Metin</span>
+          </div>
+        </div>
+        <button type="button" style="flex: none; height: 44px; padding: 0 16px; border-radius: 22px; border: 1px solid #5a4a2c; background: transparent; color: #f1b65a; font-size: 14px; font-weight: 600">Yükle</button>
+      </div>
+      </section>
+  </main>
+  <nav aria-label="Ana gezinme" style="flex: none; height: 80px; box-sizing: border-box; padding: 12px 8px 16px; background: #171a21; border-top: 1px solid #232833; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr))">
+    <a href="Sohbetler.dc.html" style="display: flex; flex-direction: column; align-items: center; gap: 4px; text-decoration: none; color: #9aa3b2; font-size: 12px; font-weight: 500">
+      <span style="width: 56px; height: 32px; border-radius: 16px; display: flex; align-items: center; justify-content: center"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"></path></svg></span>Sohbetler
+    </a>
+    <a href="Modeller.dc.html" aria-current="page" style="display: flex; flex-direction: column; align-items: center; gap: 4px; text-decoration: none; color: #e8eaf0; font-size: 12px; font-weight: 600">
+      <span style="width: 56px; height: 32px; border-radius: 16px; background: #3a3122; color: #f1b65a; display: flex; align-items: center; justify-content: center"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3z"></path><path d="M4 7.5l8 4.5 8-4.5M12 12v9"></path></svg></span>Modeller
+    </a>
+    <a href="Sunucu.dc.html" style="display: flex; flex-direction: column; align-items: center; gap: 4px; text-decoration: none; color: #9aa3b2; font-size: 12px; font-weight: 500">
+      <span style="width: 56px; height: 32px; border-radius: 16px; display: flex; align-items: center; justify-content: center"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="16" height="7" rx="1.5"></rect><rect x="4" y="13" width="16" height="7" rx="1.5"></rect><path d="M8 7.5h.01M8 16.5h.01"></path></svg></span>Sunucu
+    </a>
+    <a href="Ayarlar.dc.html" style="display: flex; flex-direction: column; align-items: center; gap: 4px; text-decoration: none; color: #9aa3b2; font-size: 12px; font-weight: 500">
+      <span style="width: 56px; height: 32px; border-radius: 16px; display: flex; align-items: center; justify-content: center"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"></path><circle cx="12" cy="12" r="3"></circle></svg></span>Ayarlar
+    </a>
+  </nav>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":390,"height":844}}'>
+class Component extends DCLogic {
+  renderVals() {
+    return {};
+  }
+}
+</script>
+</body>
+</html>
