@@ -118,7 +118,8 @@ fun SisyphosNavHost(container: AppContainer, debugQr: String?) {
             }
         }
         composable(Routes.REPAIR) {
-            RepairScreen {
+            val expired by container.events.expired.collectAsState()
+            RepairScreen(expired) {
                 container.unpair()
                 nav.navigate(Routes.PAIRING) { popUpTo(Routes.REPAIR) { inclusive = true } }
             }

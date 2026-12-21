@@ -71,6 +71,16 @@ class QrAndSummaryTest {
     }
 
     @Test
+    fun `hosts that HttpUrl refuses are rejected`() {
+        for (bad in listOf("a..b:25567", ".a:1", "[1:2:3]:1", "[::::]:1")) {
+            assertNull(bad, QrPayload.hostPort(bad))
+        }
+        assertRejected(json(enroll = "a..b:25567"))
+        assertRejected(json().replace("203.0.113.7:25565", "x..y:1"))
+        assertRejected(json().replace("192.168.1.5:25565", "x..y:1"))
+    }
+
+    @Test
     fun `host port splitting`() {
         assertEquals("192.168.1.5" to 25567, QrPayload.hostPort("192.168.1.5:25567"))
         assertEquals("fd00::1" to 1, QrPayload.hostPort("[fd00::1]:1"))

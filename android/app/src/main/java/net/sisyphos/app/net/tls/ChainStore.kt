@@ -32,6 +32,10 @@ class ChainStore(private val dir: File) {
         return listOf(device, ca)
     }
 
+    /** True when the stored device certificate is past its `notAfter` (it is valid for 2 years). */
+    fun isDeviceExpired(now: Long = System.currentTimeMillis()): Boolean =
+        runCatching { device() }.getOrNull()?.let { now > it.notAfter.time } ?: false
+
     @Synchronized
     fun clear() {
         deviceFile.delete()

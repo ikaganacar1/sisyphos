@@ -55,7 +55,14 @@ class EventsClient(
     private val log: (String) -> Unit = {},
     /** Runs before each connect attempt; the app waits here until the stored endpoints are loaded. */
     private val beforeConnect: suspend () -> Unit = {},
+    /** True when the stored device certificate has expired: every handshake would fail, only re-pairing helps. */
+    private val certificateExpired: () -> Boolean = { false },
 ) {
+    private val _expired = MutableStateFlow(false)
+
+    /** True while [ConnectionState.NeedsPairing] is caused by an expired device certificate, not a revocation. */
+    val expired: StateFlow<Boolean> = _expired.asStateFlow()
+
     private val _state = MutableStateFlow<ConnectionState>(ConnectionState.Offline(null))
     val state: StateFlow<ConnectionState> = _state.asStateFlow()
 
@@ -101,6 +108,7 @@ class EventsClient(
         job = null
         needsPairing = false
         lastSeen = null
+        _expired.value = false
         _state.value = ConnectionState.Offline(null)
     }
 
@@ -138,6 +146,10 @@ class EventsClient(
 
     private suspend fun connectOnce(): Outcome {
         beforeConnect()
+        if (certificateExpired()) {
+            _expired.value = true
+            return Outcome.NeedsPairing
+        }
         if (!selector.isConfigured) return Outcome.NeedsPairing // paired, but no endpoints stored: pair again
         var seq: Long? = sink.lastSeq() // null: never synced (0 is a real cursor)
         for (endpoint in selector.candidates()) {

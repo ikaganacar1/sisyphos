@@ -46,4 +46,20 @@ class ServiceDriverTest {
         driver.apply(run = false, foreground = false)
         assertEquals(1, stops)
     }
+
+    @Test
+    fun aServiceWhoseStartIsPendingIsNeverStoppedByTheController() {
+        ServiceStatus.running = false
+        ServiceStatus.wishStarted() // startForegroundService issued, onStartCommand not yet run
+        assertEquals(false, ServiceStatus.wishEnded()) // no stopService: the service sees wanted == false itself
+        assertEquals(false, ServiceStatus.wanted)
+    }
+
+    @Test
+    fun aRunningServiceIsStoppedWhenTheWishEnds() {
+        ServiceStatus.wishStarted()
+        ServiceStatus.running = true
+        assertEquals(true, ServiceStatus.wishEnded())
+        ServiceStatus.running = false
+    }
 }

@@ -205,6 +205,7 @@ class AppContainer(context: Context) {
             scope = session.scope,
             log = { Log.d("EventsClient", it) },
             beforeConnect = { selectorReady.await() },
+            certificateExpired = { chainStore.isDeviceExpired() },
         )
     }
 

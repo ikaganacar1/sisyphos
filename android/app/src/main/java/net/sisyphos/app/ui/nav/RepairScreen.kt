@@ -16,22 +16,22 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import net.sisyphos.app.R
 
-/** Shown when the server no longer accepts this device (revoked or unknown). */
+/** Shown when the server no longer accepts this device (revoked or unknown) or its certificate has expired. */
 @Composable
-fun RepairScreen(onRepair: () -> Unit) {
+fun RepairScreen(expired: Boolean = false, onRepair: () -> Unit) {
     Column(
         modifier = Modifier.fillMaxSize().padding(24.dp),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.Start,
     ) {
         Text(
-            stringResource(R.string.repair_title),
+            stringResource(if (expired) R.string.repair_expired_title else R.string.repair_title),
             style = MaterialTheme.typography.headlineMedium,
             color = MaterialTheme.colorScheme.onBackground,
         )
         Spacer(Modifier.height(8.dp))
         Text(
-            stringResource(R.string.repair_body),
+            stringResource(if (expired) R.string.repair_expired_body else R.string.repair_body),
             style = MaterialTheme.typography.bodyLarge,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

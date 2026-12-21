@@ -35,7 +35,10 @@ class SisyphosConnectionService : Service() {
             AndroidNotificationPoster.connectionNotification(this, events.state.value),
             ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
         )
-        if (!container.isPaired) {
+        ServiceStatus.running = true
+        // The controller may have withdrawn the wish while this start was pending; the service decides.
+        if (!container.isPaired || ServiceStatus.wanted == false) {
+            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
             stopSelf()
             return START_NOT_STICKY
         }
@@ -55,6 +58,7 @@ class SisyphosConnectionService : Service() {
     }
 
     override fun onDestroy() {
+        ServiceStatus.running = false
         scope.cancel()
         (application as SisyphosApp).container.events.stop()
         super.onDestroy()

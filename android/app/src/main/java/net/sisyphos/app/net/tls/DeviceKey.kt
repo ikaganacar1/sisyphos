@@ -2,7 +2,6 @@ package net.sisyphos.app.net.tls
 
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
-import android.security.keystore.StrongBoxUnavailableException
 import java.security.KeyPairGenerator
 import java.security.KeyStore
 import java.security.PrivateKey
@@ -23,7 +22,7 @@ interface KeyProvider {
 
 /**
  * The real provider: a non-exportable EC P-256 key in AndroidKeyStore (A5). StrongBox is tried first and
- * dropped when the device has none. BouncyCastle is never registered as a JCA provider anywhere.
+ * dropped when the device has none or refuses the key spec. BouncyCastle is never registered as a JCA provider anywhere.
  */
 class AndroidKeyStoreProvider(private val alias: String = DEVICE_KEY_ALIAS) : KeyProvider {
 
@@ -38,9 +37,13 @@ class AndroidKeyStoreProvider(private val alias: String = DEVICE_KEY_ALIAS) : Ke
         keyStore().getKey(alias, null) as? PrivateKey ?: error("No device key '$alias'")
 
     override fun create() {
+        // StrongBox may be missing (StrongBoxUnavailableException) or may refuse the key spec, e.g. the extra
+        // DIGEST_NONE (ProviderException, InvalidAlgorithmParameterException). Any failure falls back to the
+        // regular hardware-backed keystore after dropping a partial alias.
         try {
             generate(strongBox = true)
-        } catch (_: StrongBoxUnavailableException) {
+        } catch (_: Exception) {
+            runCatching { delete() }
             generate(strongBox = false)
         }
     }

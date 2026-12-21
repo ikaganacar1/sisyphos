@@ -5,6 +5,7 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.intOrNull
+import okhttp3.HttpUrl
 
 class QrPayloadException(message: String) : Exception(message)
 
@@ -26,7 +27,15 @@ data class QrPayload(
             val match = HOST_PORT.matchEntire(value) ?: return null
             val port = match.groupValues[2].toInt()
             if (port !in 1..65535) return null
-            return match.groupValues[1].removeSurrounding("[", "]") to port
+            val host = match.groupValues[1].removeSurrounding("[", "]")
+            // The regex alone lets through hosts such as "a..b" that HttpUrl refuses; reject them here, once.
+            val ok = try {
+                HttpUrl.Builder().scheme("https").host(host).port(port).build()
+                true
+            } catch (_: IllegalArgumentException) {
+                false
+            }
+            return if (ok) host to port else null
         }
 
         fun parse(text: String): QrPayload {

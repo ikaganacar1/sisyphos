@@ -78,4 +78,17 @@ class CsrAndPemTest {
         store.clear()
         assertFalse(store.isPaired())
     }
+
+    @Test
+    fun `an expired device certificate is reported`() {
+        val ca = TestPki.ca()
+        val key = TestPki.newKeyPair()
+        val store = ChainStore(TestPki.tempDir())
+        assertFalse(store.isDeviceExpired()) // nothing stored
+        store.save(TestPki.device(ca, key.public, notBefore = -120_000, notAfter = -60_000), ca.cert)
+        assertTrue(store.isDeviceExpired())
+        store.save(TestPki.device(ca, key.public, notAfter = 3_600_000), ca.cert)
+        assertFalse(store.isDeviceExpired())
+        assertTrue(store.isDeviceExpired(now = System.currentTimeMillis() + 7_200_000))
+    }
 }

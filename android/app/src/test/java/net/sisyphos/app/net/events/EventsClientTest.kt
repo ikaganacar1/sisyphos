@@ -24,6 +24,7 @@ import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -240,6 +241,22 @@ class EventsClientTest {
         client.start() // refused until the pairing is acknowledged
         Thread.sleep(150)
         assertEquals(1, server.requestCount)
+    }
+
+    @Test
+    fun anExpiredCertificateNeedsPairingWithoutConnecting() {
+        val server = server()
+        server.enqueue(MockResponse().withWebSocketUpgrade(Script { _, _ -> }))
+        val client = EventsClient(
+            http, selectorFor(server), FakeSink(last = 1), { 0 }, "0.1.0", scope,
+            Backoff(baseMs = 20, maxMs = 40), certificateExpired = { true },
+        )
+        client.start()
+        runBlocking { withTimeout(5000) { client.state.first { it is ConnectionState.NeedsPairing } } }
+        assertTrue(client.expired.value)
+        assertEquals(0, server.requestCount)
+        client.acknowledgePairing()
+        assertFalse(client.expired.value)
     }
 
     @Test

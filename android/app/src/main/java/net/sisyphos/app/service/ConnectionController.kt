@@ -42,14 +42,40 @@ class ServiceDriver(private val start: () -> Unit, private val stop: () -> Unit,
 }
 
 /**
+ * Shared between the controller and the service, so that nobody stops a service whose start is still pending
+ * (`stopService` before `startForeground` ran ends in `ForegroundServiceDidNotStartInTimeException`). The controller
+ * records its [wanted] state and only calls `stopService` once the service reports that it [running] (it did
+ * `startForeground`); a service that starts while the wish is already off stops itself. Both fields are volatile and
+ * each side writes its own before reading the other's, so at least one of them notices the other.
+ */
+object ServiceStatus {
+    @Volatile var running = false
+    /** null until the controller has decided (a sticky restart after process death keeps running meanwhile). */
+    @Volatile var wanted: Boolean? = null
+
+    /** The wish ended: true when the service is already in the foreground and has to be stopped now. */
+    fun wishEnded(): Boolean {
+        wanted = false
+        return running
+    }
+
+    fun wishStarted() {
+        wanted = true
+    }
+}
+
+/**
  * Starts and stops [SisyphosConnectionService] from [shouldRunService] (A13). It lives with the process, so a
  * backgrounded app with "Sürekli bağlı" off drops the connection and one with it on keeps it.
  */
 class ConnectionController(private val context: Context, private val container: AppContainer) {
     fun install(scope: CoroutineScope) {
         val driver = ServiceDriver(
-            start = { ContextCompat.startForegroundService(context, SisyphosConnectionService.intent(context)) },
-            stop = { context.stopService(SisyphosConnectionService.intent(context)) },
+            start = {
+                ServiceStatus.wishStarted()
+                ContextCompat.startForegroundService(context, SisyphosConnectionService.intent(context))
+            },
+            stop = { if (ServiceStatus.wishEnded()) context.stopService(SisyphosConnectionService.intent(context)) },
             log = { Log.w("ConnectionController", it) },
         )
         scope.launch {
@@ -64,7 +90,12 @@ class ConnectionController(private val context: Context, private val container: 
                 container.foreground.state,
             ) { run, foreground -> run to foreground }
                 .distinctUntilChanged()
-                .collect { (run, foreground) -> driver.apply(run, foreground) }
+                .collect { (run, foreground) ->
+                    // A service that survived the process (sticky restart) is stopped even if this driver never
+                    // started one; a start that is still pending stops itself (see ServiceStatus).
+                    if (!run && ServiceStatus.wishEnded()) context.stopService(SisyphosConnectionService.intent(context))
+                    driver.apply(run, foreground)
+                }
         }
     }
 }
