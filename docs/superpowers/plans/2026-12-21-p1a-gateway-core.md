@@ -4365,6 +4365,8 @@ Tasks 1–11 were reviewed after implementation. These fixes landed as separate 
 
 - Review of those commits, fixed in `28046f4` and `65d6f07`: schema versioning through `PRAGMA user_version` (`SCHEMA_VERSION = 1`, ordered migrations in one transaction, idempotent `ADD COLUMN`, a newer database refuses to open); a NULL `request_hash` (pre-migration row) is compared by conversation and text; a run that owned a cold load and ended without `ready` publishes the model's real state (on cancel from a detached task); a timed-out manual load publishes `ready`, `loading` or `failed` by the real state, and still publishes the shutdown failure when cancelled; source views carry `read_status`.
 
+- Astra's final check approved the freeze and left three findings, fixed in `b8b64f5` and `bf6820f`: every failed manual load (also the panel's own 900 s timeout, which arrives as HTTP 503) re-checks the real state; a model still `loading` is followed by `ModelCatalog.settle` for at most 30 min and ends in its settled state or `unknown`, also after a run that owned the load (detached, cancelled on shutdown); `on_open` only on HTTP 200, any other non-error status is `upstream_error`. The contract is frozen (spec §5 header).
+
 ### For the P2 plan (from Astra's review)
 
 - Replace `gather(...) -> list[Source]` with a `SearchResult {sources, warnings, query}` and a typed stage-callback Protocol, so partial failures ("2 of 4 pages unreadable") are stored with the message, not only sent as a transient `run.status`.
@@ -4373,6 +4375,7 @@ Tasks 1–11 were reviewed after implementation. These fixes landed as separate 
 
 ### P1b follow-ups
 
+- Verify against the real router that `model.state ready` on stream open is honest: llama-swap must not send response headers before the model is healthy (Astra could confirm the panel waits for upstream headers, not llama-swap itself). Check the event order of one cold-load run through the deployed gateway.
 - Any local process can reach `127.0.0.1:11450` and present a copied certificate PEM. Keep 11450 off Docker bridges, and consider a shared-secret header that only Nginx sends, or a unix socket.
 - Nginx must set `client_max_body_size` (about 21 MB) on the upload location, as a third limit in front of the gateway's middleware and route checks.
 - Dev devices created with `devtools` never expire; revoke them after use.
