@@ -1,0 +1,98 @@
+# Sisyphos edge (spec §3, P1b D1-D2). Rendered by `python -m sisyphos_gateway.edge` (placeholders: upper-case
+# words between at-signs).
+# A separate nginx instance: the system nginx.service and its sites are not involved.
+@USER_LINE@
+worker_processes 1;
+pid @RUN_DIR@/edge.pid;
+error_log @LOG_DIR@/error.log warn;
+
+events {
+    worker_connections 1024;
+}
+
+http {
+    default_type application/octet-stream;
+    server_tokens off;
+    client_body_temp_path @RUN_DIR@/body;
+    proxy_temp_path @RUN_DIR@/proxy;
+    fastcgi_temp_path @RUN_DIR@/fastcgi;
+    uwsgi_temp_path @RUN_DIR@/uwsgi;
+    scgi_temp_path @RUN_DIR@/scgi;
+
+    log_format edge '$time_iso8601 $remote_addr "$request" $status $body_bytes_sent $request_time '
+                    'verify=$ssl_client_verify';
+    access_log @LOG_DIR@/access.log edge;
+
+    limit_req_zone $binary_remote_addr zone=api:1m rate=20r/s;
+    limit_req_zone $binary_remote_addr zone=ws:1m rate=1r/s;
+    limit_conn_zone $binary_remote_addr zone=perip:1m;
+    limit_req_status 429;
+    limit_conn_status 429;
+
+    upstream gateway {
+        server unix:@GATEWAY_SOCKET@;
+        keepalive 8;
+    }
+
+    map $http_upgrade $connection_upgrade {
+        default upgrade;
+        ''      '';
+    }
+
+    server {
+        listen @LISTEN@ ssl;
+
+        ssl_protocols TLSv1.3;
+        ssl_certificate @SERVER_CHAIN@;
+        ssl_certificate_key @SERVER_KEY@;
+        ssl_client_certificate @DEVICE_CA@;
+        ssl_verify_client on;
+        ssl_verify_depth 1;
+        ssl_session_cache shared:edge:1m;
+        ssl_session_timeout 1h;
+        ssl_session_tickets off;
+
+        client_max_body_size 1m;
+        client_header_timeout 10s;  # also bounds the TLS handshake (nginx 1.24 has no ssl_handshake_timeout)
+        client_body_timeout 30s;
+        send_timeout 60s;
+        keepalive_timeout 75s;
+
+        location = /api/v1/events {
+            limit_req zone=ws burst=10 nodelay;
+            limit_conn perip 8;
+            proxy_pass http://gateway;
+            proxy_http_version 1.1;
+            proxy_set_header X-Client-Verify $ssl_client_verify;
+            proxy_set_header X-Client-Cert $ssl_client_escaped_cert;
+            proxy_set_header Upgrade $http_upgrade;
+            proxy_set_header Connection $connection_upgrade;
+            proxy_read_timeout 1h;
+            proxy_send_timeout 1h;
+        }
+
+        location = /api/v1/uploads {
+            client_max_body_size 21m;
+            limit_req zone=api burst=40 nodelay;
+            proxy_pass http://gateway;
+            proxy_http_version 1.1;
+            proxy_set_header X-Client-Verify $ssl_client_verify;
+            proxy_set_header X-Client-Cert $ssl_client_escaped_cert;
+            proxy_set_header Connection "";
+            proxy_request_buffering off;
+        }
+
+        location /api/v1/ {
+            limit_req zone=api burst=40 nodelay;
+            proxy_pass http://gateway;
+            proxy_http_version 1.1;
+            proxy_set_header X-Client-Verify $ssl_client_verify;
+            proxy_set_header X-Client-Cert $ssl_client_escaped_cert;
+            proxy_set_header Connection "";
+        }
+
+        location / {
+            return 404;
+        }
+    }
+}
