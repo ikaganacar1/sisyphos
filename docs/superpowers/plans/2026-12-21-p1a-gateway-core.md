@@ -4341,6 +4341,14 @@ Tasks 1–11 were reviewed after implementation. These fixes landed as separate 
 - Model routes (Task 15): one manual model action at a time (`409 model_busy`); unload of the generating model is refused with 409 per spec, and an accepted unload holds the gate under the sentinel key `unload:<name>`, which excludes every run; `queued` is published while waiting for the gate and the pending state only once inside; every action ends with a terminal `model.state` (`failed` on shutdown or unexpected error); `model_action` uses an 1800 s read timeout.
 - WebSocket and entry point (Tasks 16–17): `hello.last_seq` must be a non-negative int (else 4400); reader-task errors are retrieved and logged; uvicorn runs with `ws_max_size=65536` and `timeout_graceful_shutdown=10`; `devtools` validates the device name, writes the header file 0600 and refuses the production state directory without `--allow-production`.
 
+- Contract fixes from the whole-branch review (spec §5 updated to match): explicit `user_message_id`/`assistant_message_id` in the message POST, the run view and every `run.*` event; messages carry `run_id` and `error`; run-triggered loads publish `model.state`; one model-state vocabulary on REST and events (`starting→loading`, `stopping→unloading`, `stopped→unloaded`); fixed Turkish upstream messages (raw panel text only logged); `GET /hello` returns `latest_seq`; idempotent replay precedes the conversation check; a failing search provider does not fail the run; the photo-switch status is sent at submit; uploads refuse requests without certificate headers before reading the body; the auth cache is bounded; opening `<kaynak`/`<belge` tags are neutralised too, and a documents rule joins the system message.
+
+### Deferred (noted, not done in P1a)
+
+- Soft-deleted conversations, messages, runs and resolved alerts are never hard-deleted.
+- A run has no wall-clock cap or `max_tokens`; a looping model holds the gate until cancelled.
+- A `model_load_failed` alert resolves about 30–40 s after opening, because the panel drops finished job records.
+
 ### P1b follow-ups
 
 - Any local process can reach `127.0.0.1:11450` and present a copied certificate PEM. Keep 11450 off Docker bridges, and consider a shared-secret header that only Nginx sends, or a unix socket.

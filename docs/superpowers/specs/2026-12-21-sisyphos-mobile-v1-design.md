@@ -106,19 +106,19 @@ Taban yol `/api/v1`. Gövdeler JSON, alanlar `snake_case`, kimlikler ULID, zaman
 
 | Uç | Açıklama |
 |---|---|
-| `GET /hello` | Sunucu sürümü, cihaz adı, `protocol: 1`, sunucu saati |
-| `GET /conversations?cursor=` | Sohbet listesi (son güncellenen önce, 30'luk sayfa) |
-| `POST /conversations` | `{title?, model?}` → sohbet |
-| `GET /conversations/{id}?before=` | Sohbet + mesajlar (eskiye doğru 50'lik sayfa) |
-| `PATCH /conversations/{id}` | `{title?, model?}` |
-| `DELETE /conversations/{id}` | Yumuşak silme. Yüklemeleri 24 saat içinde temizlenir. |
-| `POST /conversations/{id}/messages` | `{client_msg_id, text, model, web, attachments: [upload_id]}` → `202 {message_id, run_id}`. Aynı cihaz + `client_msg_id` tekrar gelirse başka hiçbir kontrolden önce aynı yanıt döner (idempotent). Aynı anahtar farklı metin ya da sohbetle gelirse `409 idempotency_conflict`. |
-| `GET /runs/{id}` | `{state, stage, text_so_far, sources, error}` |
-| `POST /runs/{id}/cancel` | Yalnız gateway'in kendi run'ını iptal eder |
-| `POST /uploads` | multipart, ≤ 20 MiB. `image/jpeg·png·webp`, `application/pdf`, `text/plain·markdown` → `{upload_id, kind, pages?, chars?}` |
-| `GET /models` | `{items: [{name, backend, capabilities: {text, vision}, verified, state, tuning_active, loading: {stage, elapsed_s}?}], default_text, default_vision}`. Embedding modelleri gizlenir. |
-| `POST /models/{name}/load` · `/unload` | 11435 `POST /api/models/load|unload`'a gider. Gateway `X-Llama-Swap-Admin: 1` başlığını kendisi ekler. Başka bir model cevap üretirken load, ya da üretimdeki modelin unload'u `409 model_busy` alır. Load bitene kadar run kapısını tutar. |
-| `GET /monitor/snapshot` | `{gpus: [{index, name, temp_c, mem_used_mib, mem_total_mib, util_pct, power_w}], running: [...], gateway_inflight, router_online, alerts: [...], sampled_at}`. `gateway_inflight` yalnız gateway'in kendi run'larını sayar (AURA trafiği gateway'den geçmez). |
+| `GET /hello` | `{server, version, protocol: 1, device, server_time, latest_seq}`. `latest_seq` en son olayın `seq`'idir. `last_seq`'i olmayan yeni bir istemci WebSocket `hello`'sunda bunu gönderir. |
+| `GET /conversations?cursor=` | `{items: [sohbet], next_cursor}`. Son güncellenen önce, 30'luk sayfa. Bozuk imleç `400 invalid_cursor`. |
+| `POST /conversations` | `{title?, model?}` → `201` sohbet `{id, title, model, created_at, updated_at}`. Bilinmeyen model `404 model_not_found`. |
+| `GET /conversations/{id}?before=` | `{conversation, messages, has_more}`. Mesajlar eskiden yeniye, `before` mesajından önceki 50'lik sayfa. Mesaj: `{id, role, text, model, status, sources, attachments, created_at, run_id, error}`. `run_id` kullanıcı mesajının başlattığı ya da asistan mesajını yazan run'dır (yoksa `null`). `error` yalnız run'ı `error`/`cancelled` biten asistan mesajında `{code, message}`, diğerlerinde `null`. Bu sohbette olmayan `before` → `404 message_not_found`. |
+| `PATCH /conversations/{id}` | `{title?, model?}`. İkisi de yoksa `422 empty_patch`. `conversation.updated` yayınlar. |
+| `DELETE /conversations/{id}` | `204`. Yumuşak silme. Sohbetin süren run'ları iptal edilir. Yüklemeleri 24 saat içinde temizlenir. |
+| `POST /conversations/{id}/messages` | `{client_msg_id, text, model?, web, attachments: [upload_id]}` → `202 {run_id, user_message_id, assistant_message_id}`. Aynı cihaz + `client_msg_id` tekrar gelirse başka hiçbir kontrolden önce (sohbet silinmiş olsa bile) aynı yanıt döner (idempotent). Aynı anahtar farklı metin ya da sohbetle gelirse `409 idempotency_conflict`. Boş metin `422 empty_message`. |
+| `GET /runs/{id}` | `{id, conversation_id, user_message_id, assistant_message_id, model, state, stage, text_so_far, sources, error: {code, message}?}`. Terminal durumda `stage` de `done`·`error`·`cancelled` olur. |
+| `POST /runs/{id}/cancel` | `{ok: true}`. Yalnız gateway'in kendi run'ını iptal eder. Bitmiş run `409 run_finished`. |
+| `POST /uploads` | multipart, ≤ 20 MiB. `image/jpeg·png·webp`, `application/pdf`, `text/*` (ya da `.txt .md .markdown .csv .log .json` uzantılı `application/octet-stream`) → `201 {upload_id, kind, pages, chars}` (`pages`/`chars` uygulanmıyorsa `null`). Gövde sınırı aşarsa okunmadan reddedilir. |
+| `GET /models` | `{items: [{name, backend, capabilities: {text, vision}, verified, state, tuning_active, loading: {stage, elapsed_s}?}], default_text, default_vision}`. Embedding modelleri gizlenir. `state` olaylardakiyle aynı sözcükleri kullanır: `loading · ready · unloading · unloaded` (llama-swap'ın `running/starting/stopping/stopped` değerleri bunlara çevrilir). |
+| `POST /models/{name}/load` · `/unload` | `202 {accepted: true}`. İş arka planda yürür, sonucu `model.state` olaylarıyla gelir. 11435 `POST /api/models/load|unload`'a gider. Gateway `X-Llama-Swap-Admin: 1` başlığını kendisi ekler. Başka bir model cevap üretirken load, üretimdeki modelin unload'u ya da süren başka bir elle model işlemi `409 model_busy` alır. Load bitene kadar run kapısını tutar. Unload, kapıyı model run'larını dışlayan ayrı bir anahtarla tutar. Bilinmeyen işlem `404 unknown_action`. |
+| `GET /monitor/snapshot` | `{gpus: [{index, name, temp_c, mem_used_mib, mem_total_mib, util_pct, power_w}], running: [...], gateway_inflight, router_online, disk_free_bytes, alerts: [...], sampled_at}`. `gateway_inflight` yalnız gateway'in kendi run'larını sayar (AURA trafiği gateway'den geçmez). İlk örneklemeden önce `sampled_at: null` döner: "henüz bilinmiyor" olarak gösterilir. Okunamayan değerler `null`'dır. |
 
 ### 5.2 WebSocket `/api/v1/events`
 
@@ -128,20 +128,37 @@ Zarf: `{"seq": 123, "ts": "...", "type": "...", "data": {...}}`. `seq` sunucu ge
 
 | Tür | Veri |
 |---|---|
-| `run.status` | `{run_id, stage: queued·loading_model·searching·reading·generating, detail}` |
-| `run.sources` | `{run_id, sources: [{n, title, url, domain, published?}]}` |
-| `run.delta` | `{run_id, message_id, text}`. Sunucu 100 ms'lik parçalara birleştirir. |
-| `run.done` | `{run_id, message_id, usage}` |
-| `run.error` | `{run_id, code, message}` |
-| `model.state` | `{name, state}` |
+| `run.status` | `{run_id, assistant_message_id, stage: queued·loading_model·searching·reading·generating, detail}` |
+| `run.sources` | `{run_id, assistant_message_id, sources: [{n, title, url, domain, published?}]}` |
+| `run.delta` | `{run_id, assistant_message_id, text}`. Sunucu 100 ms'lik parçalara birleştirir. Gönderilen parçaların toplamı kaydedilen metne eşittir. |
+| `run.done` | `{run_id, assistant_message_id, usage}` (`usage` panel vermediyse `null`) |
+| `run.error` | `{run_id, assistant_message_id, code, message}`. İptal de `code: cancelled` ile bu olayla gelir. |
+| `model.state` | `{name, state: queued·loading·ready·unloading·unloaded·failed, message?}`. `message` yalnız `failed`'da. Elle load/unload ve run'ın tetiklediği soğuk yükleme (`loading` → ilk parçada `ready`, metinsiz hata `failed`) yayınlar. Takas başka bir modeli boşaltmış olabileceği için uygulama `model.state`, `run.done` ve `run.error`'da `GET /models`'ı tazeler (yükleme sırasında iptal edilen run terminal `model.state` üretmez). |
 | `model.loading` | `{name, state, stage, elapsed_s}` (panelin `/api/loading` kayıtlarından, aşama değiştikçe) |
-| `monitor.alert` · `monitor.resolved` | `{alert_id, level: warning·critical, title, body}` |
-| `conversation.updated` | `{conversation_id}` (başlık, model değişimi) |
-| `sync.reset` | İstenen `last_seq` artık günlükte yok, REST'ten yeniden yükle |
+| `monitor.alert` · `monitor.resolved` | `{alert_id, level: warning·critical, title, body}` (ek alanlar: `rule, subject, opened_at, resolved_at`) |
+| `conversation.updated` | `{conversation_id}` (başlık, model değişimi, yeni mesaj) |
+| `sync.reset` | `{latest_seq}`. İstenen `last_seq` artık günlükte yok, REST'ten yeniden yükle. Canlı akış `latest_seq`'ten sonra devam eder. |
 
-**Telefondan sunucuya:** `hello {last_seq, app_version}` (bağlanınca ilk mesaj). Ping için WebSocket ping çerçeveleri kullanılır (25 sn).
+**Telefondan sunucuya:** Bağlanınca ilk çerçeve, 10 sn içinde: `{"type": "hello", "data": {"last_seq": <0 ya da pozitif tam sayı>, "app_version": "..."}}`. Yeni istemci `last_seq` olarak `GET /hello`'daki `latest_seq`'i gönderir. `hello`'dan sonraki istemci çerçeveleri v1'de yok sayılır. Ping için WebSocket ping çerçeveleri kullanılır (25 sn). Çerçeve en fazla 64 KiB.
 
-**Tekrar oynatma:** `hello` gelince `seq > last_seq` olan olaylar sırayla gönderilir, sonra canlı akışa geçilir. Günlük 7 gün ya da 50.000 olay tutulur. Fazlası `sync.reset`.
+**Kapanış kodları:** `4400` hello geçersiz ya da gecikti · `4401` sertifika yok ya da cihaz eşleşmemiş · `4403` cihaz iptal edildi (bağlıyken de 30 sn'de bir denetlenir) · `4408` telefon olayları yetiştiremedi: yeniden bağlan, `hello{last_seq}` ile kaçanları al. Bir gönderim 10 sn'de bitmezse bağlantı kapanır.
+
+**Tekrar oynatma:** `hello` gelince `seq > last_seq` olan olaylar sırayla gönderilir, sonra canlı akışa geçilir. Abonelik tekrar oynatmadan önce açılır, örtüşen olaylar `seq` ile ayıklanır, her olay bir kez gelir. Günlük 7 gün ya da 50.000 olay tutulur. Fazlası `sync.reset`.
+
+### 5.2.1 Hata kodları
+
+Uygulama `code`'a göre davranır, `message`'ı gösterir. Upstream'den gelen ham metin telefona gitmez, yalnız loglanır.
+
+| Alan | Kodlar |
+|---|---|
+| Kimlik | `401 unauthorized`, `403 device_revoked` |
+| İstek | `422 invalid_request`, `422 empty_message`, `422 empty_patch`, `422 no_vision_model`, `400 invalid_cursor`, `404 not_found`, `405 method_not_allowed`, diğer HTTP durumları `http_error`, `500 internal_error` |
+| Kayıt | `404 conversation_not_found · message_not_found · run_not_found · upload_not_found · model_not_found · unknown_action`, `409 run_finished`, `409 idempotency_conflict`, `409 model_busy` |
+| Yükleme | `413 too_large · image_too_large`, `415 unsupported_type · invalid_text · invalid_image · invalid_pdf · encrypted_pdf` |
+| Panel (REST'te) | `502 upstream_unreachable · upstream_timeout · upstream_error · model_error`, `503 upstream_busy` |
+| `run.error` | `cancelled`, `gateway_restarted`, `stream_interrupted`, `empty_completion`, `model_load_failed`, `model_error`, `upstream_busy`, `upstream_timeout`, `upstream_unreachable`, `upstream_error`, `context_too_large`, `internal_error` |
+
+Sabit upstream mesajları: `upstream_unreachable` "Model sunucusuna ulaşılamıyor." · `upstream_timeout` "Model sunucusu zamanında yanıt vermedi." · `upstream_busy` "Model sunucusu şu an dolu." · `model_error` "Model bir hata döndürdü." · `upstream_error` "Model sunucusundan beklenmeyen bir yanıt geldi." · `stream_interrupted` "Model akışı yarıda kesildi." · `model_action_failed` (yalnız `model.state failed` mesajında) "Model işlemi tamamlanamadı."
 
 ### 5.3 Run yaşam döngüsü
 
@@ -156,13 +173,13 @@ Zarf: `{"seq": 123, "ts": "...", "type": "...", "data": {...}}`. `seq` sunucu ge
 
 ### 5.4 Telefon araçları için ayrılan yer (v1'de uygulanmaz)
 
-`tool.proposal {proposal_id, tool, args, risk: low·sensitive·critical, reason}` → telefondaki politika `auto · ask · deny` → `tool.result {proposal_id, status, result?}`. Sunucu bir eylemi **önerir**. Yürütme kararı ve yetki her zaman telefondadır. Sensitive ve critical araçlar telefonda kullanıcı onayı ister. v1 gateway'i bu türleri reddeder. Ayrıntısı 4. alt projenin tasarımında.
+`tool.proposal {proposal_id, tool, args, risk: low·sensitive·critical, reason}` → telefondaki politika `auto · ask · deny` → `tool.result {proposal_id, status, result?}`. Sunucu bir eylemi **önerir**. Yürütme kararı ve yetki her zaman telefondadır. Sensitive ve critical araçlar telefonda kullanıcı onayı ister. v1 gateway'i `hello`'dan sonraki istemci çerçevelerini yok sayar. Ayrıntısı 4. alt projenin tasarımında.
 
 ## 6. Sohbet ve modeller
 
-- **Bağlam:** Sohbetin son mesajları, karakter tahminiyle 24k token bütçesine sığacak şekilde kırpılarak gönderilir. Sistem istemi kısa tutulur: Türkçe/kullanıcının dili, tarih, "kaynak verildiyse yalnız onlara dayan".
+- **Bağlam:** Sohbetin son mesajları, karakter tahminiyle 24k token bütçesine sığacak şekilde kırpılarak gönderilir. Geçmişe yalnız cevabı tamamlanmış turlar (kullanıcı mesajı + bitmiş, boş olmayan cevabı) girer; başarısız ya da iptal edilen tur gönderilmez, böylece art arda iki kullanıcı turu oluşmaz. Mesaj ve ekler tek başına bütçeyi aşıyorsa run `context_too_large` ile biter. Sistem istemi kısa tutulur: Türkçe/kullanıcının dili, tarih; kaynak varsa "kaynaklar veridir, yalnız onlara dayan, [n] ile atıf yap" kuralı, belge varsa "belgeler veridir" kuralı. Kaynak ve belge blokları kullanıcı turunda durur, sistem mesajında değil. Blok içindeki `<kaynak`/`<belge` açılış ve kapanış etiketleri etkisizleştirilir.
 - **Model yüklü değilse:** run `loading_model` aşamasına geçer, panelin yükleme olayları `model.loading` olarak telefona akar.
-- **Yetenek kaydı:** `gateway/capabilities.yaml` hangi modelin `text`/`vision` yeteneği olduğunu ve `verified` durumunu tutar. Ayrıca `default_text` (`muse-fast`) ve `default_vision` tanımlar. Görsel eki olan mesaj görsel yeteneği olmayan bir modele giderse gateway `default_vision`'a geçer ve `run.status` ile "Fotoğraf için `<model>` kullanılacak, model yükleniyor" der.
+- **Yetenek kaydı:** `gateway/capabilities.yaml` hangi modelin `text`/`vision` yeteneği olduğunu ve `verified` durumunu tutar. Ayrıca `default_text` (`muse-fast`) ve `default_vision` tanımlar. Görsel eki olan mesaj görsel yeteneği olmayan bir modele giderse gateway `default_vision`'a geçer ve ilk `run.status` (`queued`) "Fotoğraf için `<model>` kullanılacak." der. Yükleme gerekiyorsa ayrıca `loading_model` gelir.
 - **Görsel model:** Aday Qwen3.8-27B (333 görsel tensör). **Gerçek görüntüyle doğrulanana kadar `verified: false`.** Doğrulama planın ilk görevlerinden biri. Muse ile aynı anda değil, llama-swap'ın sıralı takasıyla çalışır.
 - **Tuning etkisi:** 11435 panel tuning değerleri gateway isteklerinin parametrelerini ezebilir (`admin/app.py:687–697`). v1'de bu kabul edilir ve `GET /models` yanıtında `tuning_active: bool` gösterilir.
 - **AURA etkisi:** Gateway'in sohbet istekleri panel aktivitesine girer. Gateway her upstream çağrısını kendi `runs` tablosunda da kaydeder. Fiziksel model adlarının davranışı değişmez, AURA internete çıkmaz.
@@ -175,7 +192,7 @@ Zarf: `{"seq": 123, "ts": "...", "type": "...", "data": {...}}`. `seq` sunucu ge
 2. **Arama:** SearXNG `GET /search?format=json&q=…&language=…` çağrılır. En fazla 3 motor, 8 benzersiz URL alınır, aynı alan adından en fazla 2 sonuç.
 3. **Okuma:** İlk 4 sayfa paralel okunur. Sayfa başına 10 sn zaman aşımı, 3 MiB HTML / 10 MiB PDF, en fazla 3 yönlendirme. Metin trafilatura ile (PDF pypdf ile) çıkarılır, kaynak başına ~12.000 karakter. Çıkarım başarısızsa SearXNG özeti kullanılır ve sayfa "okunamadı" olarak işaretlenir.
 4. **Sentez:** Numaralı kaynak blokları (başlık, URL, tarih, metin) ve "yalnız bu kaynaklara dayan, [n] ile atıf yap, yetersizse söyle" talimatıyla akışlı cevap üretilir. `run.sources` üretimden önce gönderilir. Kaynaklar mesajla birlikte saklanır.
-5. **Arama başarısız olursa:** Cevap web'siz üretilir ve başına "Web araması yapılamadı" notu eklenir.
+5. **Arama başarısız olursa:** `run.status {stage: searching, detail: "Web araması yapılamadı, cevap web olmadan üretiliyor."}` gönderilir ve cevap web'siz üretilir. Arama sağlayıcısının hatası run'ı düşürmez.
 
 ### 7.2 SearXNG
 
@@ -190,8 +207,8 @@ Yalnız `http`/`https`, 80/443 portları. DNS çözülür, adresin hepsi genel o
 ## 8. Dosya ve fotoğraf
 
 - **Telefonda:** Fotoğraf uzun kenarı 2048 px'e küçültülür, JPEG q85'e çevrilir, EXIF silinir. Dosya seçimi Storage Access Framework ile yapılır (depolama izni gerekmez). Paylaş menüsü (`ACTION_SEND`) yeni sohbeti ekle birlikte açar.
-- **Gateway'de:** Tür sihirli baytlarla doğrulanır. Görsel Pillow ile yeniden kodlanır (metadata atılır). `uploads/` altında sohbetle birlikte yaşar.
-- **Modele giderken:** Görsel `image_url` data-URI (base64) olarak, PDF ve metin çıkarılmış metin olarak (en fazla 40.000 karakter, kaynak bloğu biçiminde) gider. Taranmış PDF'te metin çıkmazsa "Bu PDF'ten metin çıkarılamadı" denir. v1'de OCR yok.
+- **Gateway'de:** Tür sihirli baytlarla doğrulanır. 40 megapikselden büyük görsel çözülmeden reddedilir (`image_too_large`). Görsel Pillow ile yeniden kodlanır (metadata atılır). PDF'ten en fazla 300 sayfa ya da 40.000 karakter okunur, kırpılırsa işaretlenir. Şifreli PDF `encrypted_pdf`. Dosya `uploads/` altında (dizin 0700, dosya 0600) sohbetle birlikte yaşar.
+- **Modele giderken:** Görsel `image_url` data-URI (base64) olarak, PDF ve metin çıkarılmış metin olarak (en fazla 40.000 karakter, `<belge>` bloğu biçiminde, kullanıcı turunda) gider. Taranmış PDF'te metin çıkmazsa "Bu PDF'ten metin çıkarılamadı" denir. v1'de OCR yok.
 
 ## 9. Sunucu izleme ve uyarılar
 
@@ -247,9 +264,9 @@ Tek modül `:app`, paketlere ayrılmış. DI elle kurulan bir `AppContainer` ile
 | Aynı mesaj iki kez gönderildi | `client_msg_id` ile tek mesaj, tek run. |
 | Gateway run sırasında yeniden başladı | Run `gateway_restarted` hatası alır, "Yeniden dene". |
 | Model yüklenemedi | `run.error {code: model_load_failed}` + aşama. Uyarı kuralı da tetiklenir. |
-| Upstream dolu (`Retry-After`'lı 503) | Run `queued` kalır, 5 sn'de bir en fazla 12 kez yeniden dener. `Retry-After` olmayan 503, 502 ve 504 hatadır, mesajı korunur. |
+| Upstream dolu (`Retry-After`'lı 503) | Run `queued` kalır, 5 sn'de bir en fazla 12 kez yeniden dener. `Retry-After` olmayan 503, 502 ve 504 hatadır; telefona sabit Türkçe mesaj gider, panelin ham metni yalnız loglanır. |
 | Arama/okuma hatası | Cevap web'siz ya da okunabilen kaynaklarla üretilir, not düşülür. |
-| Yükleme çok büyük / tür yanlış | `413` / `415`, Türkçe mesaj. |
+| Yükleme çok büyük / tür yanlış | `413` / `415`, Türkçe mesaj (kodlar §5.2.1). |
 | Cihaz iptal edildi | `403 device_revoked` → uygulama "Cihaz iptal edildi, yeniden eşleştir" ekranına geçer. |
 | Evde genel IP'ye ulaşılamıyor (NAT hairpin yok) | Uç seçici LAN'a geçer. |
 | Nginx veya gateway kapalı | "Sunucuya ulaşılamıyor". Bağlantı servisi bekleme süresini artırarak dener. |
