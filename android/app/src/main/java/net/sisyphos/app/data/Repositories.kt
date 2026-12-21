@@ -231,7 +231,7 @@ class ChatRepository(
      * comes up and once at start; deliveries already running are skipped, see [inFlight].
      */
     suspend fun resumePending() {
-        for (row in messages.sending()) dispatch(row.id)
+        for (row in messages.resumable()) dispatch(row.id)
     }
 
     private suspend fun dispatch(pendingId: String) {

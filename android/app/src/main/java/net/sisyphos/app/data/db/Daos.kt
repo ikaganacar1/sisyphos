@@ -66,6 +66,16 @@ interface MessageDao {
     @Query("SELECT * FROM messages WHERE status = 'sending' ORDER BY created_at ASC, id ASC")
     suspend fun sending(): List<MessageEntity>
 
+    /**
+     * Rows to deliver when the connection comes back: still `sending`, or given up on because the network failed
+     * (`error_code = 'network'`). A message the server refused is never sent again on its own.
+     */
+    @Query(
+        "SELECT * FROM messages WHERE status = 'sending' OR (status = 'send_failed' AND error_code = 'network') " +
+            "ORDER BY created_at ASC, id ASC",
+    )
+    suspend fun resumable(): List<MessageEntity>
+
     /** Conversations that hold an outgoing message the server has not accepted (yet, or at all). */
     @Query("SELECT DISTINCT conversation_id FROM messages WHERE status IN ('sending', 'send_failed')")
     suspend fun conversationIdsWithUnsent(): List<String>

@@ -54,6 +54,12 @@ class FakeMessageDao : MessageDao {
 
     override suspend fun byRun(runId: String) = rows.value.values.filter { it.runId == runId }
     override suspend fun sending() = sorted(rows.value.values.filter { it.status == LocalStatus.SENDING })
+    override suspend fun resumable() = sorted(
+        rows.value.values.filter {
+            it.status == LocalStatus.SENDING ||
+                (it.status == LocalStatus.SEND_FAILED && it.errorCode == ChatRepository.NETWORK_ERROR)
+        },
+    )
     override suspend fun conversationIdsWithUnsent() =
         rows.value.values.filter { LocalStatus.isLocalOnly(it.status) }.map { it.conversationId }.distinct()
 

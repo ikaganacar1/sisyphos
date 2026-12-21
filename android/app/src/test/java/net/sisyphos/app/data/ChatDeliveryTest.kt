@@ -79,6 +79,23 @@ class ChatDeliveryTest {
     }
 
     @Test
+    fun resumeAlsoRetriesANetworkFailureButNeverAServerRefusal() {
+        // Measured live: the offline banner promises "Mesajlar bağlanınca gönderilir", but a message whose retries
+        // ran out offline stayed "Gönderilemedi" after the connection came back.
+        fakes.messages.rows.value = mapOf(
+            "K1" to sendingRow().copy(status = LocalStatus.SEND_FAILED, errorCode = ChatRepository.NETWORK_ERROR),
+            "K2" to sendingRow().copy(id = "K2", clientMsgId = "K2", status = LocalStatus.SEND_FAILED,
+                errorCode = "conversation_busy"),
+        )
+        server.enqueue(accepted())
+        runBlocking { chat(scope).resumePending() }
+        eventually { fakes.messages.rows.value["u1"] != null }
+        Thread.sleep(100)
+        assertEquals(1, server.requestCount)
+        assertEquals(LocalStatus.SEND_FAILED, fakes.messages.rows.value["K2"]!!.status)
+    }
+
+    @Test
     fun aResumeAndAResendOfTheSameKeyPostOnlyOnce() {
         fakes.messages.rows.value = mapOf("K1" to sendingRow())
         server.enqueue(accepted().setBodyDelay(300, TimeUnit.MILLISECONDS))
