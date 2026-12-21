@@ -105,7 +105,8 @@ class WebSearch:
         if not history:
             return text[:QUERY_MAX_CHARS]
         previous = next((m["text"] for m in reversed(history) if m["role"] == "user"), "")
-        fallback = f"{previous} {text}"[:QUERY_MAX_CHARS] if previous else text[:QUERY_MAX_CHARS]
+        # The new question first: a long previous message must never push it out of the query.
+        fallback = f"{text} {previous}"[:QUERY_MAX_CHARS] if previous else text[:QUERY_MAX_CHARS]
         if self._model_ready is not None and not await self._ready(model):
             LOG.info("query rewrite skipped: model not ready")
             return fallback

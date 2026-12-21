@@ -140,7 +140,7 @@ async def test_a_failing_rewrite_falls_back_to_the_raw_text(fake, upstream):
     fake.fail_with = (502, "boom")
     searxng = FakeSearxng([hit(1)])
     await web(searxng, upstream=upstream).gather("asıl soru", history(), "muse-fast", Stages())
-    assert searxng.queries == ["soru 0 asıl soru"]  # the last answered user message plus the text
+    assert searxng.queries == ["asıl soru soru 0"]  # the text first, then the last answered user message
 
 
 @pytest.mark.anyio
@@ -149,7 +149,7 @@ async def test_an_empty_short_or_overlong_rewrite_falls_back(fake, upstream, rep
     fake.reply = reply
     searxng = FakeSearxng([hit(1)])
     await web(searxng, upstream=upstream).gather("asıl soru", history(), "muse-fast", Stages())
-    assert searxng.queries == ["soru 0 asıl soru"]
+    assert searxng.queries == ["asıl soru soru 0"]
 
 
 @pytest.mark.anyio
@@ -162,7 +162,7 @@ async def test_a_stalled_rewrite_times_out_and_falls_back(monkeypatch):
     stub = StubUpstream(stall)
     searxng = FakeSearxng([hit(1)])
     await web(searxng, upstream=stub).gather("asıl soru", history(), "muse-fast", Stages())
-    assert searxng.queries == ["soru 0 asıl soru"] and stub.closed
+    assert searxng.queries == ["asıl soru soru 0"] and stub.closed
 
 
 @pytest.mark.anyio
@@ -194,7 +194,7 @@ async def test_an_endless_line_is_abandoned_at_300_characters():
     stub = StubUpstream(endless)
     searxng = FakeSearxng([hit(1)])
     await web(searxng, upstream=stub).gather("asıl", history(), "muse-fast", Stages())
-    assert searxng.queries == ["soru 0 asıl"] and len(sent) < 10 and stub.closed
+    assert searxng.queries == ["asıl soru 0"] and len(sent) < 10 and stub.closed
 
 
 @pytest.mark.anyio
@@ -443,7 +443,7 @@ async def test_a_cold_model_skips_the_rewrite_and_uses_the_fallback_query(fake, 
     provider = WebSearch(searxng, FakeReader(), upstream, CAPS, model_ready=cold)
     await provider.gather("peki yarın?", history(2), "muse-fast", Stages())
     assert fake.requests == [] and asked == ["muse-fast"]
-    assert searxng.queries == ["soru 1 peki yarın?"]
+    assert searxng.queries == ["peki yarın? soru 1"]
 
 
 @pytest.mark.anyio
@@ -473,7 +473,7 @@ async def test_the_fallback_query_is_cut_to_300_characters():
     stub = StubUpstream(broken)
     await web(searxng, upstream=stub).gather("b" * 400, [{"role": "user", "text": "a" * 100},
                                                          {"role": "assistant", "text": "x"}], "muse-fast", Stages())
-    assert searxng.queries == [("a" * 100 + " " + "b" * 400)[:300]]
+    assert searxng.queries == [("b" * 400 + " " + "a" * 100)[:300]]
 
 
 @pytest.mark.anyio
@@ -539,3 +539,15 @@ def test_fit_sources_truncates_wide_text_to_its_token_share():
     from sisyphos_gateway.prompt import estimate_tokens, render_sources
     fitted = fit_sources([source(1, "日" * 9000)], 1000)
     assert estimate_tokens(render_sources(fitted)) <= 1000 and fitted[0].text.endswith("…")
+
+
+@pytest.mark.anyio
+async def test_a_long_previous_message_never_pushes_the_new_question_out_of_the_fallback():
+    searxng = FakeSearxng([hit(1)])
+    long_history = [{"role": "user", "text": "x" * 500}, {"role": "assistant", "text": "cevap"}]
+    async def cold(model):
+        return False
+
+    provider = WebSearch(searxng, FakeReader(), StubUpstream(None), CAPS, model_ready=cold)
+    await provider.gather("yeni soru", long_history, "muse-fast", Stages())
+    assert searxng.queries[0].startswith("yeni soru ") and len(searxng.queries[0]) == 300
