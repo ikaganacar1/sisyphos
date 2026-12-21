@@ -747,8 +747,10 @@ def test_unknown_paths_and_oversized_bodies(ca, tmp_path):
     assert connection.getresponse().status == 404
     connection.close()
     connection = http.client.HTTPSConnection(host, port, context=context, timeout=5)
-    connection.request("POST", "/enroll", body=b"{" + b" " * 20000 + b"}",
-                       headers={"Content-Type": "application/json"})
+    connection.putrequest("POST", "/enroll")
+    connection.putheader("Content-Type", "application/json")
+    connection.putheader("Content-Length", str(enroll.MAX_BODY_BYTES + 1))
+    connection.endheaders()  # no body: the listener must refuse on the header alone, and an unread body would reset
     assert connection.getresponse().status == 413
     connection.close()
     server.closed = True
