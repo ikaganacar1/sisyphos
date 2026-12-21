@@ -102,10 +102,15 @@ class AppContainer(context: Context) {
         .addInterceptor(RevocationInterceptor { events.markNeedsPairing() })
         .build().also { httpClient = it }
 
+    /**
+     * Forgets the client; its pooled connections are closed off the main thread, because closing a TLS connection
+     * writes close_notify (measured live: evictAll() on the main thread threw NetworkOnMainThreadException).
+     */
     @Synchronized
     private fun dropHttp() {
-        httpClient?.connectionPool?.evictAll()
+        val old = httpClient ?: return
         httpClient = null
+        appScope.launch(Dispatchers.IO) { old.connectionPool.evictAll() }
     }
 
     val api: SisyphosApi by lazy {
