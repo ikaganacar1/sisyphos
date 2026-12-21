@@ -1,6 +1,48 @@
+import httpx
 import pytest
+from fastapi.testclient import TestClient
+
+from sisyphos_gateway.api import create_app
+from sisyphos_gateway.config import Settings
+from tests.certs import auth_headers, make_cert
+from tests.fake_upstream import FakeUpstream
+
+CAPABILITIES = ("default_text: muse-fast\ndefault_vision: qwen3.8-27b\n"
+                "models:\n  qwen3.8-27b:\n    vision: true\n    verified: false\n")
 
 
 @pytest.fixture
 def anyio_backend():
     return "asyncio"
+
+
+@pytest.fixture
+def settings(tmp_path):
+    capabilities = tmp_path / "capabilities.yaml"
+    capabilities.write_text(CAPABILITIES)
+    return Settings(state_dir=tmp_path / "state", capabilities_file=capabilities, model_disk=tmp_path,
+                    busy_retry_seconds=0.01, busy_retry_limit=2, ws_recheck_seconds=0.2, auth_cache_seconds=0.0)
+
+
+@pytest.fixture
+def fake():
+    return FakeUpstream()
+
+
+@pytest.fixture
+def client(settings, fake):
+    app = create_app(settings, upstream_transport=httpx.ASGITransport(app=fake.app), background=False)
+    with TestClient(app) as test_client:
+        yield test_client
+
+
+@pytest.fixture
+def ctx(client):
+    return client.app.state.ctx
+
+
+@pytest.fixture
+def device(ctx):
+    cert = make_cert("test-phone")
+    ctx.store.add_device("test-phone", cert["sha256"], cert["serial"])
+    return {"cert": cert, "headers": auth_headers(cert)}
