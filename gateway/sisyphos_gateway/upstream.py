@@ -9,6 +9,10 @@ UNREACHABLE = "Sisyphos paneline (11435) ulaşılamıyor."
 STATE_ALIASES = {"running": "ready"}
 
 
+# The panel's load call blocks until the model is healthy; a big model takes well over 15 minutes.
+MODEL_ACTION_TIMEOUT = httpx.Timeout(1800, connect=4)
+
+
 class UpstreamError(Exception):
     def __init__(self, code: str, message: str, status: int | None = None):
         super().__init__(message)
@@ -88,7 +92,7 @@ class Upstream:
     async def model_action(self, action: str, model: str) -> None:
         try:
             response = await self._client.post(f"/api/models/{action}", json={"model": model},
-                                               headers=self.ADMIN_HEADERS)
+                                               headers=self.ADMIN_HEADERS, timeout=MODEL_ACTION_TIMEOUT)
         except httpx.HTTPError as exc:
             raise UpstreamError("upstream_unreachable", UNREACHABLE) from exc
         if response.status_code >= 400:

@@ -1,6 +1,41 @@
+import asyncio
+import json
+import sqlite3
 import time
 
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+from sisyphos_gateway.api import create_app
+from sisyphos_gateway.upstream import Upstream, UpstreamError
+from tests.certs import auth_headers, make_cert
 from tests.helpers import new_conversation
+
+
+def wait_for(condition, timeout=3.0):
+    deadline = time.monotonic() + timeout
+    while not condition():
+        assert time.monotonic() < deadline, "condition not met in time"
+        time.sleep(0.01)
+
+
+def model_states(ctx, name=None):
+    return [e["data"]["state"] for e in ctx.store.events_after(0)
+            if e["type"] == "model.state" and (name is None or e["data"]["name"] == name)]
+
+
+@pytest.fixture
+def slow_actions(monkeypatch):
+    """Panel calls that take a moment; records every call."""
+    calls = []
+
+    async def slow(self, action, model):
+        calls.append((action, model))
+        await asyncio.sleep(0.4)
+
+    monkeypatch.setattr(Upstream, "model_action", slow)
+    return calls
 
 
 def test_list_models(client, device):
@@ -12,12 +47,37 @@ def test_list_models(client, device):
 def test_load_model_runs_in_background(client, device, fake, ctx):
     response = client.post("/api/v1/models/qwen3.8-27b/load", headers=device["headers"])
     assert response.status_code == 202
-    deadline = time.monotonic() + 2
-    while ("load", "qwen3.8-27b") not in fake.actions and time.monotonic() < deadline:
-        time.sleep(0.01)
-    time.sleep(0.05)
-    states = [e["data"]["state"] for e in ctx.store.events_after(0) if e["type"] == "model.state"]
-    assert states == ["loading", "ready"]
+    wait_for(lambda: model_states(ctx)[-1:] == ["ready"])
+    assert ("load", "qwen3.8-27b") in fake.actions
+    assert model_states(ctx) == ["loading", "ready"]
+
+
+def test_unload_publishes_unloading_then_unloaded(client, device, fake, ctx):
+    assert client.post("/api/v1/models/muse-fast/unload", headers=device["headers"]).status_code == 202
+    wait_for(lambda: model_states(ctx)[-1:] == ["unloaded"])
+    assert model_states(ctx) == ["unloading", "unloaded"]
+
+
+def test_failed_action_ends_with_failed(client, device, ctx):
+    async def refuse(action, model):
+        raise UpstreamError("model_action_failed", "Panel reddetti.", 500)
+
+    ctx.upstream.model_action = refuse
+    client.post("/api/v1/models/qwen3.8-27b/load", headers=device["headers"])
+    wait_for(lambda: model_states(ctx)[-1:] == ["failed"])
+    failed = [e["data"] for e in ctx.store.events_after(0) if e["data"]["state"] == "failed"][0]
+    assert failed["message"] == "Panel reddetti."
+
+
+def test_unexpected_error_ends_with_failed(client, device, ctx):
+    async def explode(action, model):
+        raise RuntimeError("beklenmedik")
+
+    ctx.upstream.model_action = explode
+    client.post("/api/v1/models/qwen3.8-27b/load", headers=device["headers"])
+    wait_for(lambda: model_states(ctx)[-1:] == ["failed"])
+    failed = [e["data"] for e in ctx.store.events_after(0) if e["data"]["state"] == "failed"][0]
+    assert failed["message"] == "Beklenmeyen bir hata oluştu."
 
 
 def test_unknown_model_and_action(client, device):
@@ -25,25 +85,89 @@ def test_unknown_model_and_action(client, device):
     assert client.post("/api/v1/models/muse-fast/restart", headers=device["headers"]).status_code == 404
 
 
-def test_model_actions_are_refused_while_a_model_generates(client, device, fake):
+def test_model_actions_are_refused_while_a_model_generates(client, device, fake, ctx):
     fake.delay = 0.3
     headers = device["headers"]
     conversation = new_conversation(client, headers)
     run_id = client.post(f"/api/v1/conversations/{conversation['id']}/messages",
                          json={"client_msg_id": "msg-0001", "text": "Selam"}, headers=headers).json()["run_id"]
-    deadline = time.monotonic() + 2
-    while client.get(f"/api/v1/runs/{run_id}", headers=headers).json()["stage"] != "generating":
-        assert time.monotonic() < deadline
-        time.sleep(0.01)
+    wait_for(lambda: client.get(f"/api/v1/runs/{run_id}", headers=headers).json()["stage"] == "generating")
+    events_before = len(ctx.store.events_after(0))
     load_other = client.post("/api/v1/models/qwen3.8-27b/load", headers=headers)
-    unload_busy = client.post("/api/v1/models/muse-fast/unload", headers=headers)
     assert (load_other.status_code, load_other.json()["error"]["code"]) == (409, "model_busy")
-    assert unload_busy.status_code == 409
+    assert "meşgul" in load_other.json()["error"]["message"]
     assert fake.actions == []
+    assert [e for e in ctx.store.events_after(0)[events_before:] if e["type"] == "model.state"] == []
     client.post(f"/api/v1/runs/{run_id}/cancel", headers=headers)
+
+
+def test_unload_waits_for_a_run_on_that_model(client, device, fake, ctx):
+    fake.delay = 0.3
+    headers = device["headers"]
+    conversation = new_conversation(client, headers)
+    run_id = client.post(f"/api/v1/conversations/{conversation['id']}/messages",
+                         json={"client_msg_id": "msg-0001", "text": "Selam"}, headers=headers).json()["run_id"]
+    wait_for(lambda: client.get(f"/api/v1/runs/{run_id}", headers=headers).json()["stage"] == "generating")
+    assert client.post("/api/v1/models/muse-fast/unload", headers=headers).status_code == 202
+    time.sleep(0.1)
+    assert fake.actions == []  # still queued behind the run
+    assert model_states(ctx) == ["queued"]
+    wait_for(lambda: client.get(f"/api/v1/runs/{run_id}", headers=headers).json()["state"] == "done")
+    wait_for(lambda: model_states(ctx)[-1:] == ["unloaded"])
+    assert fake.actions == [("unload", "muse-fast")]
+    assert model_states(ctx) == ["queued", "unloading", "unloaded"]
+
+
+def test_second_action_while_one_runs_is_refused(client, device, ctx, slow_actions):
+    headers = device["headers"]
+    first = client.post("/api/v1/models/qwen3.8-27b/load", headers=headers)
+    second = client.post("/api/v1/models/qwen3.8-27b/load", headers=headers)
+    other = client.post("/api/v1/models/muse-fast/unload", headers=headers)
+    assert (first.status_code, second.status_code, other.status_code) == (202, 409, 409)
+    assert second.json()["error"] == {"code": "model_busy", "message": "Başka bir model işlemi sürüyor."}
+    wait_for(lambda: model_states(ctx)[-1:] == ["ready"])
+    assert slow_actions == [("load", "qwen3.8-27b")]
+    assert model_states(ctx) == ["loading", "ready"]  # the refusals published nothing
+    assert client.post("/api/v1/models/qwen3.8-27b/unload", headers=headers).status_code == 202
+
+
+def test_shutdown_during_a_load_ends_with_failed(settings, fake, monkeypatch):
+    async def forever(self, action, model):
+        await asyncio.sleep(60)
+
+    monkeypatch.setattr(Upstream, "model_action", forever)
+    cert = make_cert("q-phone")
+    app = create_app(settings, upstream_transport=httpx.ASGITransport(app=fake.app), background=False)
+    with TestClient(app) as test_client:
+        app.state.ctx.store.add_device("q-phone", cert["sha256"], cert["serial"])
+        test_client.post("/api/v1/models/qwen3.8-27b/load", headers=auth_headers(cert))
+        wait_for(lambda: "loading" in model_states(app.state.ctx))
+    rows = sqlite3.connect(settings.db_path).execute("select data from events where type = 'model.state'").fetchall()
+    events = [json.loads(r[0]) for r in rows]
+    assert events[-1]["state"] == "failed" and events[-1]["message"] == "Gateway kapandı."
+
+
+def test_model_routes_require_a_paired_device(client):
+    assert client.get("/api/v1/models").status_code == 401
+    assert client.post("/api/v1/models/muse-fast/unload").status_code == 401
+    assert client.get("/api/v1/monitor/snapshot").status_code == 401
 
 
 def test_monitor_snapshot(client, device, ctx):
     client.portal.call(ctx.monitor.tick)
     snapshot = client.get("/api/v1/monitor/snapshot", headers=device["headers"]).json()
     assert snapshot["router_online"] is True and snapshot["gpus"][0]["index"] == 0
+
+
+@pytest.mark.anyio
+async def test_model_action_has_a_long_timeout():
+    seen = []
+
+    def handler(request):
+        seen.append(request.extensions["timeout"])
+        return httpx.Response(200, json={"ok": True})
+
+    upstream = Upstream("http://panel", transport=httpx.MockTransport(handler))
+    await upstream.model_action("load", "muse-fast")
+    await upstream.aclose()
+    assert seen[0]["read"] == 1800 and seen[0]["connect"] == 4

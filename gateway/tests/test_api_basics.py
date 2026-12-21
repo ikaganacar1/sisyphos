@@ -278,3 +278,45 @@ def test_patch_moves_conversation_to_top(client, device):
     client.patch(f"/api/v1/conversations/{first['id']}", json={"title": "Yeni"}, headers=headers)
     listing = client.get("/api/v1/conversations", headers=headers).json()
     assert [c["id"] for c in listing["items"]] == [first["id"], second["id"]]
+
+
+def test_panel_outage_on_a_rest_route_is_a_502(client, device, fake):
+    fake.fail_paths.add("/api/status")
+    response = client.get("/api/v1/models", headers=device["headers"])
+    assert response.status_code == 502
+    error = response.json()["error"]
+    assert error["code"] == "upstream_error" and error["message"]
+
+
+def test_busy_panel_on_a_rest_route_is_a_503(client, device, ctx, monkeypatch):
+    from sisyphos_gateway.upstream import UpstreamError
+
+    async def busy():
+        raise UpstreamError("upstream_busy", "Meşgul.")
+
+    monkeypatch.setattr(ctx.catalog, "list", busy)
+    response = client.get("/api/v1/models", headers=device["headers"])
+    assert response.status_code == 503 and response.json()["error"] == {"code": "upstream_busy", "message": "Meşgul."}
+
+
+def test_store_is_closed_when_startup_fails(settings, fake, monkeypatch):
+    import httpx
+    import pytest
+    from fastapi.testclient import TestClient
+
+    from sisyphos_gateway import api
+    from sisyphos_gateway.store import Store
+
+    closed = []
+    original = Store.close
+    monkeypatch.setattr(Store, "close", lambda self: (closed.append(True), original(self))[1])
+
+    def boom(**_):
+        raise RuntimeError("monitor init")
+
+    monkeypatch.setattr(api, "Monitor", boom)
+    app = api.create_app(settings, upstream_transport=httpx.ASGITransport(app=fake.app), background=False)
+    with pytest.raises(RuntimeError, match="monitor init"):
+        with TestClient(app):
+            pass
+    assert closed == [True]
