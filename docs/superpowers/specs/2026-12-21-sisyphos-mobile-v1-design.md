@@ -1,0 +1,312 @@
+# Sisyphos Mobile v1: Tasarım
+
+**Tarih:** 2026-12-21 · **Durum:** Mimari (bölüm 3) ve protokol (bölüm 5) sohbette onaylandı, kalan bölümler bu belgeyle onaya sunuluyor · **İnceleyen:** Astra (Codex, gpt-6.3-astra), mimari ve protokol
+
+Bu belge iki karar belgesindeki (`Sisyphos-Deep-Research.md`, `Sisyphos-Mobile-Voice-Agents.md`) uzun vadeli vizyonun **ilk teslimatını** tanımlar. Çeliştikleri yerde bu belge geçerlidir: PWA ve Tailscale Serve yerine yerel Android uygulaması ve genel IP üzerinde mTLS kullanılır.
+
+## 1. Hedef ve kapsam
+
+Kağan telefonundan, dünyanın herhangi bir yerinden, Sisyphos'taki yerel modellerle konuşabilmeli, web'de arama yaptırabilmeli, modelleri yönetebilmeli ve sunucuyu izleyebilmeli.
+
+**v1'de var**
+
+| Özellik | Kabul ölçütü |
+|---|---|
+| Sohbet | Yerel modelle akışlı (streaming) sohbet. Geçmiş sunucuda. Bağlantı koparsa cevap kaybolmaz, telefon geri gelince kaldığı yerden okur. |
+| Web arama | Sohbette tek dokunuşla açılır. Cevap numaralı kaynaklarla gelir ve her kaynak açılabilir. Ücretli API yok. |
+| Model kontrolü | Modelleri yetenekleriyle (metin/görsel) ve durumlarıyla listele, yükle/boşalt, yükleme aşamalarını canlı izle. |
+| Sunucu izleme | GPU sıcaklık/bellek/kullanım, çalışan model, aktif istek sayısı. Sorun olunca telefon bildirimi. |
+| Dosya/foto | Fotoğraf, PDF ya da metin dosyası gönderip modele sordurma. Android paylaş menüsünden de çalışır. |
+
+**v1'de yok:** ses (STT/TTS), uyandırma sözcüğü, kod ajanı, kalıcı derin araştırma işleri, telefon araçlarının kendisi (yalnız protokolde yer ayrılır), iOS, çok kullanıcı, FCM, Play Store, panel (`admin/`) değişikliği.
+
+## 2. Kararlar
+
+| Konu | Karar | Gerekçe |
+|---|---|---|
+| Kullanıcı | Yalnız Kağan | Ürünleştirme yok. Panelde ve 11435 API'sinde şifre olmaması bilinçli tercih, değişmiyor. |
+| İstemci | Yerel Android, **Kotlin + Jetpack Compose** | Tek platform. Telefon araçları (bildirim, SMS, erişilebilirlik, konum) derin Android API'leri istiyor. |
+| Cihaz | Android 17 → `targetSdk 37`, `minSdk 35` | Tek cihaz için yeterli pay. |
+| Dış erişim | Genel sabit IP **:25565**, Nginx'te **mTLS zorunlu** | Tailscale bu kanalda yok. Sertifikasız istek uygulamaya ulaşmaz. 25565'i kullanan `dede-konak` konteyneri durdurulur. 25566 yedekte. |
+| Sunucu bileşeni | Ayrı **sisyphos-gateway** servisi | Panelin config yazma (= komut çalıştırma) yeteneği internete hiç değmez. Hata yalıtımı. |
+| Kimlik | Anahtar telefonda Android Keystore'da üretilir, eşleştirmede imzalanır | Anahtar dışarı çıkarılamaz. VaultFeed'deki APK'ya gömülü p12 kalıbından ayrılıyoruz. |
+| Eşleştirme | `sudo sisyphos-pair` CLI'ı, yalnız LAN, terminalde sahip onayı | İnternete açık süreçte CA imzalama anahtarı bulunmaz (Astra'nın önerisi). |
+| Taşıma | REST (komutlar) + tek WebSocket (olaylar) | Üretim bağlantıdan bağımsız. Sıra numaralı olay günlüğüyle kaldığı yerden devam. SSE yok. |
+| Geçmiş | Sunucuda SQLite, telefonda Room önbelleği | Telefon kaybolursa geçmiş kalır. İleride ajanlar erişebilir. |
+| Arka plan | `specialUse` ön plan servisi, tek kalıcı WebSocket | Tamamen yerel, Google bağımlılığı yok. `dataSync` günde 6 saat sınırına takılır. |
+| Arama | Kendi sunucumuzda **SearXNG** + **trafilatura** okuyucu, backend kontrollü sentez | Ücretsiz, anahtarsız. Muse'un çok turlu araç çağrısına bağlı değil. |
+| Model erişimi | Gateway → **11435** → 11345, beyaz liste + DTO | Tuning ve telemetri korunur. `config`, `logs`, `restart`, `inflight/cancel`, `downloads` dışarı açılmaz. |
+| Telefon araçları ilkesi | **Model önerir, Android yetkilendirir** | Protokolde v1'den itibaren yer alır (bölüm 5.4). |
+
+## 3. Mimari
+
+```text
+Android (Kotlin/Compose · anahtar AndroidKeyStore'da · CA'ya pinli)
+  │  mTLS · REST + tek WebSocket
+  │  <genel-ip>:25565   |   evde 10.10.10.10:25565
+  ▼
+Nginx :25565 (host)
+  · ssl_verify_client on (Sisyphos cihaz CA'sı), TLS 1.3
+  · X-Client-Cert ve X-Client-Verify başlıklarını kendisi yazar (gelenleri siler)
+  · WebSocket upgrade · client_max_body_size 25m · limit_req
+  ▼ 127.0.0.1:11450
+sisyphos-gateway (FastAPI · sistem kullanıcısı `sisyphos` · /var/lib/sisyphos-gateway)
+  ├─ auth        sertifikanın SHA-256 özeti → devices tablosu (iptal kontrolü)
+  ├─ store       SQLite: sohbet, mesaj, run, upload, olay günlüğü, önbellek
+  ├─ runs        üretimi bağlantıdan bağımsız yürütür, olay yayınlar
+  ├─ search      SearXNG istemcisi + güvenli okuyucu (SSRF korumalı) + sentez istemi
+  ├─ upstream    11435'e tek paylaşılan istemci, beyaz liste + DTO
+  ├─ models      yetenek kaydı (capabilities.yaml) + durum/yükleme olayları
+  └─ monitor     10 sn'de bir anlık durum, uyarı kuralları → monitor.alert
+      │                         │
+      ▼                         ▼
+127.0.0.1:11435 (panel/geçit)   127.0.0.1:8890 SearXNG (Docker)
+      ▼
+11345 llama-swap → vLLM / llama.cpp
+
+sisyphos-pair (root CLI) · CA anahtarı /etc/sisyphos/pki (root 0600)
+  · eşleştirme anında 10.10.10.10:25567'de 120 sn dinler, sonra kapanır
+```
+
+**Yetki sınırları**
+- Gateway'in `/etc/llama-swap`, systemd yönetimi, Docker soketi ve CA anahtarına erişimi yok.
+- Gateway yalnız `127.0.0.1`'e bağlanır. Kimlik başlığını yalnız Nginx yazabilir.
+- SearXNG yalnız `127.0.0.1:8890`'da yayın yapar.
+- Okuyucu iç ağa (loopback, RFC1918, CGNAT, link-local, ULA, metadata) çıkamaz (bölüm 7.3).
+
+## 4. Eşleştirme ve kimlik
+
+### 4.1 PKI
+
+`sudo sisyphos-pair init` bir kez çalışır:
+- **Cihaz CA'sı** (EC P-256, 10 yıl) → `/etc/sisyphos/pki/device-ca.{key,crt}`.
+- **Sunucu sertifikası** (EC P-256, 2 yıl, aynı CA). IP SAN'leri: genel IP (`deploy/host.env` → `PUBLIC_IP`) ve `10.10.10.10`. Nginx bunu kullanır.
+- Genel IP yalnız `deploy/host.env` (git dışı) ve sertifikada bulunur, depoya girmez.
+
+### 4.2 Akış
+
+1. Kağan sunucuda `sudo sisyphos-pair add --name <cihaz>` çalıştırır. CLI 32 baytlık tek kullanımlık token üretir, `10.10.10.10:25567`'de sunucu sertifikasıyla geçici bir HTTPS dinleyici açar (120 sn) ve terminale ANSI QR basar.
+2. QR içeriği: `{"v":1,"name":"<cihaz>","public":"<ip>:25565","lan":"10.10.10.10:25565","enroll":"10.10.10.10:25567","token":"…","ca_sha256":"…"}`
+3. Telefon (ev Wi-Fi'sinde) QR'ı okur. AndroidKeyStore'da EC P-256 anahtar üretir (dışa aktarılamaz, alias `sisyphos-device`). BouncyCastle ile PKCS#10 CSR oluşturur. Enroll adresine `POST /enroll {token, csr}` gönderir. Sunucu sertifikasını `ca_sha256`'ya göre doğrular.
+4. CLI token'ı kontrol eder (sabit zamanlı, tek kullanımlık, 120 sn), CSR imzasını ve anahtar türünü doğrular. Terminalde `<cihaz> · anahtar özeti … · onaylıyor musun? [e/H]` diye sorar.
+5. Onaylanırsa cihaz sertifikası üretilir (2 yıl, rastgele 128 bit seri). `devices` tablosuna `{name, cert_sha256, serial, created_at}` yazılır. Sertifika zinciri telefona döner. CLI kapanır.
+6. Telefon zinciri uygulama özel depolamasında tutar. TLS'te AndroidKeyStore'daki özel anahtar ile saklanan zinciri birleştiren özel bir `X509KeyManager` kullanılır. Güven yalnız Sisyphos CA'sınadır (sistem CA'ları kullanılmaz).
+
+**İptal:** `sudo sisyphos-pair revoke <cihaz>` `revoked_at` yazar. Gateway her HTTP isteğinde (5 sn önbellekle) ve açık WebSocket'lerde 30 sn'de bir kontrol eder, iptal edilen cihazın bağlantısını kapatır. **Liste:** `sisyphos-pair list`.
+
+### 4.3 İstek kimliği
+
+Nginx `X-Client-Verify: $ssl_client_verify` ve `X-Client-Cert: $ssl_client_escaped_cert` başlıklarını her istekte üzerine yazar. Gateway PEM'i çözer, DER'in SHA-256'sını hesaplar ve `devices` tablosunda iptal edilmemiş bir kayıt arar. Bulamazsa `401`, iptal edilmişse `403 device_revoked` döner. Nginx'in `$ssl_client_fingerprint` değeri SHA-1 olduğu için kullanılmaz.
+
+## 5. API sözleşmesi
+
+Taban yol `/api/v1`. Gövdeler JSON, alanlar `snake_case`, kimlikler ULID, zamanlar ISO-8601 UTC. Hatalar `{"error": {"code": "...", "message": "..."}}`. Mesajlar kullanıcıya gösterilebilir ve Türkçedir.
+
+### 5.1 REST
+
+| Uç | Açıklama |
+|---|---|
+| `GET /hello` | Sunucu sürümü, cihaz adı, `protocol: 1`, sunucu saati |
+| `GET /conversations?cursor=` | Sohbet listesi (son güncellenen önce, 30'luk sayfa) |
+| `POST /conversations` | `{title?, model?}` → sohbet |
+| `GET /conversations/{id}?before=` | Sohbet + mesajlar (eskiye doğru 50'lik sayfa) |
+| `PATCH /conversations/{id}` | `{title?, model?}` |
+| `DELETE /conversations/{id}` | Yumuşak silme. Yüklemeleri 24 saat içinde temizlenir. |
+| `POST /conversations/{id}/messages` | `{client_msg_id, text, model, web, attachments: [upload_id]}` → `202 {message_id, run_id}`. Aynı cihaz + `client_msg_id` tekrar gelirse aynı yanıt döner (idempotent). |
+| `GET /runs/{id}` | `{state, stage, text_so_far, sources, error}` |
+| `POST /runs/{id}/cancel` | Yalnız gateway'in kendi run'ını iptal eder |
+| `POST /uploads` | multipart, ≤ 20 MiB. `image/jpeg·png·webp`, `application/pdf`, `text/plain·markdown` → `{upload_id, kind, pages?, chars?}` |
+| `GET /models` | `[{name, backend, capabilities: {text, vision}, verified, state, tuning_active, loading: {stage, detail}?}]`. Embedding modelleri gizlenir. |
+| `POST /models/{name}/load` · `/unload` | 11435 `POST /api/models/load|unload`'a gider. Gateway `X-Llama-Swap-Admin: 1` başlığını kendisi ekler. |
+| `GET /monitor/snapshot` | `{gpus: [{index, name, temp_c, mem_used_mib, mem_total_mib, util_pct, power_w}], running: [...], inflight, router_online, alerts: [...]}` |
+
+### 5.2 WebSocket `/api/v1/events`
+
+Zarf: `{"seq": 123, "ts": "...", "type": "...", "data": {...}}`. `seq` sunucu genelinde artar ve olay günlüğünden gelir.
+
+**Sunucudan telefona**
+
+| Tür | Veri |
+|---|---|
+| `run.status` | `{run_id, stage: queued·loading_model·searching·reading·generating, detail}` |
+| `run.sources` | `{run_id, sources: [{n, title, url, domain, published?}]}` |
+| `run.delta` | `{run_id, message_id, text}`. Sunucu 100 ms'lik parçalara birleştirir. |
+| `run.done` | `{run_id, message_id, usage}` |
+| `run.error` | `{run_id, code, message}` |
+| `model.state` | `{name, state}` |
+| `model.loading` | `{name, stage, detail}` (panelin `/api/loading` olaylarından) |
+| `monitor.alert` · `monitor.resolved` | `{alert_id, level: warning·critical, title, body}` |
+| `conversation.updated` | `{conversation_id}` (başlık, model değişimi) |
+| `sync.reset` | İstenen `last_seq` artık günlükte yok, REST'ten yeniden yükle |
+
+**Telefondan sunucuya:** `hello {last_seq, app_version}` (bağlanınca ilk mesaj). Ping için WebSocket ping çerçeveleri kullanılır (25 sn).
+
+**Tekrar oynatma:** `hello` gelince `seq > last_seq` olan olaylar sırayla gönderilir, sonra canlı akışa geçilir. Günlük 7 gün ya da 50.000 olay tutulur. Fazlası `sync.reset`.
+
+### 5.3 Run yaşam döngüsü
+
+`queued → [loading_model] → [searching → reading] → generating → done | error | cancelled`
+
+- Run, telefon bağlantısından bağımsız bir asyncio görevidir. Aynı modele en fazla 2 run eşzamanlı gider. Farklı modele giden run, önceki model işini bitirene kadar sırada bekler, böylece iki run llama-swap'ı karşılıklı takasa zorlamaz.
+- Cevap metni 2 sn'de bir ve bitişte mesaja yazılır.
+- Gateway yeniden başlarsa yarım kalan run'lar `error: gateway_restarted` olur. Telefon "Yeniden dene" gösterir. v1'de otomatik devam yok.
+- İptal, upstream akışını kapatır. llama-swap isteği sonlandırır.
+
+### 5.4 Telefon araçları için ayrılan yer (v1'de uygulanmaz)
+
+`tool.proposal {proposal_id, tool, args, risk: low·sensitive·critical, reason}` → telefondaki politika `auto · ask · deny` → `tool.result {proposal_id, status, result?}`. Sunucu bir eylemi **önerir**. Yürütme kararı ve yetki her zaman telefondadır. Sensitive ve critical araçlar telefonda kullanıcı onayı ister. v1 gateway'i bu türleri reddeder. Ayrıntısı 4. alt projenin tasarımında.
+
+## 6. Sohbet ve modeller
+
+- **Bağlam:** Sohbetin son mesajları, karakter tahminiyle 24k token bütçesine sığacak şekilde kırpılarak gönderilir. Sistem istemi kısa tutulur: Türkçe/kullanıcının dili, tarih, "kaynak verildiyse yalnız onlara dayan".
+- **Model yüklü değilse:** run `loading_model` aşamasına geçer, panelin yükleme olayları `model.loading` olarak telefona akar.
+- **Yetenek kaydı:** `gateway/capabilities.yaml` hangi modelin `text`/`vision` yeteneği olduğunu ve `verified` durumunu tutar. Ayrıca `default_text` (`muse-fast`) ve `default_vision` tanımlar. Görsel eki olan mesaj görsel yeteneği olmayan bir modele giderse gateway `default_vision`'a geçer ve `run.status` ile "Fotoğraf için `<model>` kullanılacak, model yükleniyor" der.
+- **Görsel model:** Aday Qwen3.8-27B (333 görsel tensör). **Gerçek görüntüyle doğrulanana kadar `verified: false`.** Doğrulama planın ilk görevlerinden biri. Muse ile aynı anda değil, llama-swap'ın sıralı takasıyla çalışır.
+- **Tuning etkisi:** 11435 panel tuning değerleri gateway isteklerinin parametrelerini ezebilir (`admin/app.py:687–697`). v1'de bu kabul edilir ve `GET /models` yanıtında `tuning_active: bool` gösterilir.
+- **AURA etkisi:** Gateway'in sohbet istekleri panel aktivitesine girer. Gateway her upstream çağrısını kendi `runs` tablosunda da kaydeder. Fiziksel model adlarının davranışı değişmez, AURA internete çıkmaz.
+
+## 7. Web arama
+
+### 7.1 Akış (`web: true`)
+
+1. **Sorgu:** İlk mesajda kullanıcının metni kullanılır. Önceki turlar varsa aynı modelle kısa bir yeniden yazma çağrısı yapılır (`max_tokens 48`, reasoning kapalı). Hata olursa ham metne düşülür.
+2. **Arama:** SearXNG `GET /search?format=json&q=…&language=…` çağrılır. En fazla 3 motor, 8 benzersiz URL alınır, aynı alan adından en fazla 2 sonuç.
+3. **Okuma:** İlk 4 sayfa paralel okunur. Sayfa başına 10 sn zaman aşımı, 3 MiB HTML / 10 MiB PDF, en fazla 3 yönlendirme. Metin trafilatura ile (PDF pypdf ile) çıkarılır, kaynak başına ~12.000 karakter. Çıkarım başarısızsa SearXNG özeti kullanılır ve sayfa "okunamadı" olarak işaretlenir.
+4. **Sentez:** Numaralı kaynak blokları (başlık, URL, tarih, metin) ve "yalnız bu kaynaklara dayan, [n] ile atıf yap, yetersizse söyle" talimatıyla akışlı cevap üretilir. `run.sources` üretimden önce gönderilir. Kaynaklar mesajla birlikte saklanır.
+5. **Arama başarısız olursa:** Cevap web'siz üretilir ve başına "Web araması yapılamadı" notu eklenir.
+
+### 7.2 SearXNG
+
+- Docker, `127.0.0.1:8890`, imaj sürümü sabitlenir. `search.formats: [html, json]`, yalnız yerel kullanıldığı için limiter kapalı.
+- Motorlar: DuckDuckGo, Bing, Brave, Wikipedia. Sunucu IP'sinden hangisinin güvenilir çalıştığı ilk görevde ölçülür. 429 ya da CAPTCHA'da motor SearXNG'nin askıya alma süreleriyle geçici olarak devre dışı kalır.
+- Gateway tarafında saniyede en fazla 1 sorgu ve 20 dakikalık sorgu önbelleği (`search_cache`).
+
+### 7.3 Okuyucu güvenliği (SSRF)
+
+Yalnız `http`/`https`, 80/443 portları. DNS çözülür, adresin hepsi genel olmalı: loopback, RFC1918, 100.64/10, link-local, ULA, multicast ve 169.254.169.254 reddedilir. Bağlantı çözülen IP'ye sabitlenir (DNS rebinding'e karşı), SNI ve Host özgün ad kalır. Her yönlendirmede kontrol tekrarlanır. Sayfa içeriği veridir: istem içinde kaynak blokları ayrılmış etiketlerle verilir ve sistem talimatını değiştiremez.
+
+## 8. Dosya ve fotoğraf
+
+- **Telefonda:** Fotoğraf uzun kenarı 2048 px'e küçültülür, JPEG q85'e çevrilir, EXIF silinir. Dosya seçimi Storage Access Framework ile yapılır (depolama izni gerekmez). Paylaş menüsü (`ACTION_SEND`) yeni sohbeti ekle birlikte açar.
+- **Gateway'de:** Tür sihirli baytlarla doğrulanır. Görsel Pillow ile yeniden kodlanır (metadata atılır). `uploads/` altında sohbetle birlikte yaşar.
+- **Modele giderken:** Görsel `image_url` data-URI (base64) olarak, PDF ve metin çıkarılmış metin olarak (en fazla 40.000 karakter, kaynak bloğu biçiminde) gider. Taranmış PDF'te metin çıkmazsa "Bu PDF'ten metin çıkarılamadı" denir. v1'de OCR yok.
+
+## 9. Sunucu izleme ve uyarılar
+
+Gateway 10 sn'de bir 11435'ten `/api/overview` ve `/api/status` okur. v1 kuralları sabittir (`gateway/alerts.yaml`):
+
+| Kural | Seviye | Koşul |
+|---|---|---|
+| `gpu_hot` | warning | Herhangi bir GPU ≥ 85 °C, 60 sn boyunca |
+| `router_down` | critical | 11435 veya 11345 60 sn erişilemez |
+| `model_load_failed` | warning | `/api/loading`'de `failed` durumu |
+| `disk_low` | warning | Model diskinde < 20 GiB boş alan |
+
+Açılan uyarı `monitor.alert`, kapanan `monitor.resolved` olayı üretir ve tekrar bildirim engellenir. Telefon "Sunucu" ekranı açıkken `GET /monitor/snapshot`'ı 5 sn'de bir çağırır. Ekran kapalıyken yalnız uyarılar WebSocket'ten gelir.
+
+## 10. Android uygulaması
+
+### 10.1 Yapı
+
+Tek modül `:app`, paketlere ayrılmış. DI elle kurulan bir `AppContainer` ile yapılır.
+
+| Paket | Sorumluluk |
+|---|---|
+| `net.tls` | AndroidKeyStore anahtarı + zincir `X509KeyManager`, CA'ya pinli `TrustManager` |
+| `net.api` | OkHttp + Retrofit + kotlinx.serialization, uç seçici (genel / LAN) |
+| `net.events` | WebSocket istemcisi, 1 sn → 60 sn üstel bekleme + jitter, `hello{last_seq}`, olay dağıtıcı |
+| `data` | Room (sohbetler, mesajlar, `last_seq`), DataStore (ayarlar), depolar |
+| `pairing` | CameraX + ML Kit barcode (bundled, çevrimdışı), CSR (bcpkix), enroll istemcisi |
+| `service` | `SisyphosConnectionService`: `specialUse` ön plan servisi, WebSocket'in sahibi |
+| `notify` | Kanallar: Bağlantı (düşük, kalıcı servis bildirimi), Sunucu uyarıları (yüksek, `monitor.alert`), Yanıt hazır (normal, uygulama ön planda değilken `run.done` ya da `run.error` gelince) |
+| `ui` | Compose ekranları, M3 tema |
+
+**Uç seçimi:** Son başarılı uç önce denenir (3 sn bağlantı zaman aşımı), sonra diğeri. LAN ucu için Android 17'nin `ACCESS_LOCAL_NETWORK` izni istenir. Sertifika hatasında TLS asla gevşetilmez.
+
+**Arka plan:** Servis, ayarlardaki "Sürekli bağlı" açıkken çalışır. Pil optimizasyonu muafiyeti ayarlardan istenir. Açılışta başlatma Android 17'de doğrulandıktan sonra eklenir (açık konular).
+
+### 10.2 Ekranlar
+
+1. **Eşleştirme** (ilk açılış): QR tara → ilerleme → başarı.
+2. **Sohbetler:** Liste, yeni sohbet, bağlantı durumu çipi.
+3. **Sohbet:** Markdown mesajlar, akış. Model çipi (model sayfasını açar), 🌐 web anahtarı, ek düğmesi, durdur. Cevabın altında kaynak kartları. Durum satırı: "Model yükleniyor: KV belleği ayrılıyor", "Aranıyor", "Sayfalar okunuyor 3/4".
+4. **Modeller:** Hazır / yüklenebilir grupları, yetenek rozetleri, yükle/boşalt, yükleme aşaması zaman çizelgesi.
+5. **Sunucu:** GPU kartları (sıcaklık, VRAM çubuğu, kullanım, güç), çalışan model, aktif istek, uyarılar.
+6. **Ayarlar:** Cihaz, uçlar, "Sürekli bağlı", pil muafiyeti, eşleştirmeyi kaldır.
+
+**Görsel yön:** Panelin koyu paletinden marka sürekliliği (amber vurgu `#f1b65a`, koyu zemin), dinamik renk kapalı, metrikler için tabular rakamlar. **Ekranlar kodlanmadan önce taslaklar (mockup) Kağan'a gösterilip onaylanır.**
+
+## 11. Hata durumları
+
+| Durum | Davranış |
+|---|---|
+| Ağ koptu | Mesaj taslağı korunur. WebSocket yeniden bağlanır, `hello{last_seq}` ile kaçanlar gelir. Arayüzde "Bağlantı yok · son güncelleme hh:mm". |
+| Olay günlüğü yetmedi | `sync.reset` → açık sohbet REST'ten yeniden yüklenir. |
+| Aynı mesaj iki kez gönderildi | `client_msg_id` ile tek mesaj, tek run. |
+| Gateway run sırasında yeniden başladı | Run `gateway_restarted` hatası alır, "Yeniden dene". |
+| Model yüklenemedi | `run.error {code: model_load_failed}` + aşama. Uyarı kuralı da tetiklenir. |
+| Upstream dolu (503) | Run `queued` kalır, 5 sn'de bir en fazla 12 kez yeniden dener. |
+| Arama/okuma hatası | Cevap web'siz ya da okunabilen kaynaklarla üretilir, not düşülür. |
+| Yükleme çok büyük / tür yanlış | `413` / `415`, Türkçe mesaj. |
+| Cihaz iptal edildi | `403 device_revoked` → uygulama "Cihaz iptal edildi, yeniden eşleştir" ekranına geçer. |
+| Evde genel IP'ye ulaşılamıyor (NAT hairpin yok) | Uç seçici LAN'a geçer. |
+| Nginx veya gateway kapalı | "Sunucuya ulaşılamıyor". Bağlantı servisi bekleme süresini artırarak dener. |
+
+## 12. Testler
+
+**Gateway (pytest + pytest-asyncio):** Sahte bir 11435 (FastAPI: `/v1/models`, akışlı `/v1/chat/completions`, `/api/status`, `/api/overview`, `/api/loading`, load/unload), sahte SearXNG ve yerel test sayfaları kullanılır. Okuyucunun adres denetimi testlerde enjekte edilen bir çözücüyle çalışır.
+
+- Kimlik: başlıksız ya da geçersiz sertifika → 401. İptal edilmiş cihaz → 403. Açık WebSocket iptalde kapanır.
+- Idempotency: aynı `client_msg_id` → aynı `message_id`/`run_id`.
+- Olaylar: `last_seq` ile tekrar oynatma, günlük dışı → `sync.reset`, sıra korunması.
+- Run: akış birleştirme, iptal, upstream hata ve 503 yeniden deneme, yeniden başlatma sonrası `gateway_restarted`.
+- Arama: sorgu yeniden yazma düşüşü, motor hatasında web'siz cevap, okunamayan sayfa.
+- SSRF: özel IP'ler, özel IP'ye yönlendirme, DNS rebinding (sabitlenmiş IP), port ve şema reddi.
+- Yükleme: sihirli bayt, boyut, görsel yeniden kodlama (EXIF yok).
+- Uyarılar: açılma/kapanma geçişleri ve tekrar bastırma.
+
+**sisyphos-pair:** Token süresi ve tek kullanım, CSR doğrulama (yanlış imza, yanlış anahtar türü), sertifika alanları, kayıt ve iptal.
+
+**Nginx (host entegrasyonu):** Betikle sertifikasız `curl` reddi, geçerli sertifikayla `/hello`, iptal edilmiş sertifikayla 403, WebSocket upgrade, gövde sınırı.
+
+**Android:** JVM birim testleri (uç seçici, olay tekrar oynatma, bekleme hesabı, idempotency anahtarı). Emülatörde test CA'sıyla TLS ve eşleştirme duman testi. Gerçek cihaz kontrol listesi: eşleştirme, mobil veri ve ev Wi-Fi, 10 dk kilitli ekran, Doze, uçak modu aç/kapa, iptal.
+
+## 13. Depo ve dağıtım
+
+```text
+/mnt/2tb_ssd/sisyphos/              (git; eski yol gguf_models/llama-swap-migration → symlink)
+  admin/  install.sh  generate.py … mevcut router ve panel (v1'de değişmez)
+  gateway/                          sisyphos_gateway paketi, tests/, pyproject.toml, capabilities.yaml, alerts.yaml
+  android/                          Gradle projesi (:app)
+  deploy/
+    nginx/sisyphos.conf
+    systemd/sisyphos-gateway.service
+    searxng/compose.yml, settings.yml
+    install-gateway.sh              root: kullanıcı, dizinler, venv, birim, nginx sitesi, ufw
+    host.env.example                PUBLIC_IP=… (gerçek host.env git dışı)
+  docs/superpowers/specs, plans
+```
+
+**Host adımları (root gerekir):** `sisyphos` kullanıcısı. `sisyphos-pair init`. Nginx sitesi ve `nginx -t`. `ufw allow 25565/tcp` ve eşleştirme için `ufw allow from 10.10.10.0/24 to any port 25567 proto tcp`. `dede-konak` için `docker update --restart=no` + `docker stop`. SearXNG `compose up -d`. Gateway servisinin başlatılması.
+
+**Geri dönüş:** Nginx sitesi devre dışı bırakılır, gateway durdurulur. Panel ve 11435 hiç değişmediği için etkilenmez. İstenirse `dede-konak` yeniden başlatılır.
+
+## 14. Teslim sırası ve çalışma düzeni
+
+| Plan | İçerik | Bağımlılık |
+|---|---|---|
+| P1 | Gateway iskeleti + test düzeni, PKI/`sisyphos-pair`, Nginx, kimlik, sohbet/run/olay/WebSocket, modeller, izleme, yüklemeler, dağıtım | — |
+| P2 | SearXNG dağıtımı + arama/okuyucu/sentez | P1'in API sözleşmesi |
+| P3 | Android v1 (önce taslak onayı) | P1 sözleşmesi. P2 ile paralel. |
+| P4 | Telefon araçları | Ayrı tasarım |
+
+Uygulama Sonnet alt ajanlarıyla görev görev yürütülür. Astra (Codex fork `01a29992-…`, salt okunur) şu kilometre taşlarında inceleme yapar: P1 sözleşmesi donmadan önce, her planın sonunda ve güvenlik açısından kritik değişikliklerde (PKI, Nginx, SSRF).
+
+## 15. Açık konular (planın ilk görevlerinde ölçülecek)
+
+1. Modem NAT hairpin: ev Wi-Fi'sinden `<genel-ip>:25565` çalışıyor mu?
+2. Qwen3.8-27B gerçek bir görüntüyle doğru cevap veriyor mu? Hangi vLLM bayrakları gerekiyor?
+3. AndroidKeyStore anahtarı + özel `X509KeyManager` ile Nginx'e gerçek mTLS el sıkışması (emülatörde spike).
+4. Android 17'de `specialUse` ön plan servisi açılışta (`BOOT_COMPLETED`) başlatılabiliyor mu?
+5. SearXNG motorlarından hangileri sunucu IP'sinden güvenilir çalışıyor?
+6. Dağıtım için root erişimi: komutları Kağan mı çalıştıracak, yoksa parolasız sudo mu var?
