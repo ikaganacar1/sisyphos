@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
@@ -24,7 +26,7 @@ android {
             ?: "${System.getProperty("user.home")}/.config/sisyphos-android/keystore.properties",
     )
     if (keystoreFile.isFile) {
-        val props = java.util.Properties().apply { keystoreFile.inputStream().use { load(it) } }
+        val props = Properties().apply { keystoreFile.inputStream().use { load(it) } }
         signingConfigs {
             create("release") {
                 storeFile = file(props.getProperty("storeFile"))
