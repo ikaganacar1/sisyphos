@@ -135,3 +135,68 @@ def test_renewing_the_server_certificate_keeps_the_ca(tmp_path):
     assert ips_of(server)[0] == ipaddress.ip_address("198.51.100.7")
     pki.verify_pki(paths)
     assert not list(paths.root.glob(".*.new"))
+
+
+def test_a_device_name_with_a_trailing_newline_is_refused():
+    ca_key, ca_cert = pki.create_ca()
+    csr = pki.validate_csr(pem(csr_for(ec.generate_private_key(ec.SECP256R1()))))
+    with pytest.raises(pki.PkiError):
+        pki.issue_device_cert(ca_key, ca_cert, "a\n", csr)
+
+
+def _init(tmp_path, ips=("203.0.113.10", "127.0.0.1")):
+    paths = pki.PkiPaths(tmp_path / "pki")
+    pki.init_pki(paths, list(ips))
+    return paths
+
+
+def test_a_mismatched_server_key_is_repaired_without_touching_the_ca(tmp_path):
+    paths = _init(tmp_path)
+    ca_before = paths.ca_cert.read_bytes()
+    paths.server_key.unlink()
+    pki.write_private(paths.server_key, pki.key_pem(ec.generate_private_key(ec.SECP256R1())))
+    with pytest.raises(pki.PkiError, match="renew-server"):
+        pki.verify_pki(paths)
+    pki.verify_ca(paths)
+    pki.renew_server_cert(paths, ["203.0.113.10", "127.0.0.1"])
+    pki.verify_pki(paths)
+    assert paths.ca_cert.read_bytes() == ca_before
+
+
+def test_a_missing_server_certificate_is_repaired_by_renew(tmp_path):
+    paths = _init(tmp_path)
+    paths.server_cert.unlink()
+    with pytest.raises(pki.PkiError, match="renew-server"):
+        pki.verify_pki(paths)
+    pki.renew_server_cert(paths, ["127.0.0.1"])
+    pki.verify_pki(paths)
+
+
+def test_an_expired_server_certificate_is_reported_and_repaired(tmp_path):
+    from datetime import datetime, timezone
+    paths = _init(tmp_path)
+    ca_key, ca_cert = pki.load_ca(paths)
+    old_key, old_cert = pki.issue_server_cert(ca_key, ca_cert, ["127.0.0.1"],
+                                              now=datetime.now(timezone.utc) - timedelta(days=1000))
+    for target in (paths.server_key, paths.server_cert, paths.server_chain):
+        target.unlink()
+    pki.write_private(paths.server_key, pki.key_pem(old_key))
+    pki.write_public(paths.server_cert, pki.pem(old_cert))
+    pki.write_public(paths.server_chain, pki.pem(old_cert) + pki.pem(ca_cert))
+    with pytest.raises(pki.PkiError, match="renew-server"):
+        pki.verify_pki(paths)
+    pki.renew_server_cert(paths, ["127.0.0.1"])
+    pki.verify_pki(paths)
+
+
+def test_a_broken_ca_is_not_repairable_by_renew(tmp_path):
+    paths = _init(tmp_path)
+    paths.ca_key.chmod(0o644)
+    with pytest.raises(pki.PkiError) as caught:
+        pki.renew_server_cert(paths, ["127.0.0.1"])
+    assert "renew-server" not in str(caught.value)
+
+
+def test_server_ips_lists_the_certificate_addresses_in_order(tmp_path):
+    paths = _init(tmp_path, ("203.0.113.10", "10.10.10.10"))
+    assert pki.server_ips(paths) == ["203.0.113.10", "10.10.10.10"]

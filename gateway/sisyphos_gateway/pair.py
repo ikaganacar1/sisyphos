@@ -15,6 +15,7 @@ import secrets
 import select
 import subprocess
 import sys
+import termios
 import time
 from pathlib import Path
 
@@ -22,7 +23,7 @@ import segno
 from cryptography.hazmat.primitives import serialization
 
 from . import pki
-from .enroll import Channel
+from .enroll import Channel, parse_address
 from .store import Store
 
 DEFAULT_PKI = Path("/etc/sisyphos/pki")
@@ -65,12 +66,25 @@ def drop_privileges(user: str = SERVICE_USER) -> None:
 
 
 def ask(prompt: str, timeout: float, stream=None) -> bool:
+    """A yes/no question with a hard deadline: no type-ahead, at most 64 bytes, never blocks past `timeout`."""
     stream = stream or sys.stdin
+    descriptor = stream.fileno()
+    if os.isatty(descriptor):
+        termios.tcflush(descriptor, termios.TCIFLUSH)  # keys typed before the prompt are not an answer
     print(prompt, end=" ", flush=True)
-    if timeout <= 0 or not select.select([stream], [], [], timeout)[0]:
-        print("\nSüre doldu.")
-        return False
-    return stream.readline().strip().lower() in ("e", "evet")
+    deadline = time.monotonic() + timeout
+    data = b""
+    while b"\n" not in data and len(data) < 64:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or not select.select([descriptor], [], [], remaining)[0]:
+            print("\nSüre doldu.")
+            return False
+        chunk = os.read(descriptor, 64 - len(data))
+        if not chunk:
+            break
+        data += chunk
+    answer = data.partition(b"\n")[0].decode(errors="replace").strip().lower()
+    return answer in ("e", "evet")
 
 
 def show_qr(payload: dict, with_json: bool = False) -> None:
@@ -101,48 +115,129 @@ def answer_csr(message: dict, *, name: str, ca_key, ca_cert, deadline: float, ap
     return {"type": "chain", "chain": (pki.pem(cert) + pki.pem(ca_cert)).decode()}
 
 
+WORKER_ERRORS = {
+    "name_active": "'{name}' adında etkin bir cihaz var. Önce iptal edin: sisyphos-pair revoke {name}",
+    "store_failed": "Cihaz veritabanına kaydedilemedi.",
+}
+UNKNOWN_WORKER_ERROR = "Dinleyici bir hata bildirdi."
+BROKEN_CHANNEL = "Dinleyiciyle iletişim bozuldu; eşleştirme durduruldu."
+NOT_DELIVERED = ("Uyarı: cihaz kaydedildi ama telefon sertifikasını almamış olabilir. Telefonda eşleşme görünmezse "
+                 "önce 'sisyphos-pair revoke {name}' ile iptal edin, sonra yeniden ekleyin.")
+
+
+class ProtocolViolation(Exception):
+    """The worker said something the signer's state machine does not allow."""
+
+
+def worker_argv() -> list[str]:
+    # -I: the caller's directory and PYTHON* variables never reach the worker's imports.
+    return [sys.executable, "-I", "-m", "sisyphos_gateway.enroll", "worker"]
+
+
+def _kind(message) -> str:
+    if not isinstance(message, dict) or not isinstance(message.get("type"), str):
+        raise ProtocolViolation("message without a type")
+    return message["type"]
+
+
+def _worker_error_text(message: dict, name: str) -> str:
+    """Only fixed text is ever printed; the worker contributes at most a known code."""
+    code = message.get("code")
+    template = WORKER_ERRORS.get(code) if isinstance(code, str) else None
+    return template.format(name=name) if template else UNKNOWN_WORKER_ERROR
+
+
+def _listener_address(message: dict) -> str:
+    address = message.get("address")
+    if not isinstance(address, str):
+        raise ProtocolViolation("bad address")
+    host, port = parse_address(address)
+    ipaddress.ip_address(host)
+    if not 1 <= port <= 65535:
+        raise ProtocolViolation("bad port")
+    return address
+
+
+def _exchange(channel: Channel, *, name: str, ca_key, ca_cert, token: str, deadline: float, announce,
+              approve_prompt, settings: dict, public: str, lan: str) -> bool:
+    """The signer's side of the conversation. It trusts nothing the worker says."""
+    channel.write(settings, timeout=max(0.1, deadline - time.monotonic()))
+    first = channel.read(max(0.0, min(10.0, deadline - time.monotonic())))
+    if first is None:
+        print("Eşleştirme dinleyicisi başlamadı.", file=sys.stderr)
+        return False
+    kind = _kind(first)
+    if kind == "error":
+        print(_worker_error_text(first, name), file=sys.stderr)
+        return False
+    if kind != "ready":
+        raise ProtocolViolation("expected ready")
+    address = _listener_address(first)
+    announce({"v": 1, "name": name, "public": public, "lan": lan, "enroll": address,
+              "token": token, "ca_sha256": pki.sha256_hex(ca_cert)})
+    csr_seen = chain_sent = False
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            print("Süre doldu.", file=sys.stderr)
+            return False
+        message = channel.read(remaining)
+        if message is None:
+            print("Süre doldu ya da dinleyici kapandı.", file=sys.stderr)
+            return False
+        kind = _kind(message)
+        if kind == "done":
+            enrolled = message.get("enrolled")
+            if not isinstance(enrolled, bool) or (enrolled and not chain_sent):
+                raise ProtocolViolation("done without a signed chain")
+            if enrolled and message.get("delivered") is not True:
+                print(NOT_DELIVERED.format(name=name), file=sys.stderr)
+            return enrolled and chain_sent
+        if kind == "error":
+            print(_worker_error_text(message, name), file=sys.stderr)
+        elif kind == "csr":
+            if csr_seen:
+                raise ProtocolViolation("second csr")
+            csr_seen = True
+            reply = answer_csr(message, name=name, ca_key=ca_key, ca_cert=ca_cert, deadline=deadline,
+                               approve_prompt=approve_prompt)
+            channel.write(reply, timeout=max(0.1, deadline - time.monotonic()))
+            chain_sent = reply["type"] == "chain"
+        else:
+            raise ProtocolViolation("unknown message type")
+
+
 def run_add(*, name: str, ca_key, ca_cert, enroll_ip: str, db: Path, public: str, lan: str,
             port: int = ENROLL_PORT, window: float = WINDOW_SECONDS, worker_user: str | None = None,
             announce=show_qr, approve_prompt=ask) -> bool:
-    if not pki.NAME_PATTERN.match(name):
+    if not pki.NAME_PATTERN.fullmatch(name):
         raise SystemExit("Geçersiz cihaz adı: küçük harf, rakam ve '-', en fazla 32 karakter.")
     deadline = time.monotonic() + window
     enroll_key, enroll_cert = pki.issue_enroll_cert(ca_key, ca_cert, enroll_ip)
     token = secrets.token_urlsafe(32)
     identity = {"user": worker_user, "group": worker_user, "extra_groups": []} if worker_user else {}
-    # -I, cwd="/" and a minimal environment: the caller's directory, PYTHON* and OPENSSL_* variables never reach the
-    # worker's imports or its TLS library.
-    child = subprocess.Popen([sys.executable, "-I", "-m", "sisyphos_gateway.enroll", "worker"], cwd="/",
-                             env={"PATH": os.defpath, "LC_ALL": "C.UTF-8"}, stdin=subprocess.PIPE,
-                             stdout=subprocess.PIPE, bufsize=0, close_fds=True, **identity)
-    channel = Channel(child.stdout.fileno(), child.stdin.fileno())
+    # cwd="/", a minimal environment, no shared terminal (stderr to /dev/null, own session): the worker can neither
+    # load code from the caller's directory, nor draw over the approval prompt, nor type into the terminal.
+    child = subprocess.Popen(worker_argv(), cwd="/", env={"PATH": os.defpath, "LC_ALL": "C.UTF-8"},
+                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                             bufsize=0, close_fds=True, start_new_session=True, **identity)
+    settings = {"name": name, "db": str(db), "bind": f"{enroll_ip}:{port}", "token": token,
+                "chain": (pki.pem(enroll_cert) + pki.pem(ca_cert)).decode(),
+                "key": pki.key_pem(enroll_key).decode(), "ca": pki.pem(ca_cert).decode(), "window": window}
     try:
-        channel.write({"name": name, "db": str(db), "bind": f"{enroll_ip}:{port}", "token": token,
-                       "chain": (pki.pem(enroll_cert) + pki.pem(ca_cert)).decode(),
-                       "key": pki.key_pem(enroll_key).decode(), "ca": pki.pem(ca_cert).decode(), "window": window})
-        first = channel.read(min(10.0, deadline - time.monotonic()))
-        if not first or first.get("type") != "ready":
-            print((first or {}).get("message", "Eşleştirme dinleyicisi başlamadı."), file=sys.stderr)
-            return False
-        announce({"v": 1, "name": name, "public": public, "lan": lan, "enroll": first["address"], "token": token,
-                  "ca_sha256": pki.sha256_hex(ca_cert)})
-        while True:
-            message = channel.read(deadline - time.monotonic())
-            if message is None:
-                print("Süre doldu ya da dinleyici kapandı.", file=sys.stderr)
-                return False
-            kind = message.get("type")
-            if kind == "done":
-                return bool(message.get("enrolled"))
-            if kind == "error":
-                print(message.get("message", "Dinleyici hatası."), file=sys.stderr)
-            elif kind == "csr":
-                channel.write(answer_csr(message, name=name, ca_key=ca_key, ca_cert=ca_cert, deadline=deadline,
-                                         approve_prompt=approve_prompt))
+        channel = Channel(child.stdout.fileno(), child.stdin.fileno())
+        return _exchange(channel, name=name, ca_key=ca_key, ca_cert=ca_cert, token=token, deadline=deadline,
+                         announce=announce, approve_prompt=approve_prompt,
+                         settings=settings, public=public, lan=lan)
+    except (ValueError, TypeError, KeyError, OSError, ProtocolViolation):
+        print(BROKEN_CHANNEL, file=sys.stderr)
+        return False
     finally:
         if child.poll() is None:
             child.kill()
         child.wait()
+        for pipe in (child.stdin, child.stdout):
+            pipe.close()
 
 
 def print_devices(devices: list[dict]) -> None:
@@ -194,6 +289,10 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "init":
             created = pki.init_pki(paths, [public_ip, lan_ip])
             print("PKI oluşturuldu." if created else "PKI zaten var ve doğrulandı; korundu.")
+            if pki.server_ips(paths) != [public_ip, lan_ip]:
+                print("Uyarı: sunucu sertifikasındaki adresler verilenlerden farklı. Düzeltmek için: "
+                      "sudo sisyphos-pair renew-server, sonra sudo systemctl reload sisyphos-edge",
+                      file=sys.stderr)
             print("CA özeti (sha256):", pki.sha256_hex(pki.load_ca(paths)[1]))
             return 0
         if args.command == "renew-server":

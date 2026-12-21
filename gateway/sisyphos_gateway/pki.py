@@ -134,7 +134,7 @@ def validate_csr(data: bytes) -> x509.CertificateSigningRequest:
 
 def issue_device_cert(ca_key, ca_cert: x509.Certificate, name: str, csr: x509.CertificateSigningRequest,
                       now: datetime | None = None) -> x509.Certificate:
-    if not NAME_PATTERN.match(name):
+    if not NAME_PATTERN.fullmatch(name):
         raise PkiError("A device name is 1-32 lowercase letters, digits or '-'.")
     return _leaf(ca_key, ca_cert, name, csr.public_key(), DEVICE_LIFETIME, ExtendedKeyUsageOID.CLIENT_AUTH,
                  now=now)
@@ -154,15 +154,28 @@ def key_pem(key) -> bytes:
 
 
 def write_private(path: Path, data: bytes) -> None:
-    """Create a file that is 0600 from its first byte. Never overwrites."""
+    """Create a file that is 0600 from its first byte, durable on return. Never overwrites."""
     descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(descriptor, "wb") as handle:
         handle.write(data)
+        handle.flush()
+        os.fsync(handle.fileno())
 
 
 def write_public(path: Path, data: bytes) -> None:
-    path.write_bytes(data)
+    with open(path, "wb") as handle:
+        handle.write(data)
+        handle.flush()
+        os.fsync(handle.fileno())
     path.chmod(0o644)
+
+
+def _fsync_dir(path: Path) -> None:
+    descriptor = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
 
 
 def load_ca(paths: PkiPaths):
@@ -174,28 +187,58 @@ def _same_key(private_key, cert: x509.Certificate) -> bool:
     return private_key.public_key().public_bytes(*SPKI) == cert.public_key().public_bytes(*SPKI)
 
 
-def verify_pki(paths: PkiPaths) -> None:
-    """A complete, consistent PKI directory with strict modes, or PkiError naming what is wrong."""
-    missing = [path.name for path in paths.files if not path.exists()]
+RENEW_HINT = " Run `sisyphos-pair renew-server` to repair it."
+
+
+def verify_ca(paths: PkiPaths) -> None:
+    """The CA alone: present, strict modes, loadable, key matches, self-signed. Renewing cannot fix any of this."""
+    if not paths.root.is_dir():
+        raise PkiError(f"{paths.root} does not exist.")
+    missing = [path.name for path in (paths.ca_key, paths.ca_cert) if not path.exists()]
     if missing:
         raise PkiError(f"{paths.root} is incomplete: {', '.join(missing)} missing.")
     if paths.root.stat().st_mode & 0o077:
         raise PkiError(f"{paths.root} must be 0700.")
-    for private in (paths.ca_key, paths.server_key):
-        if private.stat().st_mode & 0o077:
-            raise PkiError(f"{private} must be 0600.")
+    if paths.ca_key.stat().st_mode & 0o077:
+        raise PkiError(f"{paths.ca_key} must be 0600.")
     try:
         ca_key, ca_cert = load_ca(paths)
-        server_key = serialization.load_pem_private_key(paths.server_key.read_bytes(), password=None)
-        server_cert = x509.load_pem_x509_certificate(paths.server_cert.read_bytes())
         ca_cert.verify_directly_issued_by(ca_cert)
-        server_cert.verify_directly_issued_by(ca_cert)
     except (ValueError, TypeError, InvalidSignature, UnsupportedAlgorithm) as exc:
         raise PkiError(f"{paths.root} does not verify: {exc}") from exc
-    if not _same_key(ca_key, ca_cert) or not _same_key(server_key, server_cert):
-        raise PkiError("A key does not match its certificate.")
+    if not _same_key(ca_key, ca_cert):
+        raise PkiError("The CA key does not match the CA certificate.")
+
+
+def verify_pki(paths: PkiPaths, now: datetime | None = None) -> None:
+    """A complete, consistent PKI directory with strict modes, or PkiError naming what is wrong."""
+    verify_ca(paths)
+    now = now or datetime.now(timezone.utc)
+    missing = [path.name for path in (paths.server_key, paths.server_cert, paths.server_chain) if not path.exists()]
+    if missing:
+        raise PkiError(f"{paths.root} is incomplete: {', '.join(missing)} missing." + RENEW_HINT)
+    if paths.server_key.stat().st_mode & 0o077:
+        raise PkiError(f"{paths.server_key} must be 0600." + RENEW_HINT)
+    try:
+        ca_cert = x509.load_pem_x509_certificate(paths.ca_cert.read_bytes())
+        server_key = serialization.load_pem_private_key(paths.server_key.read_bytes(), password=None)
+        server_cert = x509.load_pem_x509_certificate(paths.server_cert.read_bytes())
+        server_cert.verify_directly_issued_by(ca_cert)
+    except (ValueError, TypeError, InvalidSignature, UnsupportedAlgorithm) as exc:
+        raise PkiError(f"The server key or certificate does not verify: {exc}." + RENEW_HINT) from exc
+    if not _same_key(server_key, server_cert):
+        raise PkiError("The server key does not match the server certificate." + RENEW_HINT)
+    if not server_cert.not_valid_before_utc <= now <= server_cert.not_valid_after_utc:
+        raise PkiError("The server certificate is not currently valid." + RENEW_HINT)
     if paths.server_chain.read_bytes() != pem(server_cert) + pem(ca_cert):
-        raise PkiError("server-chain.crt is not server.crt followed by device-ca.crt.")
+        raise PkiError("server-chain.crt is not server.crt followed by device-ca.crt." + RENEW_HINT)
+
+
+def server_ips(paths: PkiPaths) -> list[str]:
+    """The IP addresses in server.crt's subjectAltName, in order."""
+    cert = x509.load_pem_x509_certificate(paths.server_cert.read_bytes())
+    san = cert.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
+    return [str(ip) for ip in san.get_values_for_type(x509.IPAddress)]
 
 
 def init_pki(paths: PkiPaths, ips: list[str], now: datetime | None = None) -> bool:
@@ -218,7 +261,9 @@ def init_pki(paths: PkiPaths, ips: list[str], now: datetime | None = None) -> bo
         write_public(staging.server_cert, pem(server_cert))
         write_public(staging.server_chain, pem(server_cert) + pem(ca_cert))
         verify_pki(staging)
+        _fsync_dir(staging.root)
         os.rename(staging.root, paths.root)
+        _fsync_dir(paths.root.parent)
     except BaseException:
         shutil.rmtree(staging.root, ignore_errors=True)
         raise
@@ -227,7 +272,7 @@ def init_pki(paths: PkiPaths, ips: list[str], now: datetime | None = None) -> bo
 
 def renew_server_cert(paths: PkiPaths, ips: list[str], now: datetime | None = None) -> None:
     """A new server key and certificate, e.g. for a new public IP. The CA, and so every device, stays (D9)."""
-    verify_pki(paths)
+    verify_ca(paths)  # not verify_pki: a broken server set is exactly what this repairs
     ca_key, ca_cert = load_ca(paths)
     server_key, server_cert = issue_server_cert(ca_key, ca_cert, ips, now)
     staged = {paths.server_key: key_pem(server_key), paths.server_cert: pem(server_cert),
@@ -241,6 +286,7 @@ def renew_server_cert(paths: PkiPaths, ips: list[str], now: datetime | None = No
             temporary[target] = temp
         for target, temp in temporary.items():
             os.replace(temp, target)
+        _fsync_dir(paths.root)
     finally:
         for temp in temporary.values():
             temp.unlink(missing_ok=True)

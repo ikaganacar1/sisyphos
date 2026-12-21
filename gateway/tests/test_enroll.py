@@ -1,6 +1,7 @@
 # gateway/tests/test_enroll.py
 import io
 import json
+import os
 import socket
 import subprocess
 import sys
@@ -9,6 +10,7 @@ import time
 
 import pytest
 from cryptography import x509
+from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
 
 from sisyphos_gateway import enroll, pki
@@ -124,7 +126,6 @@ def test_unknown_paths_and_oversized_bodies(ca, tmp_path):
 
 
 def test_the_channel_times_out_and_detects_a_closed_peer():
-    import os
     read, write = os.pipe()
     channel = enroll.Channel(read, write)
     channel.write({"type": "ping"})
@@ -132,6 +133,7 @@ def test_the_channel_times_out_and_detects_a_closed_peer():
     assert channel.read(0.05) is None
     os.close(write)
     assert channel.read(1.0) is None
+    os.close(read)
 
 
 def spawn_worker(ca, tmp_path, name="phone", window=5.0):
@@ -158,7 +160,7 @@ def test_the_worker_forwards_the_csr_and_records_the_device_it_is_given(ca, tmp_
     csr = pki.validate_csr(forwarded["csr"].encode())
     cert = pki.issue_device_cert(ca["key"], ca["ca"], "phone", csr)
     channel.write({"type": "chain", "chain": (pki.pem(cert) + pki.pem(ca["ca"])).decode()})
-    assert channel.read(10) == {"type": "done", "enrolled": True}
+    assert channel.read(10) == {"type": "done", "enrolled": True, "delivered": True}
     phone.join(10)
     assert child.wait(10) == 0
     assert pki.sha256_hex(result["chain"][0]) == pki.sha256_hex(cert)
@@ -173,7 +175,7 @@ def test_the_worker_refuses_a_name_that_is_already_active(ca, tmp_path):
     store.close()
     child, channel = spawn_worker(ca, tmp_path)
     message = channel.read(10)
-    assert message["type"] == "error" and "revoke phone" in message["message"]
+    assert message == {"type": "error", "code": "name_active"}
     assert child.wait(10) != 0
 
 
@@ -185,3 +187,128 @@ def test_the_client_reads_the_payload_from_stdin_and_writes_a_usable_identity(ca
     assert len(x509.load_pem_x509_certificates((out / "device.crt").read_bytes())) == 1
     assert (out / "device.key").stat().st_mode & 0o777 == 0o600
     assert (out / "ca.crt").read_bytes() == pki.pem(ca["ca"])
+
+
+def test_a_write_to_a_pipe_nobody_reads_times_out(tmp_path):
+    read, write = os.pipe()
+    channel = enroll.Channel(read, write)
+    big = {"type": "x", "pad": "a" * 65536}
+    try:
+        with pytest.raises(TimeoutError):
+            for _ in range(100):
+                started = time.monotonic()
+                channel.write(big, timeout=0.2)
+        assert time.monotonic() - started < 1.0
+    finally:
+        os.close(read)
+        os.close(write)
+
+
+def test_the_channel_rejects_malformed_and_oversized_messages():
+    read, write = os.pipe()
+    channel = enroll.Channel(read, write)
+    try:
+        os.write(write, b"not json\n")
+        with pytest.raises(ValueError):
+            channel.read(1.0)
+        flood_read, flood_write = os.pipe()
+        flood = threading.Thread(target=lambda: _flood(flood_write), daemon=True)
+        flood.start()
+        with pytest.raises(ValueError):
+            enroll.Channel(flood_read, write).read(5.0)
+        os.close(flood_read)  # the flooding thread then fails with a broken pipe and ends
+        flood.join(5)
+        assert not flood.is_alive()
+        os.close(flood_write)
+    finally:
+        os.close(read)
+        os.close(write)
+
+
+def _flood(descriptor):
+    try:
+        while True:
+            os.write(descriptor, b"a" * 65536)
+    except OSError:
+        pass
+
+
+def test_a_dribbling_client_cannot_hold_the_listener(ca, tmp_path):
+    import ssl
+    token = "t" * 43
+    approve = (lambda csr: pki.pem(pki.issue_device_cert(ca["key"], ca["ca"], "phone", csr)) + pki.pem(ca["ca"]))
+    server = enroll.EnrollServer(("127.0.0.1", 0), context_for(ca, tmp_path), token, approve,
+                                 ca_pem=pki.pem(ca["ca"]), window_s=8.0, request_budget_s=1.0)
+    host, port = server.address
+    outcome = {}
+    thread = threading.Thread(target=lambda: outcome.setdefault("result", server.serve()), daemon=True)
+    thread.start()
+    stop = threading.Event()
+    connected = threading.Event()
+
+    def dribble():
+        context = ssl.create_default_context(cadata=pki.pem(ca["ca"]).decode())
+        try:
+            with socket.create_connection((host, port), timeout=5) as raw:
+                with context.wrap_socket(raw, server_hostname=host) as tls:
+                    connected.set()
+                    while not stop.is_set():
+                        tls.sendall(b"P")
+                        stop.wait(0.3)
+        except OSError:
+            pass  # cut by the listener, as expected
+
+    dribbler = threading.Thread(target=dribble, daemon=True)
+    started = time.monotonic()
+    dribbler.start()
+    try:
+        assert connected.wait(5)
+        time.sleep(0.1)
+        payload = {"name": "phone", "enroll": f"{host}:{port}", "token": token, "ca_sha256": pki.sha256_hex(ca["ca"])}
+        assert len(enroll.enroll(payload, new_key())) == 2
+        thread.join(5)
+        assert not thread.is_alive() and outcome["result"] is not None
+        assert time.monotonic() - started < 5
+    finally:
+        stop.set()
+        dribbler.join(5)
+        server.closed = True
+        thread.join(5)
+
+
+def test_delivery_is_recorded_after_the_reply_is_written(ca, tmp_path):
+    server, thread, outcome, payload = start(ca, tmp_path)
+    assert server.delivered is False
+    enroll.enroll(payload, new_key())
+    thread.join(5)
+    assert server.delivered is True
+
+
+def test_a_chain_for_a_different_key_is_refused_by_the_client(ca, tmp_path):
+    other = new_key()
+
+    def approve(csr):
+        csr_other = (x509.CertificateSigningRequestBuilder()
+                     .subject_name(x509.Name([])).sign(other, hashes.SHA256()))
+        return pki.pem(pki.issue_device_cert(ca["key"], ca["ca"], "phone", csr_other)) + pki.pem(ca["ca"])
+
+    server, thread, outcome, payload = start(ca, tmp_path, approve=approve)
+    with pytest.raises(pki.PkiError):
+        enroll.enroll(payload, new_key())
+    thread.join(5)
+    server, thread, outcome, payload = start(ca, tmp_path, approve=approve)
+    out = tmp_path / "id"
+    try:
+        result = enroll.main(["client", "--out", str(out)], stdin=io.StringIO(json.dumps(payload)))
+    except pki.PkiError:
+        result = 1
+    thread.join(5)
+    assert result != 0 and not out.exists()
+
+
+def test_an_oversized_response_is_refused(ca, tmp_path):
+    big = pki.pem(ca["ca"]) * 400  # well over 64 KiB
+    server, thread, outcome, payload = start(ca, tmp_path, approve=lambda csr: big)
+    with pytest.raises(pki.PkiError, match="too large"):
+        enroll.enroll(payload, new_key())
+    thread.join(5)

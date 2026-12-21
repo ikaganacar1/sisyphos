@@ -1,4 +1,6 @@
+import json
 import os
+import sys
 import threading
 import time
 from types import SimpleNamespace
@@ -92,6 +94,7 @@ def test_the_worker_starts_isolated_from_the_callers_directory_and_environment(s
     thread.join(10)
     assert seen["args"][1:4] == ["-I", "-m", "sisyphos_gateway.enroll"] and seen["cwd"] == "/"
     assert set(seen["env"]) == {"PATH", "LC_ALL"}
+    assert seen["stderr"] is pair.subprocess.DEVNULL and seen["start_new_session"] is True
 
 
 def test_the_parent_does_not_trust_the_workers_csr_check(setup):
@@ -171,3 +174,91 @@ def test_host_env_is_data_and_its_addresses_are_checked(tmp_path):
     env.write_text("PUBLIC_IP=$(touch /tmp/pwned)\n")
     with pytest.raises(SystemExit, match="PUBLIC_IP"):
         pair.read_host_env(env)
+
+
+def test_ask_does_not_block_on_an_unfinished_line():
+    read, write = os.pipe()
+    os.write(write, b"e")  # no newline: the owner never pressed enter
+    stream = os.fdopen(read)
+    started = time.monotonic()
+    try:
+        assert pair.ask("?", 0.3, stream=stream) is False
+        assert time.monotonic() - started < 1.0
+    finally:
+        stream.close()
+        os.close(write)
+
+
+READY = json.dumps({"type": "ready", "address": "127.0.0.1:1"})
+FAKE_WORKER = (
+    "import sys, time\n"
+    "sys.stdin.readline()\n"
+    "for line in {lines!r}:\n"
+    "    sys.stdout.write(('a' * 2000000 if line == 'BIG' else line) + '\\n'); sys.stdout.flush()\n"
+    "time.sleep(30)\n"
+)
+
+
+@pytest.mark.parametrize("lines, window", [
+    (["[]"], 2.0),
+    (["not json"], 2.0),
+    ([READY, "BIG"], 2.0),
+    ([READY, json.dumps({"type": "done", "enrolled": True, "delivered": True})], 2.0),
+    ([READY, json.dumps({"type": "csr", "csr": "garbage"}), json.dumps({"type": "csr", "csr": "garbage"})], 2.0),
+    ([READY], 1.0),
+    ([READY, json.dumps({"type": "error", "code": "\x1b[2J pwned", "message": "\x1b[2J"})], 1.0),
+    ([json.dumps({"type": "ready", "address": "not-an-ip:1"})], 2.0),
+    ([json.dumps({"type": "ready", "address": "127.0.0.1:70000"})], 2.0),
+])
+def test_a_misbehaving_worker_is_refused_quietly_and_killed(setup, monkeypatch, capsys, lines, window):
+    monkeypatch.setattr(pair, "worker_argv", lambda: [sys.executable, "-I", "-c", FAKE_WORKER.format(lines=lines)])
+    started = time.monotonic()
+    ok = pair.run_add(name="pixel", ca_key=setup["ca_key"], ca_cert=setup["ca_cert"], enroll_ip="127.0.0.1",
+                      port=0, db=setup["db"], public="203.0.113.10:25565", lan="127.0.0.1:25565", window=window,
+                      announce=lambda payload: None, approve_prompt=lambda prompt, timeout: True)
+    assert ok is False
+    assert time.monotonic() - started < window + 2
+    captured = capsys.readouterr()
+    assert "\x1b" not in captured.out + captured.err and "Traceback" not in captured.out + captured.err
+
+
+def test_a_worker_that_is_not_delivered_to_leaves_a_warning(setup, monkeypatch, capsys):
+    script = (
+        "import sys, json, time\n"
+        "sys.stdin.readline()\n"
+        "print(json.dumps({'type': 'ready', 'address': '127.0.0.1:1'}), flush=True)\n"
+        "print(json.dumps({'type': 'csr', 'csr': %r}), flush=True)\n"
+        "sys.stdin.readline()\n"
+        "print(json.dumps({'type': 'done', 'enrolled': True, 'delivered': False}), flush=True)\n"
+        "time.sleep(30)\n"
+    )
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    csr = x509.CertificateSigningRequestBuilder().subject_name(x509.Name([])).sign(
+        ec.generate_private_key(ec.SECP256R1()), hashes.SHA256())
+    csr_pem = csr.public_bytes(serialization.Encoding.PEM).decode()
+    monkeypatch.setattr(pair, "worker_argv", lambda: [sys.executable, "-I", "-c", script % csr_pem])
+    ok = pair.run_add(name="pixel", ca_key=setup["ca_key"], ca_cert=setup["ca_cert"], enroll_ip="127.0.0.1",
+                      port=0, db=setup["db"], public="p", lan="l", window=5.0, announce=lambda payload: None,
+                      approve_prompt=lambda prompt, timeout: True)
+    assert ok is True
+    assert "telefon" in capsys.readouterr().err
+
+
+def test_init_end_to_end_without_root(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(pair.os, "geteuid", lambda: 0)
+    monkeypatch.setattr(pair.resource, "setrlimit", lambda *args: None)
+    base = ["--pki", str(tmp_path / "pki"), "--state", str(tmp_path / "state"),
+            "--host-env", str(tmp_path / "missing.env")]
+    paths = pki.PkiPaths(tmp_path / "pki")
+    assert pair.main(base + ["init", "--public-ip", "203.0.113.10", "--lan-ip", "127.0.0.1"]) == 0
+    ca_before = paths.ca_cert.read_bytes()
+    capsys.readouterr()
+    assert pair.main(base + ["init", "--public-ip", "203.0.113.10", "--lan-ip", "127.0.0.1"]) == 0
+    assert paths.ca_cert.read_bytes() == ca_before
+    assert "renew-server" not in capsys.readouterr().err
+    assert pair.main(base + ["init", "--public-ip", "198.51.100.7", "--lan-ip", "127.0.0.1"]) == 0
+    assert "renew-server" in capsys.readouterr().err
+    assert pair.main(base + ["renew-server", "--public-ip", "198.51.100.7", "--lan-ip", "127.0.0.1"]) == 0
+    assert pki.server_ips(paths)[0] == "198.51.100.7"
+    assert paths.ca_cert.read_bytes() == ca_before

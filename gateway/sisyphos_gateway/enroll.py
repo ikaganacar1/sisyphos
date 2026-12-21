@@ -10,18 +10,21 @@ import http.client
 import json
 import os
 import select
+import socket
 import ssl
 import sys
 import tempfile
+import threading
 import time
 from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 from cryptography import x509
+from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
-from cryptography.x509.oid import NameOID
+from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
 from . import pki
 from .store import Store
@@ -31,6 +34,8 @@ MAX_BAD_TOKENS = 5
 SOCKET_TIMEOUT_SECONDS = 10.0
 CLIENT_TIMEOUT_SECONDS = 130.0  # the owner answers in the terminal while the request waits
 MAX_MESSAGE_BYTES = 1_000_000
+MAX_RESPONSE_BYTES = 64 * 1024
+REQUEST_BUDGET_SECONDS = 10.0  # one connection may take this long to deliver its request
 
 
 def parse_address(value: str) -> tuple[str, int]:
@@ -52,14 +57,26 @@ class Channel:
         self._reader = reader
         self._writer = writer
         self._buffer = b""
+        os.set_blocking(writer, False)
 
-    def write(self, message: dict) -> None:
+    def write(self, message: dict, timeout: float = 10.0) -> None:
+        """Write one message within `timeout` seconds or raise TimeoutError (a peer that never reads)."""
         data = (json.dumps(message) + "\n").encode()
+        deadline = time.monotonic() + timeout
         while data:
-            data = data[os.write(self._writer, data):]
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or not select.select([], [self._writer], [], remaining)[1]:
+                raise TimeoutError("the other side does not read")
+            try:
+                data = data[os.write(self._writer, data):]
+            except BlockingIOError:
+                continue
 
     def read(self, timeout: float) -> dict | None:
-        """The next message, or None on timeout or when the other side closed."""
+        """The next message, or None on timeout or when the other side closed.
+
+        Raises ValueError on a malformed message (json.JSONDecodeError is a ValueError) or an oversized one.
+        """
         deadline = time.monotonic() + max(0.0, timeout)
         while b"\n" not in self._buffer:
             remaining = deadline - time.monotonic()
@@ -76,15 +93,51 @@ class Channel:
 
 
 class _Listener(HTTPServer):
-    def __init__(self, bind: tuple[str, int], context: ssl.SSLContext, enroll: "EnrollServer"):
+    def __init__(self, bind: tuple[str, int], context: ssl.SSLContext, enroll: "EnrollServer",
+                 request_budget_s: float):
         self.context = context
         self.enroll = enroll
+        self.request_budget_s = request_budget_s
+        self._guards: dict = {}  # wrapped socket -> (timer, guard socket)
         super().__init__(bind, _Handler)
 
     def get_request(self):
         sock, address = self.socket.accept()
-        sock.settimeout(max(0.1, min(SOCKET_TIMEOUT_SECONDS, self.enroll.remaining())))  # bounds TLS and reads
-        return self.context.wrap_socket(sock, server_side=True), address
+        budget = max(0.1, min(self.request_budget_s, self.enroll.remaining()))
+        guard = sock.dup()
+
+        def cut() -> None:  # a total budget per connection: socket timeouts alone restart on every dribbled byte
+            try:
+                guard.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
+        timer = threading.Timer(budget, cut)
+        timer.daemon = True
+        timer.start()
+        try:
+            sock.settimeout(budget)
+            wrapped = self.context.wrap_socket(sock, server_side=True)
+        except BaseException:
+            timer.cancel()
+            guard.close()
+            sock.close()
+            raise
+        self._guards[wrapped] = (timer, guard)
+        return wrapped, address
+
+    def disarm(self, request) -> None:
+        """The request is read: from here on the owner's answer may take as long as the window allows."""
+        entry = self._guards.get(request)
+        if entry:
+            entry[0].cancel()
+
+    def shutdown_request(self, request):
+        entry = self._guards.pop(request, None)
+        if entry:
+            entry[0].cancel()
+            entry[1].close()
+        super().shutdown_request(request)
 
     def handle_error(self, request, client_address):  # a dropped or broken client is not the owner's problem
         pass
@@ -124,7 +177,11 @@ class _Handler(BaseHTTPRequestHandler):
                 raise TypeError
         except (ValueError, KeyError, TypeError):
             return self._reply(400, {"error": "bad_request"})
-        self._reply(*self.server.enroll.handle(token, csr))
+        self.server.disarm(self.request)
+        status, payload = self.server.enroll.handle(token, csr)
+        self._reply(status, payload)
+        if status == 200:
+            self.server.enroll.delivered = True  # written to the socket; whether the phone read it is unknowable
 
     def _reply(self, status: int, payload: dict) -> None:
         body = json.dumps(payload).encode()
@@ -141,7 +198,8 @@ class EnrollServer:
 
     def __init__(self, bind: tuple[str, int], context: ssl.SSLContext, token: str,
                  approve: Callable[[x509.CertificateSigningRequest], bytes | None], *, ca_pem: bytes,
-                 window_s: float = 120.0, clock: Callable[[], float] = time.monotonic):
+                 window_s: float = 120.0, request_budget_s: float = REQUEST_BUDGET_SECONDS,
+                 clock: Callable[[], float] = time.monotonic):
         self.ca_pem = ca_pem
         self._token = token.encode()
         self._approve = approve
@@ -149,8 +207,9 @@ class EnrollServer:
         self._deadline = clock() + window_s
         self._bad_tokens = 0
         self.closed = False
+        self.delivered = False  # best effort: the 200 reply was written to the socket
         self.result: bytes | None = None
-        self._listener = _Listener(bind, context, self)
+        self._listener = _Listener(bind, context, self, request_budget_s)
 
     @property
     def address(self) -> tuple[str, int]:
@@ -199,8 +258,7 @@ def worker(channel: Channel) -> int:
     store = Store(Path(settings["db"]))
     try:
         if any(device["name"] == name and not device["revoked_at"] for device in store.list_devices()):
-            channel.write({"type": "error", "message": f"'{name}' adında etkin bir cihaz var. "
-                                                       f"Önce iptal edin: sisyphos-pair revoke {name}"})
+            channel.write({"type": "error", "code": "name_active"})
             return 1
         with tempfile.TemporaryDirectory() as folder:  # 0700; the context keeps the key after the files go
             chain_file, key_file = Path(folder) / "chain.pem", Path(folder) / "key.pem"
@@ -211,14 +269,19 @@ def worker(channel: Channel) -> int:
         def approve(csr: x509.CertificateSigningRequest) -> bytes | None:
             channel.write({"type": "csr", "csr": csr.public_bytes(serialization.Encoding.PEM).decode()})
             answer = channel.read(server.remaining())
-            if not answer or answer.get("type") != "chain":
+            if not isinstance(answer, dict) or answer.get("type") != "chain":
+                return None
+            if not isinstance(answer.get("chain"), str):
                 return None
             chain = answer["chain"].encode()
-            device = x509.load_pem_x509_certificates(chain)[0]
+            try:
+                device = x509.load_pem_x509_certificates(chain)[0]
+            except (ValueError, IndexError):
+                return None
             try:
                 store.add_device(name, pki.sha256_hex(device), format(device.serial_number, "x"))
-            except Exception as exc:  # the owner must see why; the phone only gets a refusal
-                channel.write({"type": "error", "message": f"Cihaz kaydedilemedi: {exc}"})
+            except Exception:  # the owner learns only a code; the phone only gets a refusal
+                channel.write({"type": "error", "code": "store_failed"})
                 return None
             return chain
 
@@ -227,7 +290,7 @@ def worker(channel: Channel) -> int:
         host, port = server.address
         channel.write({"type": "ready", "address": f"{host}:{port}"})
         enrolled = server.serve() is not None
-        channel.write({"type": "done", "enrolled": enrolled})
+        channel.write({"type": "done", "enrolled": enrolled, "delivered": server.delivered})
         return 0
     finally:
         store.close()
@@ -240,7 +303,10 @@ def _https(context: ssl.SSLContext, address: tuple[str, int], method: str, path:
         headers = {"Content-Type": "application/json"} if body is not None else {}
         connection.request(method, path, body=body, headers=headers)
         response = connection.getresponse()
-        return response.status, response.read()
+        data = response.read(MAX_RESPONSE_BYTES + 1)
+        if len(data) > MAX_RESPONSE_BYTES:
+            raise pki.PkiError("The enrollment response is too large.")
+        return response.status, data
     finally:
         connection.close()
 
@@ -272,10 +338,30 @@ def enroll(payload: dict, key: ec.EllipticCurvePrivateKey) -> list[x509.Certific
     status, raw = _https(context, address, "POST", "/enroll", body)
     if status != 200:
         raise pki.PkiError(f"Enrollment failed: {status} {raw.decode(errors='replace')}")
-    chain = x509.load_pem_x509_certificates(json.loads(raw)["chain"].encode())
-    if pki.sha256_hex(chain[-1]) != payload["ca_sha256"]:
-        raise pki.PkiError("The returned chain does not end in the pinned CA.")
+    try:
+        chain = x509.load_pem_x509_certificates(json.loads(raw)["chain"].encode())
+    except (ValueError, KeyError, TypeError) as exc:
+        raise pki.PkiError("The enrollment response is not a certificate chain.") from exc
+    _check_chain(chain, ca, key, payload["ca_sha256"])
     return chain
+
+
+def _check_chain(chain: list[x509.Certificate], ca: x509.Certificate, key, ca_sha256: str) -> None:
+    """The phone trusts nothing it is handed: device certificate plus pinned CA, for this key, for client use."""
+    if len(chain) != 2:
+        raise pki.PkiError("The returned chain must hold exactly a device certificate and the CA.")
+    if not hmac.compare_digest(pki.sha256_hex(chain[-1]), ca_sha256):
+        raise pki.PkiError("The returned chain does not end in the pinned CA.")
+    device = chain[0]
+    try:
+        device.verify_directly_issued_by(ca)
+        usage = device.extensions.get_extension_for_class(x509.ExtendedKeyUsage).value
+    except (InvalidSignature, ValueError, TypeError, x509.ExtensionNotFound) as exc:
+        raise pki.PkiError("The device certificate is not issued by the pinned CA.") from exc
+    if device.public_key().public_bytes(*pki.SPKI) != key.public_key().public_bytes(*pki.SPKI):
+        raise pki.PkiError("The device certificate is for a different key.")
+    if ExtendedKeyUsageOID.CLIENT_AUTH not in usage:
+        raise pki.PkiError("The device certificate is not valid for client authentication.")
 
 
 def main(argv: list[str] | None = None, stdin=None) -> int:
