@@ -99,6 +99,22 @@ class RunStatusAndCitationsTest {
         assertFalse(Citations.isWebUrl("intent://x"))
         assertFalse(Citations.isWebUrl("file:///etc/passwd"))
         assertFalse(Citations.isWebUrl("javascript:alert(1)"))
+        for (scheme in listOf("tel:+900000", "sms:123?body=x", "intent://x#Intent;end", "market://details?id=x",
+            "content://x/1", "sisyphos://pair", "mailto:a@b.c", "ftp://h/f", "data:text/html,x", "https:", "http://", "")) {
+            assertFalse(scheme, Citations.isWebUrl(scheme))
+        }
+        assertTrue(Citations.isWebUrl("  HTTPS://A.example/x?y=1 "))
+    }
+
+    @Test
+    fun theLinkHandlerOpensWebUrlsOnly() {
+        val opened = mutableListOf<String>()
+        val handler = WebOnlyUriHandler { opened += it; true }
+        handler.openUri("tel:+900000")
+        handler.openUri("intent://x#Intent;end")
+        handler.openUri("https://a.example/p")
+        handler.openUri("http://b.example")
+        assertEquals(listOf("https://a.example/p", "http://b.example"), opened)
     }
 
     @Test

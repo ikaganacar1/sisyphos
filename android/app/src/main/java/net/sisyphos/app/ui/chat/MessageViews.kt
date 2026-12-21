@@ -29,6 +29,9 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -184,6 +187,9 @@ private fun String.hasOpenFence(): Boolean = Regex("```").findAll(this).count() 
 private fun AnswerMarkdown(text: String) {
     val body = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp, lineHeight = 22.sp, color = Tones.BodyText)
     val mono = body.copy(fontFamily = FontFamily.Monospace, fontSize = 12.5.sp)
+    val context = LocalContext.current
+    val webOnly = remember(context) { WebOnlyUriHandler { openWebUrl(context, it) } }
+    CompositionLocalProvider(LocalUriHandler provides webOnly) {
     Markdown(
         content = text,
         colors = markdownColor(
@@ -207,6 +213,7 @@ private fun AnswerMarkdown(text: String) {
         ),
         modifier = Modifier.fillMaxWidth(),
     )
+    }
 }
 
 @Composable
