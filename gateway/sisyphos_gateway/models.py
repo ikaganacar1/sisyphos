@@ -1,0 +1,110 @@
+"""Model capability registry, model DTOs and the loading-stage relay (spec §6)."""
+
+import asyncio
+from dataclasses import dataclass
+from pathlib import Path
+
+import yaml
+
+from .errors import ApiError
+from .upstream import UpstreamError
+
+LOADING_POLL_SECONDS = 1.0
+LOADING_WATCH_LIMIT_SECONDS = 1800
+LOADING_TERMINAL = ("ready", "failed", "stopped")
+CLOCK_SLACK_SECONDS = 2.0  # the panel stamps started_at on the same host, after our request
+
+
+@dataclass(frozen=True)
+class Capabilities:
+    default_text: str
+    default_vision: str | None
+    vision: dict[str, bool]  # vision-capable model -> verified with a real photo on this server
+
+
+def load_capabilities(path: Path) -> Capabilities:
+    data = yaml.safe_load(path.read_text()) or {}
+    entries = data.get("models") or {}
+    vision = {name: bool(entry.get("verified", False))
+              for name, entry in entries.items() if entry and entry.get("vision")}
+    return Capabilities(default_text=data["default_text"], default_vision=data.get("default_vision"), vision=vision)
+
+
+class ModelCatalog:
+    def __init__(self, upstream, capabilities: Capabilities):
+        self._upstream = upstream
+        self.capabilities = capabilities
+
+    async def list(self) -> list[dict]:
+        models, states, loading = await asyncio.gather(
+            self._upstream.config_models(), self._upstream.status(), self._upstream.loading())
+        jobs = {item["model"]: item for item in loading.get("items", [])}
+        visible = [model for model in models if not model["embeddings"]]
+        tunings = await asyncio.gather(*(self._upstream.tuning(m["name"]) for m in visible), return_exceptions=True)
+        items = []
+        for model, tuning in zip(visible, tunings):
+            name = model["name"]
+            job = jobs.get(name)
+            items.append({
+                "name": name,
+                "backend": model["backend"],
+                "capabilities": {"text": True, "vision": name in self.capabilities.vision},
+                "verified": self.capabilities.vision.get(name, False),
+                "state": states.get(name, "unknown"),
+                "tuning_active": isinstance(tuning, dict) and bool(tuning),
+                "loading": {"stage": job["stage"], "elapsed_s": job["elapsed_s"]}
+                if job and job["state"] == "starting" else None,
+            })
+        return items
+
+    async def exists(self, name: str) -> bool:
+        return any(m["name"] == name and not m["embeddings"] for m in await self._upstream.config_models())
+
+    def choose(self, requested: str | None, has_image: bool) -> tuple[str, bool]:
+        """Model for a message, and whether it was switched to see an attached photo."""
+        model = requested or self.capabilities.default_text
+        if has_image and model not in self.capabilities.vision:
+            if not self.capabilities.default_vision:
+                raise ApiError(422, "no_vision_model", "Fotoğrafları anlayabilen bir model tanımlı değil.")
+            return self.capabilities.default_vision, True
+        return model, False
+
+    async def _job(self, name: str, since: float) -> dict | None:
+        """The panel's loading record for a load of `name` that began at or after `since`."""
+        try:
+            items = (await self._upstream.loading()).get("items", [])
+        except UpstreamError:
+            return None
+        return next((item for item in items if item["model"] == name
+                     and float(item.get("started_at") or 0) >= since - CLOCK_SLACK_SECONDS), None)
+
+    async def watch_loading(self, bus, name: str, since: float) -> str | None:
+        """Publish `model.loading` on each stage change of the load that began at `since`.
+
+        Returns its terminal state (ready/failed/stopped), or None if it never finished in time.
+        """
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + LOADING_WATCH_LIMIT_SECONDS
+        last = None
+        while loop.time() < deadline:
+            job = await self._job(name, since)
+            if job is not None:
+                current = (job["state"], job["stage"])
+                if current != last:
+                    last = current
+                    bus.publish("model.loading", {"name": name, "state": job["state"], "stage": job["stage"],
+                                                  "elapsed_s": job["elapsed_s"]})
+                if job["state"] in LOADING_TERMINAL:
+                    return job["state"]
+            await asyncio.sleep(LOADING_POLL_SECONDS)
+        return None
+
+    async def load_failed_since(self, name: str, since: float, attempts: int = 3) -> bool:
+        """Whether the panel recorded a failed start of `name` after `since`. It notices within about 1 s."""
+        for attempt in range(attempts):
+            job = await self._job(name, since)
+            if job is not None and job["state"] in LOADING_TERMINAL:
+                return job["state"] == "failed"
+            if attempt < attempts - 1:
+                await asyncio.sleep(LOADING_POLL_SECONDS)
+        return False

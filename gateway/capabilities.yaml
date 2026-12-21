@@ -1,0 +1,8 @@
+# Which models can see images. Unlisted models are text-only.
+# Set verified: true only after a real photo test on this server (spec §6, §15.2).
+default_text: muse-fast
+default_vision: qwen3.8-27b
+models:
+  qwen3.8-27b:
+    vision: true
+    verified: false
