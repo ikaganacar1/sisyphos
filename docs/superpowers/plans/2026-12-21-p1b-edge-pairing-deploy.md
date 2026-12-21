@@ -1821,13 +1821,13 @@ git commit -m "deploy: edge nginx template with mTLS, header overwrite per locat
 **Files:**
 - Test: `gateway/tests/test_edge.py`
 
-This is spec §12 "Nginx (host integration)", run without root.
-
-A unix socket path must fit in 108 bytes (`sun_path`). nginx refuses a longer one with "too long path in the unix domain socket", and so does `bind()`. pytest's default temporary directories (`/tmp/pytest-of-<user>/…`) are short enough. If a run uses a long `--basetemp`, create the socket directory with `tempfile.mkdtemp(dir="/tmp")` instead. Production uses `/run/sisyphos-gateway/gateway.sock`. It starts:
+This is spec §12 "Nginx (host integration)", run without root. The test starts:
 - the gateway app on a unix socket, with the in-process fake upstream;
 - the rendered template in nginx on a free loopback port.
 
 Then it drives the stack over TLS.
+
+A unix socket path must fit in 108 bytes (`sun_path`). nginx refuses a longer one with "too long path in the unix domain socket", and so does `bind()`. pytest's default temporary directories (`/tmp/pytest-of-<user>/…`) are short enough. If a run uses a long `--basetemp`, create the socket directory with `tempfile.mkdtemp(dir="/tmp")` instead. Production uses `/run/sisyphos-gateway/gateway.sock`.
 
 - [ ] **Step 1: Write the test**
 
