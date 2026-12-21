@@ -8,6 +8,11 @@ object Ulid {
     private const val ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
     private val secureRandom = SecureRandom()
 
+    private val FORMAT = Regex("^[0-9A-HJKMNP-TV-Z]{26}$")
+
+    /** Whether [value] is 26 Crockford base32 characters (the ids of the gateway). */
+    fun isValid(value: String?): Boolean = value != null && FORMAT.matches(value)
+
     fun generate(timeMillis: Long = System.currentTimeMillis(), random: Random = secureRandom): String {
         val out = CharArray(26)
         var time = timeMillis

@@ -61,6 +61,7 @@
     <string name="repair_body">Sunucu bu cihazı artık kabul etmiyor. Devam etmek için yeniden eşleştirmeniz gerekir.</string>
     <string name="repair_expired_title">Cihaz sertifikası süresi doldu</string>
     <string name="repair_expired_body">Bu cihazın sertifikasının geçerlilik süresi doldu, bu yüzden sunucuya bağlanılamıyor. Devam etmek için yeniden eşleştirmeniz gerekir.</string>
+    <string name="share_failed">Paylaşılan dosya eklenemedi.</string>
     <string name="repair_button">Yeniden eşleştir</string>
 
     <string name="channel_connection">Bağlantı</string>

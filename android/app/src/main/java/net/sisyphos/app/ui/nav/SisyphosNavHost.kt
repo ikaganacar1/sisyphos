@@ -40,6 +40,7 @@ import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.Settings
 import net.sisyphos.app.R
 import net.sisyphos.app.AppContainer
+import net.sisyphos.app.SharedContent
 import net.sisyphos.app.pairing.EnrollClient
 import net.sisyphos.app.pairing.PairingScreen
 import net.sisyphos.app.pairing.PairingViewModel
@@ -90,6 +91,14 @@ fun SisyphosNavHost(container: AppContainer, debugQr: String?) {
         container.consumePendingConversation()
         val current = nav.currentBackStackEntry?.arguments?.getString("id")
         if (route != Routes.CHAT || current != id) nav.navigate(Routes.chat(id)) { launchSingleTop = true }
+    }
+    val share by container.pendingShare.collectAsState()
+    LaunchedEffect(share) {
+        // "Paylaş" from another app: a new conversation that holds the file or text; the user sends it.
+        if (share == null) return@LaunchedEffect
+        val route = nav.currentDestination?.route
+        if (route == Routes.PAIRING || route == Routes.REPAIR || route == null) return@LaunchedEffect
+        nav.navigate(Routes.chat(null)) // a fresh chat every time: an older new chat may already hold a message
     }
     val paired by container.paired.collectAsState()
     LaunchedEffect(paired) {
@@ -142,6 +151,16 @@ fun SisyphosNavHost(container: AppContainer, debugQr: String?) {
                 key = "chat-${id ?: "new"}",
                 factory = ChatViewModel.Factory(backend, id, preparer::prepare),
             )
+            if (id == null) {
+                val sharedNow by container.pendingShare.collectAsState()
+                LaunchedEffect(sharedNow) {
+                    when (val taken = if (sharedNow != null) container.consumeShare() else null) {
+                        is SharedContent.Text -> vm.appendDraft(taken.text)
+                        is SharedContent.File -> vm.attachPrepared(taken.file)
+                        null -> Unit
+                    }
+                }
+            }
             ChatScreen(vm, connection) { nav.popBackStack() }
         }
     }

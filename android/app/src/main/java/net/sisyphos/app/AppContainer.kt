@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.launch
@@ -41,12 +42,19 @@ import net.sisyphos.app.pairing.QrPayload
 import net.sisyphos.app.service.AndroidNotificationPoster
 import net.sisyphos.app.service.AppNotifier
 import net.sisyphos.app.service.ForegroundTracker
+import net.sisyphos.app.ui.chat.PreparedFile
 import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.WebSocket
 import java.io.File
 
 private val Context.settingsStore by preferencesDataStore(name = "settings")
+
+/** A share that is ready for the new-chat screen: text for the draft or a file already prepared for upload. */
+sealed interface SharedContent {
+    data class Text(val text: String) : SharedContent
+    data class File(val file: PreparedFile) : SharedContent
+}
 
 /**
  * Manual DI container; everything heavy is built lazily. What the UI uses:
@@ -102,6 +110,16 @@ class AppContainer(context: Context) {
     fun consumePendingConversation() {
         _pendingConversationId.value = null
     }
+
+    /** Something another app shared; the new-chat screen takes it with [consumeShare] (never sent by itself). */
+    private val _pendingShare = MutableStateFlow<SharedContent?>(null)
+    val pendingShare: StateFlow<SharedContent?> = _pendingShare.asStateFlow()
+
+    fun offerShare(content: SharedContent) {
+        _pendingShare.value = content
+    }
+
+    fun consumeShare(): SharedContent? = _pendingShare.getAndUpdate { null }
 
     // ---- network ----
 

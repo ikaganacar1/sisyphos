@@ -13,7 +13,9 @@ object Routes {
     const val CHAT = "chat/{id}"
     const val NEW_CHAT = "new"
 
-    fun chat(id: String?): String = "chat/${id ?: NEW_CHAT}"
+    /** The id is percent-encoded, so no id (not even a hostile one) can break the route pattern or `navigate`. */
+    fun chat(id: String?): String =
+        "chat/${if (id == null) NEW_CHAT else java.net.URLEncoder.encode(id, "UTF-8").replace("+", "%20")}"
 }
 
 /** The graph's start destination: pairing until a certificate chain is stored. */

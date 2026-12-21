@@ -53,6 +53,6 @@ class AttachmentPreparer(private val context: Context) {
     private companion object {
         const val MAX_EDGE = 2048
         const val JPEG_QUALITY = 85
-        const val MAX_FILE_BYTES = 25 * 1024 * 1024
+        const val MAX_FILE_BYTES = 20 * 1024 * 1024 // the gateway's upload limit (spec §5.2.2)
     }
 }

@@ -265,7 +265,17 @@ class ChatViewModel(
         }
     }
 
-    fun attach(uri: String) {
+    fun attach(uri: String) = addAttachment { prepare(uri) }
+
+    /** A file that is already read (the share target copies it while the read grant lasts). */
+    fun attachPrepared(file: PreparedFile) = addAttachment { file }
+
+    /** Puts shared text in front of what is typed; it is never sent by itself. */
+    fun appendDraft(text: String) {
+        draft.update { if (it.isBlank()) text else it + "\n" + text }
+    }
+
+    private fun addAttachment(load: suspend () -> PreparedFile) {
         if (attachments.value.size >= MAX_ATTACHMENTS) {
             viewModelScope.launch { events.send(ChatEvent.Error(ChatError.UPLOAD_LIMIT)) }
             return
@@ -274,7 +284,7 @@ class ChatViewModel(
         attachments.update { it + AttachmentUi(localId, "", null, uploading = true) }
         viewModelScope.launch {
             try {
-                val file = prepare(uri)
+                val file = load()
                 attachments.update { list -> list.map { if (it.localId == localId) it.copy(name = file.name) else it } }
                 val uploaded = backend.upload(file.bytes, file.name, file.mime)
                 attachments.update { list ->
