@@ -1,0 +1,100 @@
+package net.sisyphos.app.data.db
+
+import androidx.room.Dao
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.Query
+import androidx.room.Upsert
+import kotlinx.coroutines.flow.Flow
+
+@Dao
+interface ConversationDao {
+    @Query("SELECT * FROM conversations WHERE deleted = 0 ORDER BY updated_at DESC, id DESC")
+    fun observeVisible(): Flow<List<ConversationEntity>>
+
+    @Query("SELECT * FROM conversations WHERE id = :id")
+    suspend fun get(id: String): ConversationEntity?
+
+    @Query("SELECT id FROM conversations")
+    suspend fun allIds(): List<String>
+
+    @Query("SELECT id FROM conversations WHERE updated_at >= :since")
+    suspend fun idsUpdatedSince(since: String): List<String>
+
+    @Upsert
+    suspend fun upsert(conversation: ConversationEntity)
+
+    @Upsert
+    suspend fun upsertAll(conversations: List<ConversationEntity>)
+
+    @Query("UPDATE conversations SET deleted = :deleted WHERE id = :id")
+    suspend fun setDeleted(id: String, deleted: Boolean)
+
+    @Query("DELETE FROM conversations WHERE id IN (:ids)")
+    suspend fun deleteAll(ids: List<String>)
+}
+
+@Dao
+interface MessageDao {
+    @Query("SELECT * FROM messages WHERE conversation_id = :conversationId ORDER BY created_at ASC, id ASC")
+    fun observe(conversationId: String): Flow<List<MessageEntity>>
+
+    @Query("SELECT * FROM messages WHERE id = :id")
+    suspend fun get(id: String): MessageEntity?
+
+    @Query("SELECT * FROM messages WHERE run_id = :runId")
+    suspend fun byRun(runId: String): List<MessageEntity>
+
+    /** Rows the phone still has to deliver; picked up again after a restart. */
+    @Query("SELECT * FROM messages WHERE status = 'sending' ORDER BY created_at ASC, id ASC")
+    suspend fun sending(): List<MessageEntity>
+
+    /** The oldest message the server knows, the `before` cursor for the next older page. */
+    @Query(
+        "SELECT id FROM messages WHERE conversation_id = :conversationId " +
+            "AND status NOT IN ('sending', 'send_failed') ORDER BY created_at ASC, id ASC LIMIT 1",
+    )
+    suspend fun oldestServerId(conversationId: String): String?
+
+    @Upsert
+    suspend fun upsert(message: MessageEntity)
+
+    @Upsert
+    suspend fun upsertAll(messages: List<MessageEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertIgnore(message: MessageEntity)
+
+    @Query("DELETE FROM messages WHERE id = :id")
+    suspend fun delete(id: String)
+
+    @Query("DELETE FROM messages WHERE conversation_id = :conversationId")
+    suspend fun deleteByConversation(conversationId: String)
+}
+
+@Dao
+interface RunDao {
+    @Query("SELECT * FROM runs WHERE id = :id")
+    suspend fun get(id: String): RunEntity?
+
+    @Query("SELECT * FROM runs WHERE assistant_message_id = :assistantMessageId")
+    fun observeForMessage(assistantMessageId: String): Flow<RunEntity?>
+
+    @Upsert
+    suspend fun upsert(run: RunEntity)
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertIgnore(run: RunEntity)
+
+    @Query("DELETE FROM runs WHERE conversation_id = :conversationId")
+    suspend fun deleteByConversation(conversationId: String)
+}
+
+@Dao
+interface SyncDao {
+    @Query("SELECT last_seq FROM sync WHERE id = 1")
+    suspend fun lastSeq(): Long?
+
+    @Upsert
+    suspend fun upsert(row: SyncEntity)
+}
