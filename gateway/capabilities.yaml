@@ -5,4 +5,4 @@ default_vision: qwen3.8-27b
 models:
   qwen3.8-27b:
     vision: true
-    verified: false
+    verified: true
