@@ -284,7 +284,7 @@ Tests (with `httpx.MockTransport`): the query parameters; cache hit with no seco
   - Close the SearXNG client and the reader in the app's shutdown path, next to the upstream client.
 - **Tests** (`test_web_search.py`) use a fake SearXNG (`httpx.MockTransport`), a fake reader object, and `FakeUpstream` for the rewrite. They check:
   - a first message searches with the raw text and makes no rewrite request (count the chat requests in `FakeUpstream`);
-  - with history, the rewrite payload has `max_tokens == 48` and `chat_template_kwargs == {"enable_thinking": False}`, and its answer becomes the query;
+  - with history, the rewrite payload has `max_tokens == 256` (E6) and `chat_template_kwargs == {"enable_thinking": False}`, and its answer becomes the query;
   - a rewrite failure, a timeout (a fake upstream that stalls; monkeypatch the 10 s to 0.5 s) or an overlong rewrite falls back to the raw text;
   - the rewrite stops reading at the first line: a fake upstream that streams `"query one\nmore text..."` slowly is closed after the first line, and the request is not read to the end;
   - muse-fast's rewrite payload carries `chat_template_kwargs == {"reasoning_effort": "low"}`, and an unknown model's carries none;
@@ -377,6 +377,17 @@ Tests (with `httpx.MockTransport`): the query parameters; cache hit with no seco
   - no query logging: E12;
   - engine-diversity wording: E1;
   - `SearchResult`: E14.
+
+- **2026-12-22, after implementation:** Sonnet review found no CRITICAL issue and no SSRF bypass. Astra (read-only) found none either, and asked first for OS-level isolation of the extractor, bounded cleanup of the child, and that policy-refused URLs never reach the phone. All accepted findings were fixed in three parallel batches (A: reader, B: search, C: deploy); a Sonnet re-review then found two more (rollback after a failed `docker run`, Muse's `<atem:…>` tool-call tags), fixed in `0fa6a2e`, and behavioural tests for the install script were added (`ccfdb49`).
+
+## Amendments (as built)
+
+- **A-E1 engines (measured live 2026-12-22):** **duckduckgo, yahoo, yandex.** On five natural-language questions (Turkish and English), yahoo and yandex returned the right pages even for the raw question. Bing matched Turkish filler words ("bu", "hafta") and returned bubilet.com.tr, bu.edu, buders.com for an economy-news question; startpage now needs a proof-of-work CAPTCHA (inactive in the image); google and qwant answered "access denied"; mojeek, brave and presearch returned nothing. duckduckgo gives CAPTCHA after bursts of queries and is suspended by SearXNG for a while, so it is kept as the third engine, not relied on. Queries now go to Yahoo and Yandex as well.
+- **A-E5 extractor isolation:** on x86_64 the child installs a seccomp-BPF filter (after the rlimits, before any parser import) that returns EPERM for `socket`, `socketpair`, `io_uring_setup`, `ptrace`, `process_vm_readv`, `process_vm_writev` and `pidfd_getfd`, refuses x32 numbers and kills on a wrong arch. A `prctl` failure exits with `sandbox_failed` (fail closed). The jump offsets are computed from the deny list. The Python socket patch stays as a second layer. Cleanup after a kill is bounded (2 s drain, 2 s reap).
+- **A-E6 rewrite:** the first message is rewritten too when the model is already loaded; the system prompt carries today's date ("Bugünün tarihi: 22 Aralık 2026") and asks for keywords, with relative times turned into dates. A cold model is never loaded for a rewrite: the search uses the user's text (first message) or the new text followed by the previous user message, cut to 300 characters.
+- **A-E7 fitting:** the 200-token minimum applies to every share, the last source included; wide characters (≥ U+2E80) count one token each.
+- **A-E13 hygiene:** policy-refused URLs (`PolicyError`) are dropped entirely, never shown as a snippet; the domain cap is applied again on final URLs; control tokens of both local chat templates are stripped, including Muse's `<atem:function_calls>`, `<atem:invoke>` and `<atem:parameter>`.
+- **A-deploy:** the SearXNG container runs with `--memory 1g --pids-limit 256` and rotated logs; the install script keeps the old container and settings until the new one answers, rolls back otherwise, and recovers leftovers of an interrupted run. `install-gateway.sh` smoke-tests the extractor. The gateway unit denies private, CGNAT and link-local ranges (`IPAddressDeny=`); loopback (panel, SearXNG, 127.0.0.53) stays allowed.
 
 ## Self-review
 

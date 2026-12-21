@@ -222,7 +222,7 @@ Sabit upstream mesajları: `upstream_unreachable` "Model sunucusuna ulaşılamı
 
 ### 7.1 Akış (`web: true`)
 
-1. **Sorgu:** İlk mesajda kullanıcının metni kullanılır. Önceki turlar varsa aynı modelle kısa bir yeniden yazma çağrısı yapılır (`max_tokens 48`, reasoning kapalı). Hata olursa ham metne düşülür.
+1. **Sorgu:** Model zaten yüklüyse aynı modelle kısa bir yeniden yazma çağrısı yapılır (ilk mesaj dahil). İstemde bugünün tarihi bulunur; model anahtar kelimeler yazar ve "bu hafta" gibi göreli zamanları tarihe çevirir. Çağrı `max_tokens 256` ile, modelin "quick" seçenekleriyle (muse-fast: `reasoning_effort low`, qwen3.8-27b: `enable_thinking false`) yapılır, ilk satırda kesilir ve 10 sn ile sınırlıdır. Model soğuksa yeniden yazma için yüklenmez. Bu durumda ve her hatada yeni metin, varsa önceki kullanıcı mesajıyla birlikte 300 karaktere kırpılarak kullanılır.
 2. **Arama:** SearXNG `GET /search?format=json&q=…&language=…` çağrılır. En fazla 3 motor, 8 benzersiz URL alınır, aynı alan adından en fazla 2 sonuç.
 3. **Okuma:** İlk 4 sayfa paralel okunur. Sayfa başına 10 sn zaman aşımı, 3 MiB HTML / 10 MiB PDF, en fazla 3 yönlendirme. Metin trafilatura ile (PDF pypdf ile) çıkarılır, kaynak başına ~12.000 karakter. Çıkarım başarısızsa SearXNG özeti kullanılır ve sayfa "okunamadı" olarak işaretlenir.
 4. **Sentez:** Numaralı kaynak blokları (başlık, URL, tarih, metin) ve "yalnız bu kaynaklara dayan, [n] ile atıf yap, yetersizse söyle" talimatıyla akışlı cevap üretilir. `run.sources` üretimden önce gönderilir. Kaynaklar mesajla birlikte saklanır.
@@ -231,12 +231,18 @@ Sabit upstream mesajları: `upstream_unreachable` "Model sunucusuna ulaşılamı
 ### 7.2 SearXNG
 
 - Docker, `127.0.0.1:8890`, imaj sürümü sabitlenir. `search.formats: [html, json]`, yalnız yerel kullanıldığı için limiter kapalı.
-- Motorlar: DuckDuckGo, Bing, Brave, Wikipedia. Sunucu IP'sinden hangisinin güvenilir çalıştığı ilk görevde ölçülür. 429 ya da CAPTCHA'da motor SearXNG'nin askıya alma süreleriyle geçici olarak devre dışı kalır.
+- Motorlar (2026-12-22'de canlı ölçüldü): **DuckDuckGo, Yahoo, Yandex.** Yahoo ve Yandex Türkçe ve İngilizce doğal dil sorularında doğru sayfaları getirdi. Bing Türkçe dolgu kelimelerine takıldı, Startpage CAPTCHA, Google ve Qwant "access denied" verdi, Mojeek, Brave ve Presearch boş döndü. DuckDuckGo art arda sorgularda CAPTCHA verir ve SearXNG onu bir süre askıya alır. Sorgular bu üç motora gider.
+- Kapsayıcı `--memory 1g --pids-limit 256`, dönen günlükler ve `--cap-drop ALL` ile çalışır. Ayarlar `/etc/sisyphos/searxng/settings.yml` (root:977 0640). Kurulum betiği yeni kapsayıcı cevap verene kadar eskisini ve eski ayarları saklar, aksi halde geri alır.
 - Gateway tarafında saniyede en fazla 1 sorgu ve 20 dakikalık sorgu önbelleği (`search_cache`).
 
 ### 7.3 Okuyucu güvenliği (SSRF)
 
-Yalnız `http`/`https`, 80/443 portları. DNS çözülür, adresin hepsi genel olmalı: loopback, RFC1918, 100.64/10, link-local, ULA, multicast ve 169.254.169.254 reddedilir. Bağlantı çözülen IP'ye sabitlenir (DNS rebinding'e karşı), SNI ve Host özgün ad kalır. Her yönlendirmede kontrol tekrarlanır. Sayfa içeriği veridir: istem içinde kaynak blokları ayrılmış etiketlerle verilir ve sistem talimatını değiştiremez.
+Yalnız `http`/`https`, 80/443 portları. DNS çözülür, adresin hepsi genel olmalı: loopback, RFC1918, 100.64/10, link-local, ULA, site-local, multicast, geçiş aralıkları (6to4, Teredo, NAT64) ve 169.254.169.254 reddedilir. Bağlantı çözülen IP'ye sabitlenir (DNS rebinding'e karşı), SNI ve Host özgün ad kalır. Her yönlendirmede kontrol tekrarlanır. Bu kontrol httpcore ağ arka ucunda (`GuardedBackend`) yapılır; hiçbir kod yolu kontrolsüz bağlantı açamaz. Politika gereği reddedilen bir URL telefona hiç gösterilmez (özet olarak bile).
+
+Ek katmanlar:
+- **Çıkarıcı süreç:** metin `python -I -m sisyphos_gateway.extract` alt sürecinde çıkarılır (rlimit'ler, 8 sn sonra öldürme, 256 KiB çıktı sınırı). x86_64'te süreç seccomp-BPF filtresi kurar: `socket`, `socketpair`, `io_uring_setup`, `ptrace`, `process_vm_readv/writev` ve `pidfd_getfd` EPERM döner; filtre kurulamazsa süreç `sandbox_failed` ile çıkar.
+- **Birim:** `sisyphos-gateway.service` özel, CGNAT ve link-local aralıklarına giden trafiği `IPAddressDeny=` ile keser; loopback (panel, SearXNG, 127.0.0.53) açıktır.
+- **İstem:** sayfa içeriği veridir. Kaynak blokları ayrılmış etiketlerle verilir; iki yerel sohbet şablonunun kontrol belirteçleri (`<|im_start|>`, `<think>`, `<tool_call>`, Muse'un `<atem:invoke>` vb.) metinden silinir.
 
 ## 8. Dosya ve fotoğraf
 
@@ -366,5 +372,5 @@ Uygulama Sonnet alt ajanlarıyla görev görev yürütülür. Astra (Codex fork 
 2. Qwen3.8-27B gerçek bir görüntüyle doğru cevap veriyor mu? Hangi vLLM bayrakları gerekiyor?
 3. AndroidKeyStore anahtarı + özel `X509KeyManager` ile Nginx'e gerçek mTLS el sıkışması (emülatörde spike).
 4. Android 17'de `specialUse` ön plan servisi açılışta (`BOOT_COMPLETED`) başlatılabiliyor mu?
-5. ~~SearXNG motorları~~: duckduckgo, bing, startpage (ölçüm P2 planında).
+5. ~~SearXNG motorları~~: duckduckgo, yahoo, yandex (2026-12-22 canlı ölçüm, P2 planı A-E1).
 6. ~~Root erişimi~~: P1b/P2 kurulumu için Kağan gece boyunca sudo izni verdi (2026-12-21).
