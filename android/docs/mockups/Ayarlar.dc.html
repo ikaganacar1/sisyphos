@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<title>Ayarlar</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=IBM+Plex+Mono:wght@400;500&amp;display=swap">
+<style>
+body{margin:0;background:#0f1115}
+a{color:#f1b65a}a:hover{color:#f6c97f}
+button{font:inherit;color:inherit;cursor:pointer}
+button:focus-visible,a:focus-visible,input:focus-visible{outline:2px solid #f1b65a;outline-offset:2px}
+</style>
+</helmet>
+<div style="width: 390px; height: 844px; box-sizing: border-box; padding-top: 24px; background: #0f1115; color: #e8eaf0; font-family: Inter, system-ui, sans-serif; font-size: 15px; line-height: 1.45; display: flex; flex-direction: column; overflow: hidden">
+  <header style="flex: none; display: flex; align-items: center; height: 64px; padding: 0 20px">
+    <h1 style="margin: 0; font-size: 22px; font-weight: 600; letter-spacing: -0.01em">Ayarlar</h1>
+  </header>
+  <main style="flex: 1; min-height: 0; overflow: hidden; display: flex; flex-direction: column; padding: 0 16px 8px">
+    <h2 style="margin: 0 0 8px 4px; font-size: 12px; font-weight: 500; color: #9aa3b2">Cihaz</h2>
+    <div style="padding: 10px 14px; border-radius: 14px; background: #171a21; border: 1px solid #262b35; display: flex; flex-direction: column">
+      <span style="font-size: 15px; font-weight: 600">kagan-telefon</span>
+      <span style="font-size: 12px; color: #9aa3b2">Eşleştirme: 22 Aralık 2026 · sürüm 0.1.0</span>
+    </div>
+    <h2 style="margin: 12px 0 8px 4px; font-size: 12px; font-weight: 500; color: #9aa3b2">Bağlantı uçları</h2>
+    <dl style="margin: 0; padding: 0 14px; border-radius: 14px; background: #171a21; border: 1px solid #262b35">
+      <div style="display: flex; align-items: center; gap: 12px; height: 56px; border-bottom: 1px solid #232833">
+        <div style="flex: 1; display: flex; flex-direction: column">
+          <dt style="font-size: 14px; font-weight: 600">Genel</dt>
+          <dd style="margin: 0; font-family: 'IBM Plex Mono', ui-monospace, monospace; font-size: 12.5px; color: #9aa3b2">&lt;genel-ip&gt;:25565</dd>
+        </div>
+        <span style="display: flex; align-items: center; gap: 6px; padding: 2px 10px 2px 8px; border-radius: 999px; border: 1px solid #2c4a39; font-size: 12px; font-weight: 600; color: #6fd39a"><span style="width: 7px; height: 7px; border-radius: 4px; background: #6fd39a"></span>Etkin</span>
+      </div>
+      <div style="display: flex; align-items: center; gap: 12px; height: 56px">
+        <div style="flex: 1; display: flex; flex-direction: column">
+          <dt style="font-size: 14px; font-weight: 600">LAN</dt>
+          <dd style="margin: 0; font-family: 'IBM Plex Mono', ui-monospace, monospace; font-size: 12.5px; color: #9aa3b2">10.10.10.10:25565</dd>
+        </div>
+        <span style="font-size: 12px; color: #9aa3b2">Yedek</span>
+      </div>
+    </dl>
+    <h2 style="margin: 12px 0 8px 4px; font-size: 12px; font-weight: 500; color: #9aa3b2">Arka plan</h2>
+    <div style="padding: 0 14px; border-radius: 14px; background: #171a21; border: 1px solid #262b35">
+      <div style="display: flex; align-items: center; gap: 16px; padding: 8px 0; border-bottom: 1px solid #232833">
+        <div style="flex: 1; display: flex; flex-direction: column; gap: 2px">
+          <span id="sw-surekli" style="font-size: 15px; font-weight: 500">Sürekli bağlı</span>
+          <span style="font-size: 13px; line-height: 19px; color: #9aa3b2">Kapalıyken de uyarı gelir; kalıcı "Sisyphos bağlı" bildirimi görünür.</span>
+        </div>
+        <button type="button" role="switch" aria-checked="true" aria-labelledby="sw-surekli" style="flex: none; width: 52px; height: 32px; padding: 0 4px; border: 0; border-radius: 16px; background: #f1b65a; display: flex; align-items: center; justify-content: flex-end"><span style="width: 24px; height: 24px; border-radius: 12px; background: #1a1408"></span></button>
+      </div>
+      <div style="display: flex; align-items: center; gap: 16px; padding: 8px 0">
+        <div style="flex: 1; display: flex; flex-direction: column; gap: 2px">
+          <span style="font-size: 15px; font-weight: 500">Pil optimizasyonu</span>
+          <span style="font-size: 13px; line-height: 19px; color: #9aa3b2">Muaf değil; bağlantı kopabilir</span>
+        </div>
+        <button type="button" style="flex: none; height: 44px; padding: 0 16px; border-radius: 22px; border: 1px solid #5a4a2c; background: transparent; color: #f1b65a; font-size: 14px; font-weight: 600">Muaf tut</button>
+      </div>
+    </div>
+    <h2 style="margin: 12px 0 8px 4px; font-size: 12px; font-weight: 500; color: #9aa3b2">Bildirimler</h2>
+    <div style="padding: 0 14px; border-radius: 14px; background: #171a21; border: 1px solid #262b35">
+      <div style="display: flex; align-items: center; gap: 16px; padding: 8px 0; border-bottom: 1px solid #232833">
+        <div style="flex: 1; display: flex; flex-direction: column; gap: 2px">
+          <span id="sw-uyari" style="font-size: 15px; font-weight: 500">Sunucu uyarıları</span>
+          <span style="font-size: 13px; line-height: 19px; color: #9aa3b2">GPU sıcaklığı, yükleme hatası, disk</span>
+        </div>
+        <button type="button" role="switch" aria-checked="true" aria-labelledby="sw-uyari" style="flex: none; width: 52px; height: 32px; padding: 0 4px; border: 0; border-radius: 16px; background: #f1b65a; display: flex; align-items: center; justify-content: flex-end"><span style="width: 24px; height: 24px; border-radius: 12px; background: #1a1408"></span></button>
+      </div>
+      <div style="display: flex; align-items: center; gap: 16px; padding: 8px 0">
+        <div style="flex: 1; display: flex; flex-direction: column; gap: 2px">
+          <span id="sw-yanit" style="font-size: 15px; font-weight: 500">Yanıt hazır</span>
+          <span style="font-size: 13px; line-height: 19px; color: #9aa3b2">Uygulama açık değilken cevap bitince</span>
+        </div>
+        <button type="button" role="switch" aria-checked="true" aria-labelledby="sw-yanit" style="flex: none; width: 52px; height: 32px; padding: 0 4px; border: 0; border-radius: 16px; background: #f1b65a; display: flex; align-items: center; justify-content: flex-end"><span style="width: 24px; height: 24px; border-radius: 12px; background: #1a1408"></span></button>
+      </div>
+    </div>
+    <h2 style="margin: 12px 0 8px 4px; font-size: 12px; font-weight: 500; color: #9aa3b2">Tehlikeli bölge</h2>
+    <button type="button" style="height: 44px; border-radius: 14px; border: 1px solid #4a2f2c; background: #221a1c; color: #f2958b; display: flex; align-items: center; justify-content: center; gap: 8px; font-size: 15px; font-weight: 600">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"></path></svg>
+      Eşleştirmeyi kaldır
+    </button>
+  </main>
+  <nav aria-label="Ana gezinme" style="flex: none; height: 80px; box-sizing: border-box; padding: 12px 8px 16px; background: #171a21; border-top: 1px solid #232833; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr))">
+    <a href="Sohbetler.dc.html" style="display: flex; flex-direction: column; align-items: center; gap: 4px; text-decoration: none; color: #9aa3b2; font-size: 12px; font-weight: 500">
+      <span style="width: 56px; height: 32px; border-radius: 16px; display: flex; align-items: center; justify-content: center"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"></path></svg></span>Sohbetler
+    </a>
+    <a href="Modeller.dc.html" style="display: flex; flex-direction: column; align-items: center; gap: 4px; text-decoration: none; color: #9aa3b2; font-size: 12px; font-weight: 500">
+      <span style="width: 56px; height: 32px; border-radius: 16px; display: flex; align-items: center; justify-content: center"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3z"></path><path d="M4 7.5l8 4.5 8-4.5M12 12v9"></path></svg></span>Modeller
+    </a>
+    <a href="Sunucu.dc.html" style="display: flex; flex-direction: column; align-items: center; gap: 4px; text-decoration: none; color: #9aa3b2; font-size: 12px; font-weight: 500">
+      <span style="width: 56px; height: 32px; border-radius: 16px; display: flex; align-items: center; justify-content: center"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="16" height="7" rx="1.5"></rect><rect x="4" y="13" width="16" height="7" rx="1.5"></rect><path d="M8 7.5h.01M8 16.5h.01"></path></svg></span>Sunucu
+    </a>
+    <a href="Ayarlar.dc.html" aria-current="page" style="display: flex; flex-direction: column; align-items: center; gap: 4px; text-decoration: none; color: #e8eaf0; font-size: 12px; font-weight: 600">
+      <span style="width: 56px; height: 32px; border-radius: 16px; background: #3a3122; color: #f1b65a; display: flex; align-items: center; justify-content: center"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"></path><circle cx="12" cy="12" r="3"></circle></svg></span>Ayarlar
+    </a>
+  </nav>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":390,"height":844}}'>
+class Component extends DCLogic {
+  renderVals() {
+    return {};
+  }
+}
+</script>
+</body>
+</html>
