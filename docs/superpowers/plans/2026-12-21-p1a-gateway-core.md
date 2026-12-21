@@ -4361,6 +4361,14 @@ Tasks 1–11 were reviewed after implementation. These fixes landed as separate 
 - A run has no wall-clock cap or `max_tokens`; a looping model holds the gate until cancelled.
 - A `model_load_failed` alert resolves about 30–40 s after opening, because the panel drops finished job records.
 
+- Astra's contract review (Task 19) findings 1–11, applied in `339f2ff` and `da0fc08`: delta `offset` and `text_length` (code points) with the client merge rule in spec §5.2.1; durable deltas (text and `run.delta` in one transaction, the 2 s checkpoint removed); the idempotency fingerprint covers conversation, text, requested model, `web` and ordered attachments; one state vocabulary plus `unknown`, also for `model.loading`; `model.state ready` on stream open and `failed` only for `model_load_failed`; `finish_reason` persisted and exposed; non-JSON SSE `data:` is `stream_interrupted`; `Source.read_status`; pair-trimmed history; one `empty_message` code; a load timeout checks the real state; PATCH racing DELETE is 404.
+
+### For the P2 plan (from Astra's review)
+
+- Replace `gather(...) -> list[Source]` with a `SearchResult {sources, warnings, query}` and a typed stage-callback Protocol, so partial failures ("2 of 4 pages unreadable") are stored with the message, not only sent as a transient `run.status`.
+- Budget sources after the user turn and attachments: trim source text to the remaining budget instead of letting `web: true` turn an answerable question into `context_too_large`; `run.sources` lists only the sources actually given to the model.
+- Run the query-rewrite call under the run's existing gate slot (never acquire the gate again from inside), and note that panel tuning can override its 48-token limit.
+
 ### P1b follow-ups
 
 - Any local process can reach `127.0.0.1:11450` and present a copied certificate PEM. Keep 11450 off Docker bridges, and consider a shared-secret header that only Nginx sends, or a unix socket.
