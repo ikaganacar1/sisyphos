@@ -100,6 +100,25 @@ CREATE UNIQUE INDEX IF NOT EXISTS alerts_open ON alerts (rule, subject) WHERE re
 """
 
 
+SCHEMA_VERSION = 1
+
+
+def _add_missing_columns(conn: sqlite3.Connection, table: str, columns: dict[str, str]) -> None:
+    present = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
+    for column, definition in columns.items():
+        if column not in present:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+
+
+def _migrate_to_1(conn: sqlite3.Connection) -> None:
+    """Pre-release databases lack messages.request_hash and runs.finish_reason."""
+    _add_missing_columns(conn, "messages", {"request_hash": "TEXT"})
+    _add_missing_columns(conn, "runs", {"finish_reason": "TEXT"})
+
+
+MIGRATIONS = [(1, _migrate_to_1)]  # (target version, step), in ascending order
+
+
 def iso(moment: datetime) -> str:
     return moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
 
@@ -117,7 +136,29 @@ class Store:
         self._depth = 0
         with self._lock:
             self._conn.execute("PRAGMA foreign_keys = ON")
-            self._conn.executescript(SCHEMA)
+            self._migrate()
+
+    def _migrate(self) -> None:
+        """Create or upgrade the schema in one transaction, tracked by PRAGMA user_version."""
+        current = self._conn.execute("PRAGMA user_version").fetchone()[0]
+        if current > SCHEMA_VERSION:
+            raise RuntimeError(f"The gateway is older than its database (schema {current}, "
+                               f"this gateway understands {SCHEMA_VERSION}). Upgrade the gateway.")
+        self._conn.execute("BEGIN IMMEDIATE")
+        try:
+            # executescript would commit implicitly, so run the statements one by one inside the transaction.
+            for statement in SCHEMA.split(";\n"):
+                if statement.strip():
+                    self._conn.execute(statement)
+            for target, step in MIGRATIONS:
+                if current < target:
+                    step(self._conn)
+            self._conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+            self._conn.execute("COMMIT")
+        except BaseException:
+            if self._conn.in_transaction:
+                self._conn.execute("ROLLBACK")
+            raise
 
     def close(self) -> None:
         self._conn.close()

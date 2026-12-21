@@ -37,9 +37,14 @@ async def perform(state, action: str, name: str) -> None:
                 watcher = asyncio.create_task(state.catalog.watch_loading(state.bus, name, time.time()))
             await state.upstream.model_action(action, name)
     except UpstreamError as exc:
-        if (action == "load" and exc.code in LOAD_TIMEOUT_CODES
-                and await state.catalog.state_of(name) == "ready"):
-            state.bus.publish("model.state", {"name": name, "state": "ready"})  # slow but successful load
+        try:
+            rechecked = action == "load" and exc.code in LOAD_TIMEOUT_CODES
+            current = await state.catalog.state_of(name) if rechecked else None
+        except asyncio.CancelledError:
+            state.bus.publish("model.state", {"name": name, "state": "failed", "message": "Gateway kapandı."})
+            raise
+        if current in ("ready", "loading"):  # slow but successful load, or the panel is still loading
+            state.bus.publish("model.state", {"name": name, "state": current})
             return
         state.bus.publish("model.state", {"name": name, "state": "failed", "message": exc.message})
         return

@@ -229,3 +229,35 @@ def test_load_timeout_with_a_model_still_loading_fails(client, device, fake, ctx
     monkeypatch.setattr(Upstream, "model_action", timed_out)
     client.post("/api/v1/models/qwen3.8-27b/load", headers=device["headers"])
     wait_for(lambda: model_states(ctx)[-1:] == ["failed"])
+
+
+def test_load_timeout_with_a_model_still_loading_publishes_loading(client, device, fake, ctx, monkeypatch):
+    async def timed_out(self, action, model):
+        fake.states[model] = "loading"
+        raise UpstreamError("upstream_timeout", "x")
+
+    monkeypatch.setattr(Upstream, "model_action", timed_out)
+    client.post("/api/v1/models/qwen3.8-27b/load", headers=device["headers"])
+    wait_for(lambda: len(model_states(ctx)) >= 2)
+    time.sleep(0.1)
+    assert model_states(ctx) == ["loading", "loading"]
+
+
+def test_cancel_during_the_load_timeout_recheck_still_publishes_failed(settings, fake, monkeypatch):
+    async def timed_out(self, action, model):
+        raise UpstreamError("upstream_timeout", "x")
+
+    async def hang(self, name):
+        await asyncio.sleep(60)
+
+    monkeypatch.setattr(Upstream, "model_action", timed_out)
+    monkeypatch.setattr("sisyphos_gateway.models.ModelCatalog.state_of", hang)
+    cert = make_cert("r-phone")
+    app = create_app(settings, upstream_transport=httpx.ASGITransport(app=fake.app), background=False)
+    with TestClient(app) as test_client:
+        app.state.ctx.store.add_device("r-phone", cert["sha256"], cert["serial"])
+        test_client.post("/api/v1/models/qwen3.8-27b/load", headers=auth_headers(cert))
+        time.sleep(0.3)
+    rows = sqlite3.connect(settings.db_path).execute("select data from events where type = 'model.state'").fetchall()
+    events = [json.loads(r[0]) for r in rows]
+    assert events[-1]["state"] == "failed" and events[-1]["message"] == "Gateway kapandı."

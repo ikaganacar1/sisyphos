@@ -3,7 +3,7 @@ import time
 
 import pytest
 
-from sisyphos_gateway.store import DEFAULT_TITLE, Store
+from sisyphos_gateway.store import DEFAULT_TITLE, SCHEMA_VERSION, Store
 
 
 @pytest.fixture
@@ -225,3 +225,77 @@ def test_request_hash_and_finish_reason_round_trip(store):
     assert store.get_run(run["id"])["finish_reason"] is None
     store.update_run(run["id"], finish_reason="length")
     assert store.get_run(run["id"])["finish_reason"] == "length"
+
+
+OLD_SCHEMA = """
+CREATE TABLE conversations (id TEXT PRIMARY KEY, title TEXT NOT NULL, model TEXT, created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL, deleted_at TEXT);
+CREATE TABLE messages (seq INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, conversation_id TEXT NOT NULL,
+    role TEXT NOT NULL, text TEXT NOT NULL, model TEXT, status TEXT NOT NULL, sources TEXT NOT NULL DEFAULT '[]',
+    attachments TEXT NOT NULL DEFAULT '[]', device_id TEXT, client_msg_id TEXT, created_at TEXT NOT NULL,
+    UNIQUE (device_id, client_msg_id));
+CREATE TABLE runs (id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL, user_message_id TEXT NOT NULL,
+    assistant_message_id TEXT NOT NULL, model TEXT NOT NULL, web INTEGER NOT NULL, state TEXT NOT NULL,
+    stage TEXT NOT NULL, error_code TEXT, error_message TEXT, usage TEXT, created_at TEXT NOT NULL,
+    finished_at TEXT);
+"""
+
+
+def old_database(path):
+    conn = sqlite3.connect(path)
+    conn.executescript(OLD_SCHEMA)
+    conn.close()
+
+
+def columns(path, table):
+    conn = sqlite3.connect(path)
+    try:
+        return {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+    finally:
+        conn.close()
+
+
+def user_version(path):
+    conn = sqlite3.connect(path)
+    try:
+        return conn.execute("PRAGMA user_version").fetchone()[0]
+    finally:
+        conn.close()
+
+
+def test_fresh_database_gets_the_current_version(tmp_path):
+    Store(tmp_path / "db.sqlite").close()
+    assert user_version(tmp_path / "db.sqlite") == SCHEMA_VERSION == 1
+
+
+def test_old_database_is_migrated(tmp_path):
+    path = tmp_path / "db.sqlite"
+    old_database(path)
+    store = Store(path)
+    assert "request_hash" in columns(path, "messages") and "finish_reason" in columns(path, "runs")
+    assert user_version(path) == 1
+    conversation = store.create_conversation()
+    message = store.add_message(conversation["id"], "user", "x", request_hash="h")
+    run = store.create_run(conversation_id=conversation["id"], user_message_id=message["id"],
+                           assistant_message_id="a", model="m", web=False)
+    store.update_run(run["id"], finish_reason="stop")
+    assert store.get_run(run["id"])["finish_reason"] == "stop"
+    store.close()
+
+
+def test_migration_is_idempotent(tmp_path):
+    path = tmp_path / "db.sqlite"
+    old_database(path)
+    Store(path).close()
+    Store(path).close()
+    assert user_version(path) == 1
+
+
+def test_database_newer_than_the_gateway_is_refused(tmp_path):
+    path = tmp_path / "db.sqlite"
+    Store(path).close()
+    conn = sqlite3.connect(path)
+    conn.execute("PRAGMA user_version = 99")
+    conn.close()
+    with pytest.raises(RuntimeError, match="older than its database"):
+        Store(path)

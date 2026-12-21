@@ -61,6 +61,7 @@ class RunManager:
         self._tasks: dict[str, tuple[asyncio.Task, str]] = {}  # run id -> (task, conversation id)
         self._conversation_locks: weakref.WeakValueDictionary = weakref.WeakValueDictionary()
         self._closing = False
+        self._settling: set[asyncio.Task] = set()  # strong references to fire-and-forget state publishes
 
     @property
     def active_count(self) -> int:
@@ -74,7 +75,7 @@ class RunManager:
                      model: str | None, web: bool, attachment_ids: list[str]) -> dict:
         """Create the turn. Returns {run_id, user_message_id, assistant_message_id}."""
         fingerprint = request_hash(conversation["id"], text, model, web, attachment_ids)
-        replayed = self.replay(conversation["id"], device, client_msg_id, fingerprint)
+        replayed = self.replay(conversation["id"], device, client_msg_id, fingerprint, text)
         if replayed:
             return replayed
         if model is not None and not await self._catalog.exists(model):
@@ -97,7 +98,7 @@ class RunManager:
                 self._store.update_conversation(conversation["id"], title=title)
         except sqlite3.IntegrityError:
             # A concurrent request with the same client_msg_id committed first (we awaited above).
-            replayed = self.replay(conversation["id"], device, client_msg_id, fingerprint)
+            replayed = self.replay(conversation["id"], device, client_msg_id, fingerprint, text)
             if replayed:
                 return replayed
             raise
@@ -132,21 +133,32 @@ class RunManager:
         message = self._store.get_message(run["assistant_message_id"])
         error = {"code": run["error_code"], "message": run["error_message"]} if run["error_code"] else None
         return {"id": run["id"], "conversation_id": run["conversation_id"], "user_message_id": run["user_message_id"],
-                "assistant_message_id": run["assistant_message_id"], "model": run["model"], "state": run["state"], "stage": run["stage"], "text_so_far": message["text"],
-                "text_length": len(message["text"]), "finish_reason": run["finish_reason"],
-                "sources": message["sources"], "error": error}
+                "assistant_message_id": run["assistant_message_id"], "model": run["model"], "state": run["state"],
+                "stage": run["stage"], "text_so_far": message["text"], "text_length": len(message["text"]),
+                "finish_reason": run["finish_reason"], "sources": message["sources"], "error": error}
 
     @staticmethod
     def _ids(run: dict) -> dict:
         return {"run_id": run["id"], "user_message_id": run["user_message_id"],
                 "assistant_message_id": run["assistant_message_id"]}
 
-    def replay(self, conversation_id: str, device: dict, client_msg_id: str, fingerprint: str) -> dict | None:
-        """The original ids of an already accepted client_msg_id, even if its conversation is gone since."""
+    def replay(self, conversation_id: str, device: dict, client_msg_id: str, fingerprint: str,
+               text: str | None = None) -> dict | None:
+        """The original ids of an already accepted client_msg_id, even if its conversation is gone since.
+
+        A stored NULL hash (a message from before hashes existed) is compared by conversation and `text`;
+        without `text` such a replay is left undecided (None) for submit() to settle.
+        """
         existing = self._store.find_message_by_client_id(device["id"], client_msg_id)
         if existing is None:
             return None
-        if existing["conversation_id"] != conversation_id or existing["request_hash"] != fingerprint:
+        if existing["request_hash"] is None:  # stored before request hashes existed: compare what we have
+            if text is None:
+                return None  # the caller cannot compare text; submit() replays again with it
+            same = existing["conversation_id"] == conversation_id and existing["text"] == text
+        else:
+            same = existing["conversation_id"] == conversation_id and existing["request_hash"] == fingerprint
+        if not same:
             raise ApiError(409, "idempotency_conflict", "Bu mesaj kimliği başka bir mesaj için kullanılmış.")
         return self._ids(self._store.run_for_user_message(existing["id"]))
 
@@ -179,6 +191,11 @@ class RunManager:
         progress = {"text": ""}
         watcher = None
         loading_since = None
+
+        def owns_load() -> bool:
+            """This run started a cold load and the phone has not been told the model is ready."""
+            return loading_since is not None and not progress.get("ready")
+
         try:
             self._status(run, "queued", f"Fotoğraf için {run['model']} kullanılacak." if switched else "")
             lock = self._conversation_locks.setdefault(run["conversation_id"], asyncio.Lock())
@@ -205,18 +222,28 @@ class RunManager:
                 self._finish(run, "error", *RESTARTED, text=progress["text"])
             else:
                 self._finish(run, "cancelled", *CANCELLED, text=progress["text"])
+                if owns_load():
+                    # This task is being cancelled, so do not await here: publish from a detached task.
+                    settle = asyncio.create_task(self._publish_true_state(run["model"]))
+                    self._settling.add(settle)
+                    settle.add_done_callback(self._settling.discard)
             raise
         except (UpstreamError, ApiError) as exc:
             code = exc.code
             if (code == "model_error" and loading_since is not None and not progress["text"]
-                    and not progress.get("ready") and await self._catalog.load_failed_since(run["model"], loading_since)):
+                    and not progress.get("ready")
+                    and await self._catalog.load_failed_since(run["model"], loading_since)):
                 code = "model_load_failed"
             if code == "model_load_failed":
                 self._model_state_event(run["model"], "failed", exc.message)
             self._finish(run, "error", code, exc.message, text=progress["text"])
+            if code != "model_load_failed" and owns_load():
+                await self._publish_true_state(run["model"])
         except Exception:
             LOG.exception("run %s failed", run["id"])
             self._finish(run, "error", "internal_error", "Beklenmeyen bir hata oluştu.", text=progress["text"])
+            if owns_load():
+                await self._publish_true_state(run["model"])
         finally:
             if watcher is not None:
                 watcher.cancel()
@@ -226,6 +253,15 @@ class RunManager:
         if message is not None:
             data["message"] = message
         self._bus.publish("model.state", data)
+
+    async def _publish_true_state(self, model: str) -> None:
+        """After a run that owned a cold load ended without `ready`, tell the phone what the panel reports."""
+        if self._closing:  # the upstream client is closing
+            return
+        try:
+            self._model_state_event(model, await self._catalog.state_of(model))
+        except Exception:
+            LOG.exception("could not publish the state of %s", model)
 
     @staticmethod
     def _watcher_done(task: asyncio.Task) -> None:
@@ -248,7 +284,7 @@ class RunManager:
             return []
         if sources:
             views = [{"n": s.n, "title": s.title, "url": s.url, "domain": urlsplit(s.url).hostname or "",
-                      "published": s.published} for s in sources]
+                      "published": s.published, "read_status": s.read_status} for s in sources]
             self._store.update_message(run["assistant_message_id"], sources=views)
             self._bus.publish("run.sources", {**self._event_ids(run), "sources": views})
         return sources

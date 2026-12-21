@@ -781,7 +781,52 @@ def test_plain_model_error_during_a_cold_load_publishes_no_failed(client, device
     fake.fail_with = (502, "llama-swap servisine erişilemiyor.")
     run = run_for(client, device["headers"], model="qwen3.8-27b")
     assert run["error"]["code"] == "model_error"
-    assert [e["data"]["state"] for e in events_of(ctx, "model.state")] == ["loading"]
+    # the fake panel still reports the model as unloaded, so the phone's last state is corrected to that
+    assert [e["data"]["state"] for e in events_of(ctx, "model.state")] == ["loading", "unloaded"]
+
+
+def test_run_that_ended_before_ready_publishes_the_real_state_after_the_error(client, device, ctx, fake, monkeypatch):
+    monkeypatch.setattr("sisyphos_gateway.models.LOADING_POLL_SECONDS", 0.01)
+    fake.fail_with = (502, "llama-swap servisine erişilemiyor.")
+    run_for(client, device["headers"], model="qwen3.8-27b")
+    types = [e["type"] for e in events_of(ctx, "model.state", "run.error")]
+    assert types == ["model.state", "run.error", "model.state"]
+
+
+def test_ready_run_publishes_no_extra_state_when_it_fails_later(client, device, ctx, fake):
+    fake.reasoning, fake.reply = ["Düşünüyorum"], []  # empty completion after the stream opened
+    run = run_for(client, device["headers"], model="qwen3.8-27b")
+    assert run["error"]["code"] == "empty_completion"
+    assert [e["data"]["state"] for e in events_of(ctx, "model.state")] == ["loading", "ready"]
+
+
+def test_sources_carry_read_status(client, device, ctx):
+    from sisyphos_gateway.prompt import Source
+
+    class Search:
+        async def gather(self, text, history, model, on_stage):
+            return [Source(1, "A", "https://a.example/x", "t"),
+                    Source(2, "B", "https://b.example/y", "s", read_status="snippet")]
+
+    ctx.runs._search = Search()
+    headers = device["headers"]
+    conversation = new_conversation(client, headers)
+    ids = send(client, headers, conversation["id"], web=True).json()
+    run = wait_run(client, headers, ids["run_id"])
+    assert [s["read_status"] for s in run["sources"]] == ["full", "snippet"]
+    event = events_of(ctx, "run.sources")[0]
+    assert [s["read_status"] for s in event["data"]["sources"]] == ["full", "snippet"]
+    stored = ctx.store.get_message(ids["assistant_message_id"])
+    assert [s["read_status"] for s in stored["sources"]] == ["full", "snippet"]
+
+
+def test_replay_of_a_pre_migration_message_compares_text_and_conversation(client, device, ctx):
+    headers = device["headers"]
+    conversation = new_conversation(client, headers)
+    first = send(client, headers, conversation["id"], text="merhaba").json()
+    ctx.store._exec("UPDATE messages SET request_hash = NULL")
+    assert send(client, headers, conversation["id"], text="merhaba").json() == first
+    assert send(client, headers, conversation["id"], text="başka").status_code == 409
 
 
 def test_finish_reason_reaches_run_done_and_the_run_view(client, device, ctx, fake):
