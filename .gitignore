@@ -1,0 +1,45 @@
+# Python
+__pycache__/
+*.pyc
+.ruff_cache/
+.pytest_cache/
+.venv/
+venv/
+
+# Local snapshots kept on disk, not in history
+app.before-*.py
+before-load-ui/
+ux-backup/
+admin/.superdesign/
+
+# Measurement logs and raw benchmark output
+*.log
+download-2026-12-19/*.txt
+download-2026-12-19/*.csv
+# Fixture used by test_loading.py
+!download-2026-12-19/agent-live.log
+
+# Secrets and host-specific material: never commit
+.env
+*.env
+!*.env.example
+*.key
+*.pem
+*.crt
+*.csr
+*.p12
+*.srl
+deploy/host.env
+pki/
+
+# Android
+android/.gradle/
+android/.kotlin/
+android/build/
+android/*/build/
+android/local.properties
+android/.idea/
+*.apk
+*.aab
+*.jks
+*.keystore

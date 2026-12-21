@@ -1,0 +1,23 @@
+[Unit]
+Description=llama-swap on-demand model router
+After=network.target
+RequiresMountsFor=/mnt/2tb_ssd/gguf_models
+
+[Service]
+Type=simple
+User=ika
+SupplementaryGroups=llama-swap-admin
+Environment="CUDA_VISIBLE_DEVICES=0,1"
+Environment="PATH=/usr/local/cuda/bin:/usr/local/bin:/usr/bin:/bin"
+Environment="LLAMA_ARG_STATIC_PATH="
+ExecStartPre=/usr/local/bin/llama-swap -config /etc/llama-swap/config.yaml -validate
+ExecStart=/usr/local/bin/llama-swap -config /etc/llama-swap/config.yaml -listen 0.0.0.0:11345 -watch-config
+StateDirectory=llama-swap
+StateDirectoryMode=0750
+KillMode=control-group
+TimeoutStopSec=70s
+Restart=on-failure
+RestartSec=3s
+
+[Install]
+WantedBy=multi-user.target

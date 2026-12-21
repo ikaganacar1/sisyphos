@@ -1,0 +1,366 @@
+<!doctype html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <link rel="stylesheet" href="/assets/style.css">
+  <script src="/assets/app.js" defer></script>
+  <script src="/assets/lab.js" defer></script>
+  <script src="/assets/history.js" defer></script>
+  <script src="/assets/markdown-it.min.js" defer></script>
+  <script src="/assets/chat.js" defer></script>
+  <title>Sisyphos AI Server</title>
+</head>
+<body>
+  <header class="masthead">
+    <a class="brand" href="#overview"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span>Sisyphos <small>AI Server</small></span></a>
+    <nav aria-label="Ana menü" id="navigation">
+      <a href="#overview" aria-current="page"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z"/></svg>Genel bakış</a>
+      <a href="#models"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 7l10-5 10 5-10 5z M2 12l10 5 10-5 M2 17l10 5 10-5"/></svg>Modeller</a>
+      <a href="#chat"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h16v13H9l-5 4z M8 9h8 M8 13h5"/></svg>Sohbet</a>
+      <a href="#lab"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3h6 M10 3v7l-6 10h16l-6-10V3 M8 14h8"/></svg>Model testi</a>
+      <a href="#downloads"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12 M7 10l5 5 5-5 M4 16v5h16v-5"/></svg>İndirmeler</a>
+      <a href="#activity"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12h5l3-9 4 18 3-9h5"/></svg>Aktivite</a>
+      <a href="#router"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h4m4 0h10M3 18h11m4 0h3M7 4h4v4H7zM14 16h4v4h-4z"/></svg>Router</a>
+      <a href="#history"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5v5h5 M3 10a9 9 0 1 1 1 7 M12 7v6l4 2"/></svg>Geçmiş</a>
+    </nav>
+    <div class="masthead-actions">
+      <button type="button" id="theme-toggle" class="icon-button" aria-pressed="false" aria-label="Açık temayı aç"><span aria-hidden="true">☀</span></button>
+      <details id="palette-menu">
+        <summary class="icon-button" aria-label="Renk paleti" title="Renk paleti"><span class="palette-icon" aria-hidden="true"></span></summary>
+        <div class="palette-options" role="group" aria-label="Renk paleti">
+          <button type="button" data-palette="iris"><i aria-hidden="true"></i>İris</button><button type="button" data-palette="amber"><i aria-hidden="true"></i>Kehribar</button>
+          <button type="button" data-palette="ocean"><i aria-hidden="true"></i>Okyanus</button>
+          <button type="button" data-palette="violet"><i aria-hidden="true"></i>Mor</button>
+        </div>
+      </details>
+      <button type="button" class="primary" id="top-download">↓ Model indir</button>
+    </div>
+  </header>
+  <main>
+    <div class="system-bar"><button id="copy-api" title="OpenAI uyumlu API adresini kopyala">API adresini kopyala</button>
+      <div class="connection-status"><span class="dot" id="connection-dot"></span><span id="connection">Bağlanıyor</span><small id="router-port">:11345</small></div>
+      <span id="breadcrumb" class="sr-only">Genel bakış</span>
+      <span class="signal" id="sample-state" hidden><i></i><span id="sample-age"></span></span>
+    </div>
+    <p id="preview-banner" class="preview-banner" hidden>Salt okunur önizleme. GPU ölçümleri canlı. Model testi örnek veri kullanır.</p>
+    <div class="content">
+      <section id="page-overview" class="page">
+        <div class="overview-title"><h1>Genel bakış</h1><a class="history-link" href="#history">Geçmiş istatistikler <span aria-hidden="true">↗</span></a></div>
+        <dl class="overview-summary" aria-label="Sunucu özeti">
+          <div><dt>VRAM kullanımı</dt><dd id="summary-memory">—</dd><small id="summary-memory-detail"></small></div>
+          <div><dt>Toplam GPU gücü</dt><dd id="watts">—</dd><small id="degrees"></small></div>
+          <div><dt>Başarılı istekler</dt><dd id="success">—</dd><small id="sample-size"></small></div>
+          <div><dt>Medyan yanıt süresi</dt><dd id="median">—</dd><small>Başarılı istekler</small></div>
+        </dl>
+        <div class="monitor-layout">
+          <section class="instrument" aria-labelledby="hardware-heading">
+            <header class="instrument-head">
+              <div><h2 id="hardware-heading">GPU kullanımı</h2><p id="gpu-plot-window">Ölçüm bekleniyor.</p></div>
+              <div id="gpu-mode" class="segmented" aria-label="Grafik metriği">
+                <button type="button" data-metric="memory" aria-pressed="true">VRAM</button>
+                <button type="button" data-metric="load" aria-pressed="false">GPU yükü</button>
+              </div>
+            </header>
+            <div id="gpu-legend" class="graph-legend"></div>
+            <canvas id="gpu-plot" tabindex="0" aria-describedby="gpu-plot-readout" aria-label="GPU kullanımı. Örnekler arasında gezmek için yön tuşlarını kullanın."></canvas>
+            <div id="gpu-plot-readout" class="plot-readout" role="status"></div>
+            
+          </section>
+          <aside class="workstream" aria-label="Model ve indirme durumu">
+            <section aria-labelledby="operations-heading" class="workstream-section">
+              <div class="section-head"><h2 id="operations-heading">Yüklü modeller</h2><a href="#models">Modeller ↗</a></div>
+              <div id="quick"><label for="picker">Model seç</label><div><select id="picker"></select><button class="primary" id="load-picked">Yükle</button></div><section id="last-used" hidden><small>Son kullanılanlar</small><div id="shortcuts"></div></section></div>
+              <div id="active-models" class="active-grid"></div>
+            </section>
+            <div id="gpus" class="device-list" aria-label="Anlık GPU ölçümleri"></div><section id="transfer-summary" class="transfer-summary" hidden aria-labelledby="transfer-title"></section>
+          </aside>
+        </div>
+        <section class="overview-activity" aria-labelledby="recent-heading">
+          <div class="section-head"><h2 id="recent-heading">Son istekler</h2><a href="#activity">Tüm aktivite ↗</a></div>
+          <div id="recent-activity"></div>
+        </section>
+      </section>
+
+      <section id="page-history" class="page" hidden>
+        <div class="page-header">
+          <div><h1>Geçmiş istatistikler</h1><p id="history-window">Günlük ölçümler · İstanbul saati</p></div>
+          <a class="history-link" href="#overview">← Genel bakış</a>
+        </div>
+        <div class="history-toolbar">
+          <div class="segmented" id="history-scopes" aria-label="İstatistik kaynağı">
+            <button type="button" data-scope="gpu" aria-pressed="true">GPU</button>
+            <button type="button" data-scope="model" aria-pressed="false">Modeller</button>
+            <button type="button" data-scope="requests" aria-pressed="false">İstekler</button>
+          </div>
+          <label class="history-entity">Kaynak<select id="history-entity"></select></label>
+          <div class="segmented" id="history-periods" aria-label="Tarih aralığı">
+            <button type="button" data-days="7" aria-pressed="false">7 gün</button>
+            <button type="button" data-days="30" aria-pressed="true">30 gün</button>
+            <button type="button" data-days="90" aria-pressed="false">90 gün</button>
+            <button type="button" data-days="365" aria-pressed="false">1 yıl</button>
+          </div>
+          <details id="history-date-range">
+            <summary>Tarih seç</summary>
+            <form id="history-dates">
+              <label>Başlangıç<input type="date" name="start" required></label>
+              <label>Bitiş<input type="date" name="end" required></label>
+              <button type="submit">Uygula</button>
+            </form>
+          </details>
+        </div>
+        <div id="history-legend" class="history-legend">
+          <span data-legend="gauge"><i aria-hidden="true"></i>Günlük ortalama</span>
+          <span data-legend="gauge"><i aria-hidden="true"></i>Günlük zirve</span>
+          <span data-legend="p95" hidden><i aria-hidden="true"></i>Yaklaşık P95</span>
+          <span data-legend="total" hidden><i aria-hidden="true"></i>Günlük toplam</span>
+          <span id="history-readout" role="status">Bir gün seçmek için grafikte gez.</span>
+        </div>
+        <div id="history-charts" class="history-grid" aria-busy="true"></div>
+        <details class="panel history-table" id="history-details" hidden>
+          <summary>Günlük veriler</summary>
+          <label>Metrik<select id="history-table-metric"></select></label>
+          <div id="history-table"></div>
+        </details>
+      </section>
+
+      <section id="page-models" class="page" hidden>
+        <div class="page-header"><div><h1>Model kitaplığı</h1><p>Yerel modeller ve çalıştırma ayarları</p></div><button id="add-model" class="primary" type="button">+ Model ekle</button></div>
+        <div class="library-toolbar">
+          <div id="family-tabs" class="segmented" role="group" aria-label="Model motoru"></div>
+          <div class="search-row"><label class="search"><span aria-hidden="true">⌕</span><input id="model-search" aria-label="Model ara" placeholder="Model ara"></label><span class="count" id="model-count"></span></div>
+        </div>
+        <div id="model-groups"></div>
+      </section>
+
+      <section id="page-chat" class="page" hidden>
+        <div class="page-header">
+          <h1>Sohbet</h1>
+          <div class="controls chat-models">
+            <label>Model<select id="chat-model" aria-describedby="chat-status" disabled></select></label>
+            <a class="history-link" href="#models">Model kitaplığı ↗</a>
+          </div>
+        </div>
+        <div class="chat-layout">
+          <details class="panel chat-sidebar" id="chat-sidebar" open>
+            <summary>Sohbetler</summary>
+            <button type="button" id="chat-new">+ Yeni sohbet</button>
+            <label class="sr-only" for="chat-search">Sohbet ara</label>
+            <input id="chat-search" type="search" placeholder="Sohbet ara" autocomplete="off">
+            <div id="chat-threads" aria-label="Kayıtlı sohbetler"></div>
+            <div class="controls">
+              <button id="chat-import" type="button">İçe aktar</button>
+              <input id="chat-import-file" type="file" accept=".json,application/json" hidden>
+              <button id="chat-export" type="button" disabled>Dışa aktar</button>
+            </div>
+          </details>
+          <div class="panel chat-panel">
+            <div class="chat-toolbar">
+              <div><strong id="chat-title">Yeni sohbet</strong><span id="chat-status" class="state" role="status">Model durumu alınıyor</span></div>
+              <div class="controls">
+                <button type="button" id="chat-rename" disabled>Adlandır</button>
+                <button type="button" id="chat-clear" class="danger" disabled>Sil</button>
+              </div>
+            </div>
+            <div id="chat-transcript" tabindex="0" aria-label="Sohbet mesajları">
+              <p class="empty">Model durumu alınıyor…</p>
+            </div>
+            <form id="chat-form" class="chat-composer">
+              <div id="chat-branch" class="chat-branch" hidden><span>Düzenlenen mesaj yeni bir dalda gönderilecek.</span><button id="chat-edit-cancel" type="button">Vazgeç</button></div>
+              <div id="chat-files" class="chat-files" hidden></div>
+              <label class="sr-only" for="chat-input">Mesaj</label>
+              <textarea id="chat-input" name="prompt" rows="3" maxlength="16000" placeholder="Mesaj yaz…" disabled></textarea>
+              <div class="chat-composer-bar">
+                <div class="controls">
+                  <button type="button" id="chat-attach" disabled>Metin ekle</button>
+                  <input id="chat-file-input" type="file" accept=".txt,.md,.csv,.json,.yaml,.yml,.ini,.log,.py,.js,.ts,.html,.css,.c,.cpp,.sh,.xml,text/*" multiple hidden>
+                  <small>Enter gönderir · Shift + Enter yeni satır</small>
+                </div>
+                <div class="controls">
+                  <button id="chat-stop" type="button" hidden>Durdur</button>
+                  <button id="chat-send" class="primary" type="submit" disabled>Gönder ↑</button>
+                </div>
+              </div>
+              <p id="chat-error" class="error" role="alert" hidden></p>
+            </form>
+          </div>
+        </div>
+      </section>
+
+      <section id="page-lab" class="page" hidden>
+        <div class="page-header"><div><h1>Model testi</h1><p>Aynı istemle modellerin hızını ve yanıtını karşılaştırın.</p></div></div>
+        <div class="lab-grid">
+          <form id="lab-form" class="panel lab-input">
+            <label>Model<select name="model" required></select></label>
+            <label>İstem<textarea name="prompt" rows="7" placeholder="Modele bir görev verin…" maxlength="12000" required></textarea></label>
+            <div class="preset-buttons" aria-label="Örnek istemler">
+              <button type="button" data-preset="reason">Akıl yürütme</button>
+              <button type="button" data-preset="code">Kod</button>
+              <button type="button" data-preset="summary">Özet</button>
+            </div>
+            <div class="form-grid">
+              <label>Çıkış token sınırı<input name="max_tokens" type="number" value="256" min="1" max="1024" required></label>
+              <label>Sıcaklık<input name="temperature" type="number" value="0.2" min="0" max="2" step="0.01" required></label>
+            </div>
+            <label class="check-label"><input name="use_tuning" type="checkbox" checked> Canlı model ayarlarını kullan</label>
+            <p id="lab-mode" class="lab-note"></p>
+            <div class="controls lab-actions">
+              <button type="submit" class="primary" id="lab-run">Testi çalıştır</button>
+              <button type="button" id="lab-stop" disabled>Durdur</button>
+              <small>Ctrl + Enter</small>
+            </div>
+          </form>
+          <article class="panel lab-response">
+            <div class="lab-response-head"><div><h2>Yanıt</h2><p id="lab-output-model"></p></div><span class="state" id="lab-status" role="status">Hazır</span></div>
+            <div id="lab-metrics" class="stat-grid" aria-label="Test ölçümleri"></div>
+            <details id="lab-reasoning" class="reasoning" hidden><summary>Akıl yürütme</summary><pre id="lab-reasoning-text"></pre></details>
+            <pre id="lab-output" tabindex="0">Bir test çalıştırdığınızda yanıt burada akacak.</pre>
+            <div class="controls"><button id="lab-copy" type="button" disabled>Yanıtı kopyala</button></div>
+          </article>
+        </div>
+        <div class="section-head"><h2>Test geçmişi</h2><span id="lab-baseline" class="count" title="Farklar aynı istem ve çıkış token sınırıyla yapılan testlerde görünür."></span></div>
+        <div id="lab-history"></div>
+      </section>
+
+      <section id="page-downloads" class="page" hidden>
+        <div class="page-header"><div><h1>Model indir</h1><p>Hugging Face ağırlıklarını yerel kitaplığa ekleyin.</p></div></div>
+        <form id="hf-search" class="panel discovery">
+          <label>Hugging Face’te ara<input name="query" placeholder="Örn. Qwen, Gemma veya Llama" required minlength="2" maxlength="100" autocomplete="off"></label>
+          <button type="submit">Model ara</button>
+          <div id="hf-results" class="hf-results" aria-live="polite"></div>
+        </form>
+        <form id="hf-form" class="panel download-form">
+          <label>Repo veya bağlantı<input name="repo" placeholder="kurum/model" required></label>
+          <label>Sürüm<input name="revision" placeholder="main"></label>
+          <label>Backend<select name="backend"><option value="llama-server">llama.cpp · GGUF</option><option value="vllm">vLLM · Safetensors</option></select></label>
+          <button id="scan-hf" type="button">Dosyaları getir</button>
+          <label id="hf-file-label" hidden>GGUF dosyası<select name="file"></select></label>
+          <div class="download-action"><span id="hf-summary" role="status"></span><button type="submit" class="primary" disabled>İndirmeyi başlat</button></div>
+        </form>
+        <div class="section-head"><h2>İndirme geçmişi</h2></div>
+        <div id="download-jobs"></div>
+      </section>
+
+      <section id="page-activity" class="page" hidden>
+        <div class="page-header"><div><h1>Aktivite</h1><p>İstek gecikmeleri, prefill ve üretim hızı</p></div><label>Model<select id="activity-filter"><option value="">Tüm modeller</option></select></label></div>
+        <div class="section-head"><h2>Süren istekler</h2></div>
+        <div id="inflight"></div>
+        <div class="section-head"><h2>İstek geçmişi</h2></div>
+        <div id="activity-table"></div>
+        <div id="activity-pagination" class="pagination"><button id="activity-prev" type="button">← Önceki</button><span id="activity-page"></span><button id="activity-next" type="button">Sonraki →</button></div>
+      </section>
+
+      <section id="page-router" class="page" hidden>
+        <div class="page-header"><div><h1>Router</h1><p>Yönlendirme, yapılandırma ve işlem günlükleri</p></div></div>
+        <div class="router-grid">
+          <form id="globals" class="panel stack">
+            <h2>Genel ayarlar</h2>
+            <label>Boşta kalma süresi (sn)<input name="ttl" type="number" min="0" required></label>
+            <label>Sağlık kontrolü (sn)<input name="healthCheckTimeout" type="number" min="15" required></label>
+            <label>Toplam eşzamanlı istek sınırı<input name="globalConcurrencyLimit" type="number" min="0" placeholder="0 · sınırsız" aria-describedby="global-limit-help"></label>
+            <small id="global-limit-help">Sınır dolunca yeni isteklere HTTP 429 döner.</small>
+            <button type="submit">Ayarları kaydet</button>
+          </form>
+          <section class="panel stack">
+            <h2>Yönlendirme</h2>
+            <label>Aktif profil<select id="profiles"><option value="">Varsayılan</option></select></label>
+            <div class="controls">
+              <button type="button" data-router-action="unload">Tümünü boşalt</button>
+              <button type="button" data-router-action="pause">Duraklat</button>
+              <button type="button" data-router-action="resume">Devam et</button>
+              <button id="restart" type="button">Servisi yeniden başlat</button>
+            </div>
+          </section>
+        </div>
+        <section class="panel stack routing-panel">
+          <div class="section-head"><h2>Eşzamanlı modeller</h2><span class="count" id="routing-mode"></span></div>
+          <p id="routing-note"></p>
+          <div id="routing-sets" class="stack"></div>
+          <form id="routing-form" class="stack">
+            <details class="routing-picker">
+              <summary>Küme oluştur</summary>
+              <div id="routing-choices" class="routing-choices"></div>
+              <button type="submit">Seçilen modelleri birlikte çalıştır</button>
+            </details>
+          </form>
+        </section>
+        <section class="panel log-panel">
+          <div class="section-head"><h2>Canlı günlük</h2><div class="controls"><select id="log-source" aria-label="Günlük kaynağı"><option value="proxy">Router</option><option value="upstream">Motorlar</option><option value="http">HTTP</option></select><button id="log-toggle" type="button">Akışı aç</button></div></div>
+          <pre id="log-output" tabindex="0"></pre>
+        </section>
+        <details class="panel config-details">
+          <summary>Tam YAML yapılandırması</summary>
+          <form id="raw" class="stack">
+            <p id="raw-draft-status" class="callout" role="status" hidden></p>
+            <label class="sr-only" for="yaml">config.yaml</label><textarea id="yaml" spellcheck="false" rows="14" readonly></textarea>
+            <div class="controls">
+              <button id="raw-save" class="primary" type="submit" disabled>YAML kaydet ve uygula</button>
+              <button id="raw-discard" type="button" hidden>Taslağı at ve güncel YAML’ı yükle</button>
+            </div>
+          </form>
+        </details>
+      </section>
+    </div>
+  </main>
+  <aside id="loading-monitor" aria-label="Model yükleme süreci" hidden>
+    <p id="loading-stale" hidden>Canlı güncelleme kesildi. Son bilgiler gösteriliyor.</p>
+    <div id="loading-items"></div>
+  </aside>
+  <div id="notice" class="toast" role="status" hidden></div>
+
+  <dialog id="drawer" aria-labelledby="drawer-title">
+    <header class="drawer-header"><div><span id="drawer-eyebrow" class="eyebrow"></span><h2 id="drawer-title">Model</h2></div><button id="close-drawer" class="icon-button" type="button" aria-label="Kapat">×</button></header>
+    <nav id="drawer-tabs" class="tablist" aria-label="Model düzenleme">
+      <button type="button" data-tab="form" aria-pressed="true">Ayarlar</button>
+      <button type="button" data-tab="code" aria-pressed="false">YAML</button>
+      <button type="button" data-tab="live" aria-pressed="false">Canlı istek</button>
+      <button type="button" data-tab="stats" aria-pressed="false">Telemetri</button>
+      <a href="#history">Geçmiş</a>
+    </nav>
+    <div class="drawer-body">
+      <form id="model-form" class="stack" data-drawer="form">
+        <p class="callout">Başlatma ayarları kaydedildiğinde router yapılandırmayı yeniden yükler.</p>
+        <div class="form-grid">
+          <label>Model adı<input name="name" required maxlength="128"></label>
+          <label>Backend<select name="backend"><option value="llama-server">llama.cpp</option><option value="vllm">vLLM</option><option value="raw">Özel komut</option></select></label>
+          <label class="wide" id="model-path">Yerel model yolu<input name="path" list="paths" autocomplete="off"><datalist id="paths"></datalist></label>
+          <label>Model TTL (sn)<input name="ttl" type="number" min="-1" placeholder="-1 · global"></label>
+          <label>Modelin eşzamanlı istek sınırı<input name="concurrencyLimit" type="number" min="0" placeholder="0 · sınırsız"></label>
+          <div id="model-fit" class="fit-card wide" aria-live="polite" hidden></div>
+          <div id="backend-fields" class="form-grid wide"></div>
+          <details id="advanced-params" class="wide advanced-params">
+            <summary>Gelişmiş parametreler <span id="advanced-count" class="count"></span></summary>
+            <div id="advanced-rows" class="stack"></div>
+            <div class="advanced-picker">
+              <label>Parametre ara<input id="option-search" placeholder="Örn. batching veya cache" autocomplete="off"></label>
+              <label>Parametre seç<select id="option-picker"></select></label>
+              <button type="button" id="option-add">Ekle</button>
+            </div>
+            <p id="advanced-unlisted" class="callout" hidden>Bu sürümün listesinde bulunmayan seçenekler YAML sekmesinden düzenlenir.</p>
+          </details>
+          <label class="wide">Ortam değişkenleri<textarea name="env" rows="3" spellcheck="false" placeholder="AD=DEĞER"></textarea></label>
+        </div>
+      </form>
+      <form id="code-form" class="stack" data-drawer="code" hidden>
+        <p class="callout">Bu YAML yalnızca seçili modelin config.yaml kaydını düzenler.</p>
+        <label>Model adı<input name="name" required maxlength="128"></label>
+        <label>Model YAML<textarea name="yaml" rows="16" spellcheck="false" required></textarea></label>
+      </form>
+      <section id="live-panel" class="stack" data-drawer="live" hidden>
+        <p class="callout">Bu ayarlar :11435 üzerinden gelen yeni isteklere yükleme yapmadan uygulanır. Doğrudan :11345 istekleri kendi parametrelerini kullanır.</p>
+        <div id="tuning-fields" class="form-grid"></div>
+        <label>İstek parametreleri · JSON<textarea id="tuning-json" rows="6" spellcheck="false">{}</textarea></label>
+        <div class="drawer-footer"><button id="reset-tuning" type="button">Ayarları temizle</button><button id="apply-tuning" class="primary" type="button">Canlı uygula</button></div>
+      </section>
+      <section id="stats-panel" class="stack" data-drawer="stats" hidden></section>
+      <p id="drawer-error" class="error" role="alert"></p>
+    </div>
+    <footer class="drawer-footer" id="drawer-controls">
+      <button id="delete-model" class="danger" type="button" hidden>Kaydı kaldır</button>
+      <button id="save-form" class="primary" type="submit" form="model-form">Kaydet ve uygula</button>
+      <button id="save-code" class="primary" type="submit" form="code-form" hidden>Model YAML’ını kaydet</button>
+    </footer>
+  </dialog>
+</body>
+</html>

@@ -1,0 +1,96 @@
+{
+  "argv": [
+    "/home/ika/vllm_/venv/bin/vllm",
+    "serve",
+    "/mnt/2tb_ssd/gguf_models/Qwen3.8-27B-INT8-W8A16-MTP",
+    "--served-model-name",
+    "qwen3.8-27b",
+    "--tensor-parallel-size",
+    "2",
+    "--dtype",
+    "bfloat16",
+    "--gpu-memory-utilization",
+    "0.92",
+    "--reasoning-parser",
+    "qwen3",
+    "--tool-call-parser",
+    "qwen3_coder",
+    "--enable-auto-tool-choice",
+    "--enable-prompt-tokens-details",
+    "--enable-per-request-metrics",
+    "--disable-custom-all-reduce",
+    "--disable-prefix-caching",
+    "--max-num-seqs",
+    "1",
+    "--max-num-batched-tokens",
+    "8192",
+    "--speculative-config",
+    "{\"method\":\"mtp\",\"num_speculative_tokens\":3}",
+    "--attention-backend",
+    "FLASHINFER",
+    "--kv-cache-dtype",
+    "auto",
+    "--max-model-len",
+    "65536"
+  ],
+  "env": [
+    "HF_HUB_OFFLINE=1",
+    "CUDA_VISIBLE_DEVICES=0,1",
+    "NCCL_P2P_DISABLE=1",
+    "LD_PRELOAD=/usr/lib/x86_64-linux-gnu/libstdc++.so.6"
+  ],
+  "test": {
+    "seconds": 0.797,
+    "completion_tokens": 31,
+    "tokens_per_second": 38.89,
+    "reasoning": "We need answer simple arithmetic. Compute 17*19 = 323. Final just result maybe.\n",
+    "answer": "\n\n323"
+  },
+  "gpu_baseline": {
+    "gpus": "0, NVIDIA GeForce RTX 3090, 8.6, 387, 24576\n1, NVIDIA GeForce RTX 3090, 8.6, 18, 24576",
+    "processes": "GPU-f10e19ce-b640-8dd6-8688-114083536655, 3316, 300"
+  },
+  "gpu_loaded": {
+    "gpus": "0, NVIDIA GeForce RTX 3090, 8.6, 20920, 24576\n1, NVIDIA GeForce RTX 3090, 8.6, 20551, 24576",
+    "processes": "GPU-f10e19ce-b640-8dd6-8688-114083536655, 3316, 300\nGPU-f10e19ce-b640-8dd6-8688-114083536655, 260549, 20528\nGPU-bd05b2c9-bf9f-2830-0da7-b1ca0af2bfed, 260550, 20528"
+  },
+  "gpu_after": {
+    "gpus": "0, NVIDIA GeForce RTX 3090, 8.6, 387, 24576\n1, NVIDIA GeForce RTX 3090, 8.6, 18, 24576",
+    "processes": "GPU-f10e19ce-b640-8dd6-8688-114083536655, 3316, 300"
+  },
+  "tensor_workers": [
+    {
+      "gpu_uuid": "GPU-f10e19ce-b640-8dd6-8688-114083536655",
+      "pid": 260549,
+      "memory_mib": 20528
+    },
+    {
+      "gpu_uuid": "GPU-bd05b2c9-bf9f-2830-0da7-b1ca0af2bfed",
+      "pid": 260550,
+      "memory_mib": 20528
+    }
+  ],
+  "fallbacks": [
+    {
+      "backend": "FLASHINFER",
+      "kv": "fp8",
+      "context": 262144,
+      "failure": "memory",
+      "log": "/mnt/2tb_ssd/gguf_models/llama-swap-migration/verified-vllm-FLASHINFER-fp8-262144.log"
+    },
+    {
+      "backend": "FLASHINFER",
+      "kv": "auto",
+      "context": 262144,
+      "failure": "memory",
+      "log": "/mnt/2tb_ssd/gguf_models/llama-swap-migration/verified-vllm-FLASHINFER-auto-262144.log"
+    },
+    {
+      "backend": "FLASHINFER",
+      "kv": "auto",
+      "context": 131072,
+      "failure": "memory",
+      "log": "/mnt/2tb_ssd/gguf_models/llama-swap-migration/verified-vllm-FLASHINFER-auto-131072.log"
+    }
+  ]
+}

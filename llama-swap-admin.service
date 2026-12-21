@@ -1,0 +1,29 @@
+[Unit]
+Description=llama-swap model management
+After=network.target llama-swap.service
+Wants=llama-swap.service
+RequiresMountsFor=/mnt/2tb_ssd/gguf_models
+
+[Service]
+Type=simple
+User=llama-swap-admin
+Group=llama-swap-admin
+WorkingDirectory=/opt/llama-swap-admin
+Environment="LLAMA_ADMIN_PANEL_HOSTS=10.10.10.10,10.10.10.11,100.101.152.12,sisyphos,sisyphos.tail0ecdf6.ts.net"
+Environment="LLAMA_ADMIN_LAN_NETWORKS=10.10.10.0/24"
+Environment="PYTHONDONTWRITEBYTECODE=1"
+ExecStart=/opt/llama-swap-admin/venv/bin/uvicorn app:app --host 0.0.0.0 --port 11435 --no-proxy-headers
+Restart=on-failure
+RestartSec=3s
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=/etc/llama-swap
+StateDirectory=llama-swap-admin
+StateDirectoryMode=0750
+Environment="HF_HOME=/var/lib/llama-swap-admin/huggingface-cache"
+ReadWritePaths=/mnt/2tb_ssd/gguf_models/huggingface
+UMask=0027
+
+[Install]
+WantedBy=multi-user.target

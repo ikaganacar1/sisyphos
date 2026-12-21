@@ -1,0 +1,5 @@
+fastapi==0.141.0
+uvicorn==0.42.0
+httpx==0.28.1
+ruamel.yaml==0.18.16
+huggingface_hub[hf_xet]==2.2.0
