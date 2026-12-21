@@ -2704,7 +2704,10 @@ async def require_model(state, name: str | None) -> None:
 
 @router.get("/conversations")
 async def list_conversations(cursor: str | None = None, state=Depends(app_state), _=Depends(current_device)):
-    items, next_cursor = state.store.list_conversations(cursor)
+    try:
+        items, next_cursor = state.store.list_conversations(cursor)
+    except ValueError as exc:
+        raise ApiError(400, "invalid_cursor", "Sayfa imleci geçersiz.") from exc
     return {"items": [conversation_view(c) for c in items], "next_cursor": next_cursor}
 
 
@@ -2718,6 +2721,10 @@ async def create_conversation(body: ConversationIn, state=Depends(app_state), _=
 async def get_conversation(conversation_id: str, before: str | None = None, state=Depends(app_state),
                      _=Depends(current_device)):
     conversation = existing(state, conversation_id)
+    if before is not None:
+        anchor = state.store.get_message(before)
+        if anchor is None or anchor["conversation_id"] != conversation_id:
+            raise ApiError(404, "message_not_found", "Mesaj bulunamadı.")
     messages = state.store.list_messages(conversation_id, before=before, limit=PAGE + 1)
     has_more = len(messages) > PAGE
     return {"conversation": conversation_view(conversation),
@@ -2957,6 +2964,15 @@ def test_validation_errors_use_the_envelope(client, device):
     assert response.json() == {"error": {"code": "invalid_request", "message": "İstek geçersiz."}}
 
 
+def test_bad_cursor_and_unknown_before(client, device):
+    headers = device["headers"]
+    conversation = new_conversation(client, headers)
+    bad_cursor = client.get("/api/v1/conversations?cursor=no-separator", headers=headers)
+    assert bad_cursor.status_code == 400 and bad_cursor.json()["error"]["code"] == "invalid_cursor"
+    unknown = client.get(f"/api/v1/conversations/{conversation['id']}?before=NOPE", headers=headers)
+    assert unknown.status_code == 404 and unknown.json()["error"]["code"] == "message_not_found"
+
+
 def test_unknown_route_uses_the_envelope(client, device):
     response = client.get("/api/v1/nope", headers=device["headers"])
     assert response.status_code == 404 and response.json()["error"]["code"] == "not_found"
@@ -2980,7 +2996,7 @@ def test_purge_removes_file_and_row(ctx, tmp_path):
 - [ ] **Step 5: Run the tests**
 
 Run: `.venv/bin/pytest tests/test_api_basics.py -q`
-Expected: `7 passed`
+Expected: `8 passed`
 
 - [ ] **Step 6: Run the whole suite**
 
@@ -4306,3 +4322,13 @@ Expected: the header shows `sandbox: read-only`. Exit 0.
 - [ ] **Step 2: Triage the findings with Kağan**
 
 Present each finding with your own position (accept / reject + why). Fix accepted ones with TDD in follow-up commits. The API contract freezes after this step, and P2 (search) and P3 (Android) start from it.
+
+---
+
+## Amendments after implementation review
+
+Tasks 1–11 were reviewed after implementation. These fixes landed as separate commits and are not repeated in the task text above:
+
+- `store.py`: `transaction()` survives a failing COMMIT and nests (inner calls join the outer one); alert open/resolve run in a transaction, with a partial unique index on open alerts; a revoked device's name can be reused (partial unique index); `messages` has `seq INTEGER PRIMARY KEY` so order survives VACUUM; `before` is scoped to its conversation; a malformed cursor raises `ValueError`; `event_bounds` reads under one lock.
+- `upstream.py`: an HTTP error after the stream opened is `stream_interrupted`; non-dict JSON chunks are skipped.
+- P1b follow-up: any local process can reach `127.0.0.1:11450` and present a copied certificate PEM. Consider a shared-secret header that only Nginx sends, or a unix socket.
