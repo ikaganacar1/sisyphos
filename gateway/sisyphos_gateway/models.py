@@ -1,8 +1,10 @@
 """Model capability registry, model DTOs and the loading-stage relay (spec §6)."""
 
 import asyncio
+import copy
+import json
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import yaml
@@ -30,6 +32,18 @@ class Capabilities:
     default_text: str
     default_vision: str | None
     vision: dict[str, bool]  # vision-capable model -> verified with a real photo on this server
+    quick: dict[str, dict] = field(default_factory=dict)  # model -> extra payload keys for short, no-thinking calls
+
+    def quick_options(self, name: str) -> dict:
+        """Payload keys that make `name` answer briefly without thinking (a copy; {} for unknown models)."""
+        return copy.deepcopy(self.quick.get(name, {}))
+
+
+def _quick_options(name: str, value) -> dict:
+    if not isinstance(value, dict):
+        raise ValueError(f"models.{name}.quick must be a mapping")
+    json.dumps(value)  # must be usable in a request body
+    return value
 
 
 def load_capabilities(path: Path) -> Capabilities:
@@ -37,7 +51,10 @@ def load_capabilities(path: Path) -> Capabilities:
     entries = data.get("models") or {}
     vision = {name: bool(entry.get("verified", False))
               for name, entry in entries.items() if entry and entry.get("vision")}
-    return Capabilities(default_text=data["default_text"], default_vision=data.get("default_vision"), vision=vision)
+    quick = {name: _quick_options(name, entry["quick"])
+             for name, entry in entries.items() if entry and "quick" in entry}
+    return Capabilities(default_text=data["default_text"], default_vision=data.get("default_vision"), vision=vision,
+                        quick=quick)
 
 
 class ModelCatalog:
