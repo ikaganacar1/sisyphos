@@ -63,6 +63,11 @@ class UploadSizeLimit:
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http" or scope["method"] != "POST" or scope["path"] != UPLOADS_PATH:
             return await self.app(scope, receive, send)
+        headers = {key.decode("latin-1").lower(): value.decode("latin-1") for key, value in scope["headers"]}
+        if headers.get("x-client-verify") != "SUCCESS" or not headers.get("x-client-cert"):
+            denied = JSONResponse(ApiError(401, "unauthorized", "İstemci sertifikası doğrulanmadı.").body(),
+                                  status_code=401)
+            return await denied(scope, receive, send)
         refusal = JSONResponse({"error": {"code": "too_large",
                                           "message": f"Dosya {self.max_mib} MiB sınırını aşıyor."}}, status_code=413)
         declared = dict(scope["headers"]).get(b"content-length", b"")

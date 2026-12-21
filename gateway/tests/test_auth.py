@@ -84,3 +84,23 @@ def test_missing_or_unknown_fingerprint_counts_as_revoked(setup):
     _, auth, _ = setup
     assert auth.is_revoked(None) is True
     assert auth.is_revoked("00" * 32) is True
+
+
+def test_cache_is_bounded(tmp_path):
+    store = Store(tmp_path / "db.sqlite")
+    now = [0.0]
+    auth = DeviceAuth(store, cache_seconds=5, clock=lambda: now[0])
+    for index in range(300):
+        auth._device(f"{index:064x}")
+    now[0] = 10.0  # everything cached so far has expired
+    auth._device("f" * 64)
+    assert len(auth._cache) <= 256
+    assert "f" * 64 in auth._cache
+
+
+def test_cache_is_cleared_when_nothing_has_expired(tmp_path):
+    store = Store(tmp_path / "db.sqlite")
+    auth = DeviceAuth(store, cache_seconds=1000, clock=lambda: 0.0)
+    for index in range(1000):
+        auth._device(f"{index:064x}")
+    assert len(auth._cache) <= 256

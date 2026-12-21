@@ -19,6 +19,9 @@ def fingerprint_from_header(value: str | None) -> str | None:
     return certificate.fingerprint(hashes.SHA256()).hex()
 
 
+CACHE_LIMIT = 256
+
+
 class DeviceAuth:
     def __init__(self, store, cache_seconds: float = 5.0, clock=time.monotonic):
         self._store = store
@@ -32,6 +35,10 @@ class DeviceAuth:
         if hit and hit[0] > now:
             return hit[1]
         device = self._store.device_by_fingerprint(fingerprint)
+        if len(self._cache) > CACHE_LIMIT:
+            self._cache = {key: entry for key, entry in self._cache.items() if entry[0] > now}
+            if len(self._cache) > CACHE_LIMIT:
+                self._cache.clear()
         self._cache[fingerprint] = (now + self._cache_seconds, device)
         return device
 

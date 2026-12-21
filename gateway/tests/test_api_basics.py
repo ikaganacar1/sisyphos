@@ -11,6 +11,13 @@ def test_hello_requires_a_paired_device(client):
 def test_hello(client, device):
     body = client.get("/api/v1/hello", headers=device["headers"]).json()
     assert (body["device"], body["protocol"]) == ("test-phone", 1)
+    assert body["latest_seq"] == client.app.state.ctx.store.event_bounds()[1]
+
+
+def test_hello_latest_seq_follows_the_event_log(client, device, ctx):
+    before = client.get("/api/v1/hello", headers=device["headers"]).json()["latest_seq"]
+    ctx.bus.publish("model.state", {"name": "x", "state": "ready"})
+    assert client.get("/api/v1/hello", headers=device["headers"]).json()["latest_seq"] == before + 1
 
 
 def test_conversation_crud(client, device):

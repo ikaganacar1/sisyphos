@@ -1,12 +1,26 @@
 """The only client of the panel/gateway on 127.0.0.1:11435 (spec §3, §6)."""
 
 import json
+import logging
 from collections.abc import AsyncIterator
 
 import httpx
 
-UNREACHABLE = "Sisyphos paneline (11435) ulaşılamıyor."
-STATE_ALIASES = {"running": "ready"}
+LOG = logging.getLogger(__name__)
+
+# One vocabulary for REST and `model.state` events: queued | loading | ready | unloading | unloaded | failed.
+STATE_ALIASES = {"running": "ready", "starting": "loading", "stopping": "unloading",
+                 "stopped": "unloaded", "shutdown": "unloaded"}
+# The phone only ever sees these; raw panel/llama-swap text is logged, never forwarded.
+MESSAGES = {
+    "upstream_unreachable": "Model sunucusuna ulaşılamıyor.",
+    "upstream_timeout": "Model sunucusu zamanında yanıt vermedi.",
+    "upstream_busy": "Model sunucusu şu an dolu.",
+    "model_error": "Model bir hata döndürdü.",
+    "upstream_error": "Model sunucusundan beklenmeyen bir yanıt geldi.",
+    "model_action_failed": "Model işlemi tamamlanamadı.",
+    "stream_interrupted": "Model akışı yarıda kesildi.",
+}
 
 
 # The panel's load call blocks until the model is healthy; a big model takes well over 15 minutes.
@@ -26,27 +40,20 @@ def state_value(value) -> str:
     return STATE_ALIASES.get(state, state)
 
 
-def error_message(text: str) -> str:
-    try:
-        data = json.loads(text)
-    except ValueError:
-        return text[:500]
-    if isinstance(data, dict):
-        error = data.get("error")
-        if isinstance(error, dict) and error.get("message"):
-            return str(error["message"])[:500]
-        if data.get("detail"):
-            return str(data["detail"])[:500]
-    return text[:500]
+def fail(code: str, raw: str = "", status: int | None = None) -> UpstreamError:
+    """UpstreamError with the fixed message of `code`; the raw upstream text only goes to the log."""
+    if raw:
+        LOG.warning("upstream %s (status %s): %s", code, status, raw[:500])
+    return UpstreamError(code, MESSAGES[code], status)
 
 
 def classify(status: int, headers, text: str) -> UpstreamError:
     """Only the panel's own pool-full answer (503 + Retry-After) is worth retrying."""
     if status == 503 and headers.get("retry-after"):
-        return UpstreamError("upstream_busy", "Model sunucusu dolu.", status)
+        return fail("upstream_busy", text, status)
     if status == 504:
-        return UpstreamError("upstream_timeout", "Model sunucusu zaman aşımına uğradı.", status)
-    return UpstreamError("model_error", error_message(text), status)
+        return fail("upstream_timeout", text, status)
+    return fail("model_error", text, status)
 
 
 class Upstream:
@@ -63,13 +70,13 @@ class Upstream:
         try:
             response = await self._client.get(path, params=params, timeout=10)
         except httpx.HTTPError as exc:
-            raise UpstreamError("upstream_unreachable", UNREACHABLE) from exc
+            raise fail("upstream_unreachable", str(exc)) from exc
         if response.status_code >= 400:
-            raise UpstreamError("upstream_error", error_message(response.text), response.status_code)
+            raise fail("upstream_error", response.text, response.status_code)
         try:
             return response.json()
         except ValueError as exc:
-            raise UpstreamError("upstream_error", f"{path} geçersiz yanıt verdi.") from exc
+            raise fail("upstream_error", f"{path}: invalid JSON") from exc
 
     async def status(self) -> dict[str, str]:
         data = await self._get_json("/api/status")
@@ -94,9 +101,9 @@ class Upstream:
             response = await self._client.post(f"/api/models/{action}", json={"model": model},
                                                headers=self.ADMIN_HEADERS, timeout=MODEL_ACTION_TIMEOUT)
         except httpx.HTTPError as exc:
-            raise UpstreamError("upstream_unreachable", UNREACHABLE) from exc
+            raise fail("upstream_unreachable", str(exc)) from exc
         if response.status_code >= 400:
-            raise UpstreamError("model_action_failed", error_message(response.text), response.status_code)
+            raise fail("model_action_failed", response.text, response.status_code)
 
     async def chat_stream(self, payload: dict, info: dict) -> AsyncIterator[str]:
         """Yield the answer's content pieces of a streamed chat completion.
@@ -131,7 +138,7 @@ class Upstream:
                     if chunk.get("error"):
                         error = chunk["error"]
                         message = error.get("message", error) if isinstance(error, dict) else error
-                        raise UpstreamError("model_error", str(message)[:500])
+                        raise fail("model_error", str(message))
                     if chunk.get("usage"):
                         info["usage"] = chunk["usage"]
                     for choice in chunk.get("choices") or []:
@@ -145,11 +152,11 @@ class Upstream:
                             yield delta["content"]
         except httpx.TimeoutException as exc:
             if opened:
-                raise UpstreamError("stream_interrupted", "Model akışı yarıda kesildi.") from exc
-            raise UpstreamError("upstream_timeout", "Model sunucusu zaman aşımına uğradı.") from exc
+                raise fail("stream_interrupted", str(exc)) from exc
+            raise fail("upstream_timeout", str(exc)) from exc
         except httpx.HTTPError as exc:
             if opened:
-                raise UpstreamError("stream_interrupted", "Model akışı yarıda kesildi.") from exc
-            raise UpstreamError("upstream_unreachable", UNREACHABLE) from exc
+                raise fail("stream_interrupted", str(exc)) from exc
+            raise fail("upstream_unreachable", str(exc)) from exc
         if not finished:
-            raise UpstreamError("stream_interrupted", "Model akışı yarıda kesildi.")
+            raise fail("stream_interrupted")

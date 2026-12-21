@@ -139,3 +139,37 @@ def test_upload_of_another_device_cannot_be_attached(client, device, ctx):
     response = client.post(f"/api/v1/conversations/{conversation['id']}/messages", headers=headers,
                            json={"client_msg_id": "msg-0001", "text": "Selam", "attachments": [upload_id]})
     assert response.status_code == 404 and response.json()["error"]["code"] == "upload_not_found"
+
+
+def test_unauthenticated_upload_is_refused_before_the_body_is_processed(client, device, monkeypatch):
+    from sisyphos_gateway.routes import uploads as upload_routes
+    calls = []
+    monkeypatch.setattr(upload_routes, "process", lambda *a, **k: calls.append(a))
+    files = {"file": ("n.txt", b"merhaba", "text/plain")}
+    for headers in ({}, {"X-Client-Verify": "SUCCESS"}, {"X-Client-Cert": device["cert"]["header"]},
+                    {"X-Client-Verify": "FAILED:expired", "X-Client-Cert": device["cert"]["header"]}):
+        response = client.post("/api/v1/uploads", files=files, headers=headers)
+        assert response.status_code == 401
+        assert response.json()["error"]["code"] == "unauthorized"
+    assert calls == []
+
+
+@pytest.mark.anyio
+async def test_middleware_answers_401_without_reading_the_body():
+    from sisyphos_gateway.api import UploadSizeLimit
+
+    async def app(scope, receive, send):
+        raise AssertionError("must not reach the app")
+
+    async def receive():
+        raise AssertionError("body must not be read")
+
+    sent = []
+
+    async def send(message):
+        sent.append(message)
+
+    scope = {"type": "http", "method": "POST", "path": "/api/v1/uploads", "headers": [(b"content-length", b"10")]}
+    await UploadSizeLimit(app, 1024)(scope, receive, send)
+    assert sent[0]["status"] == 401
+    assert b'"unauthorized"' in sent[1]["body"]

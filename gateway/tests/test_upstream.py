@@ -1,7 +1,7 @@
 import httpx
 import pytest
 
-from sisyphos_gateway.upstream import Upstream, UpstreamError
+from sisyphos_gateway.upstream import Upstream, UpstreamError, state_value
 from tests.fake_upstream import FakeUpstream
 
 CHAT = {"model": "muse-fast", "messages": []}
@@ -71,7 +71,7 @@ async def test_503_without_retry_after_is_a_model_error(upstream, fake):
     fake.fail_with = (503, "Model başlatılıyor")
     with pytest.raises(UpstreamError) as error:
         await collect(upstream, {})
-    assert (error.value.code, error.value.message) == ("model_error", "Model başlatılıyor")
+    assert (error.value.code, error.value.message) == ("model_error", "Model bir hata döndürdü.")
 
 
 @pytest.mark.anyio
@@ -79,7 +79,7 @@ async def test_model_error_keeps_message(upstream, fake):
     fake.fail_with = (500, "CUDA out of memory")
     with pytest.raises(UpstreamError) as error:
         await collect(upstream, {})
-    assert (error.value.code, error.value.message) == ("model_error", "CUDA out of memory")
+    assert (error.value.code, error.value.message) == ("model_error", "Model bir hata döndürdü.")
 
 
 @pytest.mark.anyio
@@ -142,3 +142,102 @@ async def test_non_dict_json_lines_are_ignored():
     client = Upstream("http://panel", transport=httpx.MockTransport(handler))
     assert await collect(client, {}) == ["Hi"]
     await client.aclose()
+
+
+@pytest.mark.parametrize("raw,expected", [
+    ("running", "ready"), ("ready", "ready"), ("starting", "loading"), ("loading", "loading"),
+    ("stopping", "unloading"), ("stopped", "unloaded"), ("shutdown", "unloaded"),
+    ("unloaded", "unloaded"), ("weird", "weird")])
+def test_state_vocabulary_is_normalised(raw, expected):
+    assert state_value(raw) == expected
+    assert state_value({"value": raw}) == expected
+
+
+@pytest.mark.anyio
+async def test_status_normalises_llama_swap_words(upstream, fake):
+    fake.states.update({"muse-fast": "starting", "qwen3.8-27b": "stopping", "embedding-gemma2": "shutdown"})
+    assert await upstream.status() == {"muse-fast": "loading", "qwen3.8-27b": "unloading",
+                                       "embedding-gemma2": "unloaded"}
+
+
+LEAK = "Traceback /opt/x.py http://127.0.0.1:11345"
+
+
+@pytest.mark.anyio
+async def test_raw_upstream_text_never_reaches_the_message(upstream, fake):
+    fake.fail_with = (500, LEAK)
+    with pytest.raises(UpstreamError) as error:
+        await collect(upstream, {})
+    assert error.value.message == "Model bir hata döndürdü."
+    assert "Traceback" not in str(error.value) and "11345" not in error.value.message
+
+
+@pytest.mark.anyio
+async def test_get_error_body_is_replaced(fake):
+    def handler(request):
+        return httpx.Response(500, json={"detail": LEAK})
+
+    client = Upstream("http://panel", transport=httpx.MockTransport(handler))
+    with pytest.raises(UpstreamError) as error:
+        await client.status()
+    await client.aclose()
+    assert error.value.code == "upstream_error"
+    assert error.value.message == "Model sunucusundan beklenmeyen bir yanıt geldi."
+
+
+@pytest.mark.anyio
+async def test_model_action_error_is_replaced():
+    def handler(request):
+        return httpx.Response(500, json={"detail": LEAK})
+
+    client = Upstream("http://panel", transport=httpx.MockTransport(handler))
+    with pytest.raises(UpstreamError) as error:
+        await client.model_action("load", "x")
+    await client.aclose()
+    assert (error.value.code, error.value.message) == ("model_action_failed", "Model işlemi tamamlanamadı.")
+
+
+@pytest.mark.anyio
+async def test_in_stream_error_is_replaced():
+    body = ('data: {"error": {"message": "' + LEAK + '"}}\n\n').encode()
+
+    def handler(request):
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=body)
+
+    client = Upstream("http://panel", transport=httpx.MockTransport(handler))
+    with pytest.raises(UpstreamError) as error:
+        await collect(client, {})
+    await client.aclose()
+    assert error.value.message == "Model bir hata döndürdü."
+
+
+@pytest.mark.anyio
+async def test_fixed_messages_for_unreachable_timeout_busy():
+    def refuse(request):
+        raise httpx.ConnectError("refused " + LEAK)
+
+    def slow(request):
+        raise httpx.ReadTimeout("slow " + LEAK)
+
+    for handler, code, message in ((refuse, "upstream_unreachable", "Model sunucusuna ulaşılamıyor."),
+                                   (slow, "upstream_timeout", "Model sunucusu zamanında yanıt vermedi.")):
+        client = Upstream("http://panel", transport=httpx.MockTransport(handler))
+        with pytest.raises(UpstreamError) as error:
+            await collect(client, {})
+        await client.aclose()
+        assert (error.value.code, error.value.message) == (code, message)
+
+
+@pytest.mark.anyio
+async def test_busy_message(upstream, fake):
+    fake.busy_times = 1
+    with pytest.raises(UpstreamError) as error:
+        await collect(upstream, {})
+    assert error.value.message == "Model sunucusu şu an dolu."
+
+
+def test_raw_text_is_logged_truncated(caplog):
+    from sisyphos_gateway.upstream import classify
+    with caplog.at_level("WARNING"):
+        classify(500, httpx.Headers(), "x" * 900)
+    assert any("x" * 500 in r.getMessage() and "x" * 501 not in r.getMessage() for r in caplog.records)

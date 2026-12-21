@@ -187,3 +187,24 @@ async def test_model_action_has_a_long_timeout():
     await upstream.model_action("load", "muse-fast")
     await upstream.aclose()
     assert seen[0]["read"] == 1800 and seen[0]["connect"] == 4
+
+
+def test_models_report_state_in_the_event_vocabulary(client, device, fake):
+    fake.states["qwen3.8-27b"] = "starting"
+    fake.states["muse-fast"] = "stopping"
+    body = client.get("/api/v1/models", headers=device["headers"]).json()
+    items = body["items"] if isinstance(body, dict) else body
+    states = {m["name"]: m["state"] for m in items}
+    assert states["qwen3.8-27b"] == "loading" and states["muse-fast"] == "unloading"
+
+
+def test_monitor_snapshot_before_the_first_tick(client, device):
+    response = client.get("/api/v1/monitor/snapshot", headers=device["headers"])
+    assert response.status_code == 200 and response.json()["sampled_at"] is None
+
+
+def test_rest_502_never_carries_raw_upstream_text(client, device, fake):
+    fake.online = False
+    response = client.get("/api/v1/models", headers=device["headers"])
+    assert response.status_code == 502
+    assert "llama-swap" not in response.text
