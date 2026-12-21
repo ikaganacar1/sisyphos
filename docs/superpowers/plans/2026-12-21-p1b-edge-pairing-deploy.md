@@ -33,7 +33,7 @@ Measured on the server on 2026-12-21 (read-only):
 | D1 | **A separate nginx instance**, `sisyphos-edge.service` with `/etc/sisyphos/edge/nginx.conf`. The system `nginx.service` stays disabled and untouched. | Enabling the system nginx would also bring up the two old sites on `:80` and `:3000`. A separate instance changes nothing else on the host and rolls back cleanly. |
 | D2 | **nginx → gateway over a unix socket**, `/run/sisyphos-gateway/gateway.sock`. Its directory is `0750 sisyphos:sisyphos`, and nginx workers run as `user www-data sisyphos;`. The gateway stops listening on `127.0.0.1:11450` in production; dev keeps TCP. | This closes the P1a follow-up: any local process, or a Docker container on the host network, could reach `127.0.0.1:11450` and forge `X-Client-Cert`. The directory permission is what protects the socket, because uvicorn makes the socket itself `0666`. |
 | D3 | **Signer and listener are separate processes.** The root `sisyphos-pair add` holds the CA key, sets `RLIMIT_CORE=0`, and never parses network input or opens the database. It issues a 10-minute enrollment certificate and `exec`s `python -m sisyphos_gateway.enroll worker` as `sisyphos` (`Popen(user=, group=, extra_groups=[])`); the two talk in JSON lines over pipes. The worker does TLS, HTTP and the database write, and holds neither the CA key nor the nginx key. The signer validates every forwarded CSR again, asks the owner, re-checks the deadline before signing, and kills the worker at the deadline. | A bug in the HTTP or TLS path cannot reach the CA key, and the gateway's user cannot ptrace a root process. The database is written by its owner, so no root-owned SQLite journal is left behind. A silent client cannot stretch the window, because the signer's deadline is absolute (Astra, P1b plan review 1 and 3). |
-| D4 | **Installed snapshot:** `/opt/sisyphos-gateway/venv`, built from `gateway/requirements.lock` (the tested versions) plus the package itself without dependencies. `capabilities.yaml` is copied to `/etc/sisyphos/`. Upgrading means running the install script again. | The service does not run from the working tree, so a half-edited checkout cannot break production. |
+| D4 | **Installed snapshot:** a release venv under `/opt/sisyphos-gateway/releases/<sha>`, reached through `/opt/sisyphos-gateway/current` (D10). It is built from `gateway/requirements.lock` (the tested versions) plus the package itself without dependencies. `capabilities.yaml` is copied to `/etc/sisyphos/`. Upgrading means running the install script again. | The service does not run from the working tree, so a half-edited checkout cannot break production. |
 | D5 | **Both TLS endpoints present a full chain ending in the device CA.** nginx uses `server.crt + device-ca.crt`; the enrollment listener uses its 10-minute certificate plus the CA. The listener also serves `GET /ca`. The client accepts the CA only if `sha256(DER) == ca_sha256` from the QR code, then verifies the server certificate and its IP SAN normally. | The phone has no CA before pairing. The QR pin makes the first, unverified read safe. |
 | D6 | **Body limits:** `client_max_body_size 21m` on `/api/v1/uploads`, `1m` everywhere else. | The gateway's upload limit is 20 MiB plus multipart overhead. The P1a follow-up named about 21 MB; the spec's 25 m was looser than needed. |
 | D7 | **Root steps** (Tasks 9–11) are typed by Kağan in the Terminal panel. Claude prepares each command and verifies the result read-only. No agent ever uses sudo. | This is the user's standing rule. |
@@ -747,8 +747,10 @@ def test_unknown_paths_and_oversized_bodies(ca, tmp_path):
     assert connection.getresponse().status == 404
     connection.close()
     connection = http.client.HTTPSConnection(host, port, context=context, timeout=5)
-    connection.request("POST", "/enroll", body=b"{" + b" " * 20000 + b"}",
-                       headers={"Content-Type": "application/json"})
+    connection.putrequest("POST", "/enroll")
+    connection.putheader("Content-Type", "application/json")
+    connection.putheader("Content-Length", str(enroll.MAX_BODY_BYTES + 1))
+    connection.endheaders()  # no body: the listener must refuse on the header alone, and an unread body would reset
     assert connection.getresponse().status == 413
     connection.close()
     server.closed = True
@@ -1255,6 +1257,22 @@ def test_the_window_is_a_hard_limit(setup):
     assert outcome["ok"] is False and time.monotonic() - started < 4
 
 
+def test_the_worker_starts_isolated_from_the_callers_directory_and_environment(setup, monkeypatch):
+    seen, real = {}, pair.subprocess.Popen
+
+    def spy(args, **kwargs):
+        seen.update(args=args, **kwargs)
+        return real(args, **kwargs)
+
+    monkeypatch.setattr(pair.subprocess, "Popen", spy)
+    monkeypatch.setenv("PYTHONPATH", "/tmp/evil")
+    monkeypatch.setenv("OPENSSL_CONF", "/tmp/evil.cnf")
+    thread, outcome, payload, ready = add_in_thread(setup, window=1.0)
+    thread.join(10)
+    assert seen["args"][1:4] == ["-I", "-m", "sisyphos_gateway.enroll"] and seen["cwd"] == "/"
+    assert set(seen["env"]) == {"PATH", "LC_ALL"}
+
+
 def test_the_parent_does_not_trust_the_workers_csr_check(setup):
     answer = pair.answer_csr({"type": "csr", "csr": "garbage"}, name="pixel", ca_key=setup["ca_key"],
                              ca_cert=setup["ca_cert"], deadline=time.monotonic() + 10,
@@ -1454,7 +1472,10 @@ def run_add(*, name: str, ca_key, ca_cert, enroll_ip: str, db: Path, public: str
     enroll_key, enroll_cert = pki.issue_enroll_cert(ca_key, ca_cert, enroll_ip)
     token = secrets.token_urlsafe(32)
     identity = {"user": worker_user, "group": worker_user, "extra_groups": []} if worker_user else {}
-    child = subprocess.Popen([sys.executable, "-m", "sisyphos_gateway.enroll", "worker"], stdin=subprocess.PIPE,
+    # -I, cwd="/" and a minimal environment: the caller's directory, PYTHON* and OPENSSL_* variables never reach the
+    # worker's imports or its TLS library.
+    child = subprocess.Popen([sys.executable, "-I", "-m", "sisyphos_gateway.enroll", "worker"], cwd="/",
+                             env={"PATH": os.defpath, "LC_ALL": "C.UTF-8"}, stdin=subprocess.PIPE,
                              stdout=subprocess.PIPE, bufsize=0, close_fds=True, **identity)
     channel = Channel(child.stdout.fileno(), child.stdin.fileno())
     try:
@@ -1821,13 +1842,13 @@ git commit -m "deploy: edge nginx template with mTLS, header overwrite per locat
 **Files:**
 - Test: `gateway/tests/test_edge.py`
 
-This is spec §12 "Nginx (host integration)", run without root.
-
-A unix socket path must fit in 108 bytes (`sun_path`). nginx refuses a longer one with "too long path in the unix domain socket", and so does `bind()`. pytest's default temporary directories (`/tmp/pytest-of-<user>/…`) are short enough. If a run uses a long `--basetemp`, create the socket directory with `tempfile.mkdtemp(dir="/tmp")` instead. Production uses `/run/sisyphos-gateway/gateway.sock`. It starts:
+This is spec §12 "Nginx (host integration)", run without root. The test starts:
 - the gateway app on a unix socket, with the in-process fake upstream;
 - the rendered template in nginx on a free loopback port.
 
 Then it drives the stack over TLS.
+
+A unix socket path must fit in 108 bytes (`sun_path`). nginx refuses a longer one with "too long path in the unix domain socket", and so does `bind()`. pytest's default temporary directories (`/tmp/pytest-of-<user>/…`) are short enough. If a run uses a long `--basetemp`, create the socket directory with `tempfile.mkdtemp(dir="/tmp")` instead. Production uses `/run/sisyphos-gateway/gateway.sock`.
 
 - [ ] **Step 1: Write the test**
 
@@ -2379,12 +2400,14 @@ git commit -m "deploy: locked releases, hardened gateway and edge units, install
 
 ### Task 9: Root install (Kağan, Terminal panel)
 
+> **Amended (night of 2026-12-21):** Kağan granted Claude sudo for the night, so Claude ran Tasks 9-11 itself.
+
 Claude writes `deploy/host.env` from Kağan's public IP. The file is git-ignored; `git status` must not show it. Claude also prepares each command below. Kağan runs them in the Terminal panel and types the sudo password there.
 
 - [ ] **Step 1: Install**
 
 ```bash
-cd /mnt/2tb_ssd/sisyphos && sudo deploy/install-gateway.sh
+cd /mnt/2tb_ssd/sisyphos && sudo deploy/install-gateway.sh "$(git rev-parse HEAD)"
 ```
 
 Expected:
@@ -2533,6 +2556,69 @@ The panel and `:11435` are never touched, so they keep working throughout.
   9. one error boundary for CSR parsing (Task 2);
   10. locked, per-release installs with `pip check` (D10).
 - **Template checked with `nginx -t`** without root, against the spike certificates. This found the 108-byte `sun_path` limit, now noted in Task 6.
+
+## Amendments (Task 8 reviews)
+
+Sonnet and Astra each reviewed Tasks 1-7 independently and then re-checked the fixes. Fixed in `8c28fdd` (batch A),
+`fafdbfd` (batch B) and `ec21549` (batch C):
+
+- **Install script.** Root no longer runs git in the checkout: a `core.fsmonitor` command ran as root under the
+  forced `safe.directory`, which a probe confirmed. Every git command runs as the checkout's owner with a clean
+  environment. The script installs exactly the named 40-hex commit and refuses to run if it differs from its
+  committed copy. The export is unpacked into a root-owned directory and refused if it holds links or special files.
+- **Locking and release venv.** The lock moved from world-writable `/run/lock` to `/run/sisyphos-install.lock`.
+  `requirements.lock` is hash-pinned (`--only-binary=:all: --require-hashes`), and the package itself is installed
+  `--no-deps --no-index`.
+- **Staging and rollback.** The edge configuration is rendered and checked with `nginx -t` before anything live
+  changes. `host.env.new` is created under umask 077. A rollback bundle (release name, configuration, units,
+  logrotate) is replaced only when switching to a different release; it replaces the `*.prev` files.
+- **PKI.** `init_pki` and `renew_server_cert` are atomic with fsync, `verify_pki` checks validity dates, and
+  `renew-server` can repair the server set. Device names use `fullmatch`.
+- **Enrollment.** The worker starts with `-I`, cwd `/` and a minimal environment. Each request has a budget, so a
+  slow client cannot hold the one-shot listener. Responses are capped at 64 KiB, and the client checks the returned
+  chain against the pinned CA.
+- **Signer.** The protocol is a strict state machine. The listener address the worker reports must equal the
+  configured enrollment address and port. A deeply nested message is a protocol violation. If the signer sent a
+  chain but got no `done` back, it warns that the enrollment state is uncertain and to check with `sisyphos-pair
+  list`. The approval prompt flushes type-ahead.
+- **nginx.** Every error the edge itself generates is a JSON error. WebSocket and per-IP connection limits are set,
+  plus `client_header_timeout`. Logs are rotated.
+
+**Accepted risks:**
+- The checkout's owner (`ika`, a sudoer) is root-equivalent; a compromised owner account is out of scope. The script's
+  self-check only catches accidental local edits.
+- An attacker on the LAN can end a pairing window early with five bad tokens, or keep the one-shot listener busy.
+  Pairing is then retried; no secret is exposed.
+- A TLS handshake flood against `:25565` before client authentication is limited only by nginx's connection limits.
+- There is no `pending` device state. A device whose chain was sent but whose `done` never arrived may be active; the
+  signer's warning says to check it.
+
+## Live results (Tasks 9-11, night of 2026-12-21)
+
+- **Install:** `install-gateway.sh e809b7b` ran cleanly; the PKI was created and the CA's sha256 starts `09ce233e`.
+  `systemd-analyze security sisyphos-gateway` gives 3.0 (OK).
+- **Socket and listener:** the socket directory is `sisyphos:sisyphos 750`. `ika` cannot reach the socket, and
+  nothing listens on TCP 11450.
+- **Cutover:** `dede-konak` was stopped with restart policy `no`, and ufw allows 25567 from 10.10.10.0/24.
+  `sisyphos-edge` listens on 0.0.0.0:25565, with workers running as `www-data:sisyphos`.
+- **Edge without a client certificate:** 400 from the LAN and through the public IP (hairpin). TLS 1.2 is refused
+  with a protocol alert.
+- **Pairing over a real pty:** the payload was shown, the approval question appeared, the chain was signed, and the
+  client wrote the key and certificate.
+  - A piped (non-tty) stdout delays the QR until exit because of block buffering. This does not affect the
+    terminal; follow-up: `flush=True` in `show_qr`.
+  - A second `add` while a window is open reports "Eşleştirme dinleyicisi başlamadı." Follow-up: a clearer
+    `port_busy` message.
+- **Over the LAN and the public IP:**
+  - `/hello` returns 200.
+  - The edge 404 is JSON `not_found`, and the gateway 404 is JSON.
+  - A 2 MiB body is rejected with 413 `too_large`.
+  - A PATCH produces `conversation.updated` on the WebSocket.
+- **Cold load of muse-fast:**
+  - Event order: `queued` → `loading_model` → `model.state loading` → 10 `model.loading` stages →
+    `model.state ready` → `generating` → `done`.
+  - Timing: the model was ready at 68 s, and the first token came at 69.9 s.
+- **Revocation:** `revoke smoke` makes the next request answer 403 `device_revoked`.
 
 ## Self-review
 

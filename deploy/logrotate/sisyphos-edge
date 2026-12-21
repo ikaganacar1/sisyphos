@@ -1,0 +1,12 @@
+/var/log/sisyphos-edge/*.log {
+    weekly
+    rotate 8
+    compress
+    delaycompress
+    missingok
+    notifempty
+    sharedscripts
+    postrotate
+        [ -s /run/sisyphos-edge/edge.pid ] && kill -USR1 "$(cat /run/sisyphos-edge/edge.pid)" || true
+    endscript
+}

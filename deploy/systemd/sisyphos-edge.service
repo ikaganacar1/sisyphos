@@ -1,0 +1,26 @@
+[Unit]
+Description=Sisyphos edge: nginx with mTLS on :25565 in front of sisyphos-gateway (spec §3)
+After=network-online.target sisyphos-gateway.service
+Wants=network-online.target
+
+[Service]
+Type=forking
+PIDFile=/run/sisyphos-edge/edge.pid
+RuntimeDirectory=sisyphos-edge
+RuntimeDirectoryMode=0755
+LogsDirectory=sisyphos-edge
+ExecStartPre=/usr/sbin/nginx -t -q -e /var/log/sisyphos-edge/error.log -c /etc/sisyphos/edge/nginx.conf
+ExecStart=/usr/sbin/nginx -e /var/log/sisyphos-edge/error.log -c /etc/sisyphos/edge/nginx.conf
+ExecReload=/usr/sbin/nginx -e /var/log/sisyphos-edge/error.log -c /etc/sisyphos/edge/nginx.conf -s reload
+KillMode=mixed
+KillSignal=SIGQUIT
+TimeoutStopSec=10
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=full
+
+[Install]
+WantedBy=multi-user.target
