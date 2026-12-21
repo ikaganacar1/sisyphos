@@ -90,9 +90,10 @@ def ask(prompt: str, timeout: float, stream=None) -> bool:
 def show_qr(payload: dict, with_json: bool = False) -> None:
     text = json.dumps(payload, separators=(",", ":"))
     segno.make(text, error="m").terminal(compact=True)
+    sys.stdout.flush()  # a piped stdout is block-buffered: the owner must see the QR before the window runs
     if with_json:
-        print("QR içeriği (yalnız test için, kimseyle paylaşmayın):", text)
-    print(f"{int(WINDOW_SECONDS)} sn içinde telefonla, ev Wi-Fi'sinden okutun.")
+        print("QR içeriği (yalnız test için, kimseyle paylaşmayın):", text, flush=True)
+    print(f"{int(WINDOW_SECONDS)} sn içinde telefonla, ev Wi-Fi'sinden okutun.", flush=True)
 
 
 def key_summary(csr) -> str:
@@ -118,6 +119,7 @@ def answer_csr(message: dict, *, name: str, ca_key, ca_cert, deadline: float, ap
 WORKER_ERRORS = {
     "name_active": "'{name}' adında etkin bir cihaz var. Önce iptal edin: sisyphos-pair revoke {name}",
     "store_failed": "Cihaz veritabanına kaydedilemedi.",
+    "port_busy": f"Eşleştirme portu ({ENROLL_PORT}) meşgul: başka bir eşleştirme penceresi açık olabilir.",
 }
 UNKNOWN_WORKER_ERROR = "Dinleyici bir hata bildirdi."
 BROKEN_CHANNEL = "Dinleyiciyle iletişim bozuldu; eşleştirme durduruldu."

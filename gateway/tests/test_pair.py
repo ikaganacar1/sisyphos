@@ -1,5 +1,6 @@
 import json
 import os
+import socket
 import sys
 import threading
 import time
@@ -233,6 +234,33 @@ def test_a_fixed_port_must_be_the_announced_port(setup, monkeypatch, capsys):
                       announce=lambda payload: pytest.fail("must not announce"),
                       approve_prompt=lambda prompt, timeout: True)
     assert ok is False and "iletişim bozuldu" in capsys.readouterr().err
+
+
+def test_a_busy_enrollment_port_is_explained(setup, capsys):
+    with socket.socket() as holder:
+        holder.bind(("127.0.0.1", 0))
+        holder.listen()
+        ok = pair.run_add(name="pixel", ca_key=setup["ca_key"], ca_cert=setup["ca_cert"], enroll_ip="127.0.0.1",
+                          port=holder.getsockname()[1], db=setup["db"], public="p", lan="l", window=5.0,
+                          announce=lambda payload: pytest.fail("must not announce"),
+                          approve_prompt=lambda prompt, timeout: True)
+    assert ok is False
+    assert "meşgul" in capsys.readouterr().err
+
+
+def test_show_qr_flushes_every_line(capsys, monkeypatch):
+    flushed = []
+
+    class Recorder:
+        def write(self, text):
+            return len(text)
+
+        def flush(self):
+            flushed.append(True)
+
+    monkeypatch.setattr(sys, "stdout", Recorder())
+    pair.show_qr({"v": 1}, with_json=True)
+    assert len(flushed) >= 3  # the QR itself, the JSON line and the instruction line
 
 
 def _valid_csr_pem() -> str:

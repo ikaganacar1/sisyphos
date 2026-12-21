@@ -5,6 +5,7 @@
 """
 
 import argparse
+import errno
 import hmac
 import http.client
 import json
@@ -288,8 +289,14 @@ def worker(channel: Channel) -> int:
                 return None
             return chain
 
-        server = EnrollServer(parse_address(settings["bind"]), context, settings["token"], approve,
-                              ca_pem=settings["ca"].encode(), window_s=float(settings["window"]))
+        try:
+            server = EnrollServer(parse_address(settings["bind"]), context, settings["token"], approve,
+                                  ca_pem=settings["ca"].encode(), window_s=float(settings["window"]))
+        except OSError as error:
+            if error.errno != errno.EADDRINUSE:
+                raise
+            channel.write({"type": "error", "code": "port_busy"})
+            return 1
         host, port = server.address
         channel.write({"type": "ready", "address": f"{host}:{port}"})
         enrolled = server.serve() is not None

@@ -136,11 +136,11 @@ def test_the_channel_times_out_and_detects_a_closed_peer():
     os.close(read)
 
 
-def spawn_worker(ca, tmp_path, name="phone", window=5.0):
+def spawn_worker(ca, tmp_path, name="phone", window=5.0, bind="127.0.0.1:0"):
     child = subprocess.Popen([sys.executable, "-m", "sisyphos_gateway.enroll", "worker"], stdin=subprocess.PIPE,
                              stdout=subprocess.PIPE, bufsize=0)
     channel = enroll.Channel(child.stdout.fileno(), child.stdin.fileno())
-    channel.write({"name": name, "db": str(tmp_path / "state" / "gateway.sqlite"), "bind": "127.0.0.1:0",
+    channel.write({"name": name, "db": str(tmp_path / "state" / "gateway.sqlite"), "bind": bind,
                    "token": "k" * 43, "chain": (pki.pem(ca["cert"]) + pki.pem(ca["ca"])).decode(),
                    "key": pki.key_pem(ca["enroll_key"]).decode(), "ca": pki.pem(ca["ca"]).decode(),
                    "window": window})
@@ -177,6 +177,16 @@ def test_the_worker_refuses_a_name_that_is_already_active(ca, tmp_path):
     message = channel.read(10)
     assert message == {"type": "error", "code": "name_active"}
     assert child.wait(10) != 0
+
+
+def test_the_worker_reports_a_busy_port_as_a_code(ca, tmp_path):
+    with socket.socket() as holder:
+        holder.bind(("127.0.0.1", 0))
+        holder.listen()
+        child, channel = spawn_worker(ca, tmp_path, bind=f"127.0.0.1:{holder.getsockname()[1]}")
+        message = channel.read(10)
+        assert message == {"type": "error", "code": "port_busy"}
+        assert child.wait(10) != 0
 
 
 def test_the_client_reads_the_payload_from_stdin_and_writes_a_usable_identity(ca, tmp_path):
