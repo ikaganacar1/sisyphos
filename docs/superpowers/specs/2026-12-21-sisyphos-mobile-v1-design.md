@@ -45,12 +45,13 @@ Android (Kotlin/Compose · anahtar AndroidKeyStore'da · CA'ya pinli)
   │  mTLS · REST + tek WebSocket
   │  <genel-ip>:25565   |   evde 10.10.10.10:25565
   ▼
-Nginx :25565 (host)
-  · ssl_verify_client on (Sisyphos cihaz CA'sı), TLS 1.3
-  · X-Client-Cert ve X-Client-Verify başlıklarını kendisi yazar (gelenleri siler)
-  · WebSocket upgrade · client_max_body_size 25m · limit_req
-  ▼ 127.0.0.1:11450
-sisyphos-gateway (FastAPI · sistem kullanıcısı `sisyphos` · /var/lib/sisyphos-gateway)
+sisyphos-edge :25565 (ayrı Nginx örneği · /etc/sisyphos/edge/nginx.conf · işçiler www-data:sisyphos)
+  · ssl_verify_client on (Sisyphos cihaz CA'sı), yalnız TLS 1.3
+  · X-Client-Cert ve X-Client-Verify başlıklarını kendisi yazar (gelenleri ezer)
+  · WebSocket upgrade · gövde sınırı /uploads 21m, diğerleri 1m · limit_req/limit_conn
+  · kendi ürettiği hatalar da JSON zarfında (not_found, too_large, http_error)
+  ▼ unix soketi /run/sisyphos-gateway/gateway.sock (dizin 0750 sisyphos:sisyphos)
+sisyphos-gateway (FastAPI · sistem kullanıcısı `sisyphos` · /var/lib/sisyphos-gateway · TCP dinlemez)
   ├─ auth        sertifikanın SHA-256 özeti → devices tablosu (iptal kontrolü)
   ├─ store       SQLite: sohbet, mesaj, run, upload, olay günlüğü, önbellek
   ├─ runs        üretimi bağlantıdan bağımsız yürütür, olay yayınlar
@@ -64,13 +65,13 @@ sisyphos-gateway (FastAPI · sistem kullanıcısı `sisyphos` · /var/lib/sisyph
       ▼
 11345 llama-swap → vLLM / llama.cpp
 
-sisyphos-pair (root CLI) · CA anahtarı /etc/sisyphos/pki (root 0600)
-  · eşleştirme anında 10.10.10.10:25567'de 120 sn dinler, sonra kapanır
+sisyphos-pair (root imzalayıcı) · CA anahtarı /etc/sisyphos/pki (root 0600, ağa ve veritabanına dokunmaz)
+  └─ eşleştirme işçisi (`sisyphos` kullanıcısı) · 10.10.10.10:25567'de en çok 120 sn dinler, sonra kapanır
 ```
 
 **Yetki sınırları**
 - Gateway'in `/etc/llama-swap`, systemd yönetimi, Docker soketi ve CA anahtarına erişimi yok.
-- Gateway yalnız `127.0.0.1`'e bağlanır. Kimlik başlığını yalnız Nginx yazabilir.
+- Gateway TCP portu açmaz; yalnız unix soketinde dinler. Sokete yalnız `sisyphos` grubu (Nginx işçileri) erişir, kimlik başlığını yalnız Nginx yazabilir.
 - SearXNG yalnız `127.0.0.1:8890`'da yayın yapar.
 - Okuyucu iç ağa (loopback, RFC1918, CGNAT, link-local, ULA, metadata) çıkamaz (bölüm 7.3).
 
@@ -85,11 +86,11 @@ sisyphos-pair (root CLI) · CA anahtarı /etc/sisyphos/pki (root 0600)
 
 ### 4.2 Akış
 
-1. Kağan sunucuda `sudo sisyphos-pair add --name <cihaz>` çalıştırır. CLI 32 baytlık tek kullanımlık token üretir, `10.10.10.10:25567`'de sunucu sertifikasıyla geçici bir HTTPS dinleyici açar (120 sn) ve terminale ANSI QR basar.
+1. Kağan sunucuda `sudo sisyphos-pair add --name <cihaz>` çalıştırır. Root imzalayıcı 32 baytlık tek kullanımlık token üretir ve 10 dakikalık bir eşleştirme sertifikası keser. `sisyphos` kullanıcısıyla, yalıtılmış (`python -I`, cwd `/`, en az ortam) bir işçi başlatır ve onunla borular üzerinden JSON satırlarıyla konuşur. İşçi `10.10.10.10:25567`'de TLS 1.3 dinleyiciyi açar (en çok 120 sn; 5 yanlış token pencereyi kapatır). İmzalayıcı terminale ANSI QR basar.
 2. QR içeriği: `{"v":1,"name":"<cihaz>","public":"<ip>:25565","lan":"10.10.10.10:25565","enroll":"10.10.10.10:25567","token":"…","ca_sha256":"…"}`
 3. Telefon (ev Wi-Fi'sinde) QR'ı okur. AndroidKeyStore'da EC P-256 anahtar üretir (dışa aktarılamaz, alias `sisyphos-device`). BouncyCastle ile PKCS#10 CSR oluşturur. Enroll adresine `POST /enroll {token, csr}` gönderir. Sunucu sertifikasını `ca_sha256`'ya göre doğrular.
-4. CLI token'ı kontrol eder (sabit zamanlı, tek kullanımlık, 120 sn), CSR imzasını ve anahtar türünü doğrular. Terminalde `<cihaz> · anahtar özeti … · onaylıyor musun? [e/H]` diye sorar.
-5. Onaylanırsa cihaz sertifikası üretilir (2 yıl, rastgele 128 bit seri). `devices` tablosuna `{name, cert_sha256, serial, created_at}` yazılır. Sertifika zinciri telefona döner. CLI kapanır.
+4. İşçi token'ı kontrol eder (sabit zamanlı, tek kullanımlık), CSR'ı imzalayıcıya iletir. İmzalayıcı CSR imzasını ve anahtar türünü kendisi yeniden doğrular. Önceden basılan tuşları atar ve terminalde `<cihaz> · anahtar özeti … · onaylıyor musun? [e/H]` diye sorar.
+5. Onaylanırsa cihaz sertifikası üretilir (2 yıl, rastgele 128 bit seri). `devices` tablosuna `{name, cert_sha256, serial, created_at}` yazılır. Sertifika zinciri telefona döner. CLI kapanır. Zincir gönderilip işçiden sonuç gelmezse CLI "kayıt durumu belirsiz" uyarısı verir; `sisyphos-pair list` ile bakılır, gerekirse `revoke` edilir.
 6. Telefon zinciri uygulama özel depolamasında tutar. TLS'te AndroidKeyStore'daki özel anahtar ile saklanan zinciri birleştiren özel bir `X509KeyManager` kullanılır. Güven yalnız Sisyphos CA'sınadır (sistem CA'ları kullanılmaz).
 
 **İptal:** `sudo sisyphos-pair revoke <cihaz>` `revoked_at` yazar. Gateway her HTTP isteğinde (5 sn önbellekle) ve açık WebSocket'lerde 30 sn'de bir kontrol eder, iptal edilen cihazın bağlantısını kapatır. **Liste:** `sisyphos-pair list`.
@@ -319,7 +320,7 @@ Tek modül `:app`, paketlere ayrılmış. DI elle kurulan bir `AppContainer` ile
 
 **sisyphos-pair:** Token süresi ve tek kullanım, CSR doğrulama (yanlış imza, yanlış anahtar türü), sertifika alanları, kayıt ve iptal.
 
-**Nginx (host entegrasyonu):** Betikle sertifikasız `curl` reddi, geçerli sertifikayla `/hello`, iptal edilmiş sertifikayla 403, WebSocket upgrade, gövde sınırı.
+**Nginx (host entegrasyonu):** `tests/test_edge.py` gerçek, yetkisiz bir Nginx'i şablonla soket üzerindeki gateway'in önünde çalıştırır: sertifikasız red, geçerli sertifikayla `/hello`, iptal edilmiş sertifikayla 403, WebSocket upgrade ve olay, gövde sınırı, TLS 1.2 reddi, JSON hata zarfları. Kurulumdan sonra aynı kontroller gerçek kenarda canlı yapılır (P1b Task 11).
 
 **Android:** JVM birim testleri (uç seçici, olay tekrar oynatma, bekleme hesabı, idempotency anahtarı). Emülatörde test CA'sıyla TLS ve eşleştirme duman testi. Gerçek cihaz kontrol listesi: eşleştirme, mobil veri ve ev Wi-Fi, 10 dk kilitli ekran, Doze, uçak modu aç/kapa, iptal.
 
@@ -331,17 +332,21 @@ Tek modül `:app`, paketlere ayrılmış. DI elle kurulan bir `AppContainer` ile
   gateway/                          sisyphos_gateway paketi, tests/, pyproject.toml, capabilities.yaml
   android/                          Gradle projesi (:app)
   deploy/
-    nginx/sisyphos.conf
-    systemd/sisyphos-gateway.service
-    searxng/compose.yml, settings.yml
-    install-gateway.sh              root: kullanıcı, dizinler, venv, birim, nginx sitesi, ufw
+    edge/nginx.conf.template        sisyphos-edge yapılandırması (edge.py ile işlenir)
+    systemd/sisyphos-gateway.service, sisyphos-edge.service
+    logrotate/sisyphos-edge
+    install-gateway.sh <commit>     root: kullanıcı, sürüm venv'i, PKI, edge yapılandırması, birimler
+    install-searxng.sh              root: SearXNG kapsayıcısı (P2)
+    make-lock.sh                    gateway/requirements.lock (hash'li tekerlekler)
     host.env.example                PUBLIC_IP=… (gerçek host.env git dışı)
   docs/superpowers/specs, plans
 ```
 
-**Host adımları (root gerekir):** `sisyphos` kullanıcısı. `sisyphos-pair init`. Nginx sitesi ve `nginx -t`. `ufw allow 25565/tcp` ve eşleştirme için `ufw allow from 10.10.10.0/24 to any port 25567 proto tcp`. `dede-konak` için `docker update --restart=no` + `docker stop`. SearXNG `compose up -d`. Gateway servisinin başlatılması.
+**Kurulum (root):** `sudo deploy/install-gateway.sh <40 haneli commit>`. Betik git'i depo sahibiyle çalıştırır, commit'i `git archive` ile alır ve `/opt/sisyphos-gateway/releases/<sha>` altına hash'li tekerleklerden bir venv kurar. PKI'yı (`sisyphos-pair init`) ve hazırlanan edge yapılandırmasını (`nginx -t`) doğrular. Sonra `current` bağını, `/etc/sisyphos` dosyalarını ve birimleri değiştirir. Çalışan servisleri yeniden başlatır. Güvenlik duvarına, kapsayıcılara ve 25565'e dokunmaz.
 
-**Geri dönüş:** Nginx sitesi devre dışı bırakılır, gateway durdurulur. Panel ve 11435 hiç değişmediği için etkilenmez. İstenirse `dede-konak` yeniden başlatılır.
+**Devir (bir kez yapıldı, 2026-12-21):** `dede-konak` için `docker update --restart=no` + `docker stop`. `ufw allow from 10.10.10.0/24 to any port 25567 proto tcp` (25565/tcp zaten açıktı). `systemctl enable --now sisyphos-gateway sisyphos-edge`.
+
+**Geri dönüş:** `systemctl disable --now sisyphos-edge sisyphos-gateway`. İstenirse `docker update --restart=unless-stopped dede-konak && docker start dede-konak`. Önceki sürüme dönmek için `/opt/sisyphos-gateway/rollback` kullanılır (betiğin sonunda yazar). Panel ve 11435 hiç değişmediği için etkilenmez.
 
 ## 14. Teslim sırası ve çalışma düzeni
 
@@ -357,9 +362,9 @@ Uygulama Sonnet alt ajanlarıyla görev görev yürütülür. Astra (Codex fork 
 
 ## 15. Açık konular (planın ilk görevlerinde ölçülecek)
 
-1. Modem NAT hairpin: ev Wi-Fi'sinden `<genel-ip>:25565` çalışıyor mu?
+1. ~~Modem NAT hairpin~~: çalışıyor. Sunucudan genel IP'ye mTLS istekleri ve WebSocket geçti (2026-12-21). Telefonla ev Wi-Fi'sinden ayrıca doğrulanacak.
 2. Qwen3.8-27B gerçek bir görüntüyle doğru cevap veriyor mu? Hangi vLLM bayrakları gerekiyor?
 3. AndroidKeyStore anahtarı + özel `X509KeyManager` ile Nginx'e gerçek mTLS el sıkışması (emülatörde spike).
 4. Android 17'de `specialUse` ön plan servisi açılışta (`BOOT_COMPLETED`) başlatılabiliyor mu?
-5. SearXNG motorlarından hangileri sunucu IP'sinden güvenilir çalışıyor?
-6. Dağıtım için root erişimi: komutları Kağan mı çalıştıracak, yoksa parolasız sudo mu var?
+5. ~~SearXNG motorları~~: duckduckgo, bing, startpage (ölçüm P2 planında).
+6. ~~Root erişimi~~: P1b/P2 kurulumu için Kağan gece boyunca sudo izni verdi (2026-12-21).
