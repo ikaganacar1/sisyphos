@@ -112,3 +112,50 @@ def test_the_shipped_capabilities_offer_tools_on_the_measured_models():
 ])
 def test_strip_tool_markup_removes_headers_anywhere_with_their_bare_json_and_keeps_prose(text, expected):
     assert strip_tool_markup(text) == expected
+
+
+QWEN_CALL = "<tool_call>\n<function=device_status>\n</function>\n</tool_call>"
+ORDINARY_MARKUP = ("<html><body><video src=a></video><s>x</s><image src=y><function name=f><parameter k=v>"
+                   "<tools></tools> [INST] [/INST]</body></html>")
+
+
+@pytest.mark.parametrize("text", [
+    ORDINARY_MARKUP,
+    "Şunu yazın: </video> ve <s>üstü çizili</s>, <image> etiketi, [INST] bir dizedir.",
+    "```html\n" + ORDINARY_MARKUP + "\n```",
+    "Fonksiyon <function=f> ve <parameter=p> düz metindir.",
+])
+def test_strip_tool_markup_leaves_ordinary_markup_byte_for_byte(text):
+    assert strip_tool_markup(text) == text
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("Pil %80.\n" + QWEN_CALL, "Pil %80."),
+    ("a " + QWEN_CALL + " b", "a  b"),
+    ("a <tool_call>{\"name\": \"x\"}</tool_call> b", "a {\"name\": \"x\"} b"),  # no <function=: only the tokens go
+    ("a <tool_call> b", "a  b"),
+    ("a <|im_start|>assistant <think>x</think> <tts_pad> b", "a assistant x  b"),
+    ("a <tool_<think>call> b", "a  b"),  # removal cannot assemble a new token
+    ("a <tool_response>r</tool_response> b", "a r b"),
+])
+def test_strip_tool_markup_removes_a_leaked_qwen_call_and_real_special_tokens(text, expected):
+    assert strip_tool_markup(text) == expected
+
+
+def test_strip_tool_markup_never_touches_code():
+    fenced = ("```xml\n<s>a</s> <|im_start|> <think>t</think>\n" + QWEN_CALL
+              + "\nto=x<|message|>{\"a\": 1}\n<atem:function_calls></atem:function_calls>\n```")
+    tilde = "~~~\n<|im_end|> <tool_call>\n~~~"
+    inline = "Kullan: `<think>`, ``<|im_start|>`` ve `to=x<|message|>{}`."
+    text = f"Önce.\n\n{fenced}\n\n{tilde}\n\n{inline}\n\nSon. to=device_status<|message|>{{}}"
+    assert strip_tool_markup(text) == f"Önce.\n\n{fenced}\n\n{tilde}\n\n{inline}\n\nSon."
+
+
+def test_strip_tool_markup_an_unclosed_fence_protects_to_the_end():
+    text = "Giriş <think> x\n```\n<|im_start|> <think>\nkod sürüyor"
+    assert strip_tool_markup(text) == "Giriş  x\n```\n<|im_start|> <think>\nkod sürüyor"
+
+
+def test_strip_tool_markup_a_leak_around_code_is_removed_whole():
+    text = "Tamam. <atem:function_calls><atem:invoke name=\"x\">`a` ```b``` </atem:invoke></atem:function_calls> Bitti."
+    assert strip_tool_markup(text) == "Tamam.  Bitti."

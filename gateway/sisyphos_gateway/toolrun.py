@@ -6,7 +6,7 @@ import json
 import re
 from dataclasses import dataclass, field
 
-from .prompt import FINAL_TOOLS_RULE, _neutralise, _strip_control_tokens
+from .prompt import FINAL_TOOLS_RULE, _SPECIAL_TOKEN, _neutralise
 from .toolcalls import ToolCall
 from .tools import REGISTRY, ToolSpec, by_wire, schemas, valid_arguments
 
@@ -24,6 +24,14 @@ _MUSE_CALL_BLOCK = re.compile(r"<atem:function_calls\s*>.*?(?:</atem:function_ca
 # Anywhere in the text, with the channel word that may come before it and the constrain marker that may sit in it.
 _MUSE_HEADER = re.compile(r"(?:<\|channel\|>\s*\w+\s+)?to=[\w.\-]{1,64}(?:\s*<\|constrain\|>\s*\w+)?\s*<\|message\|>",
                           re.IGNORECASE)
+# Qwen writes a call it may not make as `<tool_call>\n<function=name>…</function>\n</tool_call>`. Only a complete block
+# with a `<function=` inside is a call; a bare `<tool_call>` is left to the special-token removal.
+_QWEN_CALL_BLOCK = re.compile(r"<tool_call>(?:(?!</tool_call>).)*?<function=(?:(?!</tool_call>).)*</tool_call>",
+                              re.DOTALL)
+# Code is never touched: fenced blocks (an unclosed one runs to the end, as in Markdown) and inline code spans.
+_FENCED_CODE = re.compile(r"^ {0,3}(?:`{3,}[^`\n]*\n.*?(?:^ {0,3}`{3,}[ \t]*$|\Z)"
+                          r"|~{3,}[^\n]*\n.*?(?:^ {0,3}~{3,}[ \t]*$|\Z))", re.DOTALL | re.MULTILINE)
+_INLINE_CODE = re.compile(r"(?<!`)(`+)(?!`)((?:(?!\n[ \t]*\n).)+?)(?<!`)\1(?!`)", re.DOTALL)
 
 
 @dataclass(frozen=True)
@@ -152,9 +160,37 @@ def _drop_headers(text: str) -> str:
     return "".join(parts)
 
 
+def _mask_code(text: str) -> tuple[str, str, list[str]]:
+    """`text` with every code span replaced by a placeholder, the placeholder's sentinel and the spans."""
+    spans: list[str] = []
+    sentinel = next((chr(code) for code in range(0xE000, 0xF8FF) if chr(code) not in text), "\ue000")
+
+    def hide(match: re.Match) -> str:
+        spans.append(match.group())
+        return f"{sentinel}{len(spans) - 1}{sentinel}"
+
+    return _INLINE_CODE.sub(hide, _FENCED_CODE.sub(hide, text)), sentinel, spans
+
+
+def _remove_special_tokens(text: str) -> str:
+    """Repeatedly, so that removing one cannot assemble another."""
+    while True:
+        stripped = _SPECIAL_TOKEN.sub("", text)
+        if stripped == text:
+            return text
+        text = stripped
+
+
 def strip_tool_markup(text: str) -> str:
-    """A model that was not allowed to call may still write its call as text. Remove it from the saved answer (A1)."""
-    cleaned = _strip_control_tokens(_drop_headers(_MUSE_CALL_BLOCK.sub("", text)))
+    """A model that was not allowed to call may still write its call as text. Remove it from the saved answer (A1).
+
+    Only a leaked call goes: the Muse call block and header, a complete Qwen `<tool_call>` block, and leftover real
+    special tokens. Other markup (`</video>`, `<s>`, `<function>`, ...) and everything in code stays as written; text
+    without a leak comes back unchanged.
+    """
+    masked, sentinel, spans = _mask_code(text)
+    cleaned = _remove_special_tokens(_QWEN_CALL_BLOCK.sub("", _drop_headers(_MUSE_CALL_BLOCK.sub("", masked))))
+    cleaned = re.sub(f"{sentinel}(\\d+){sentinel}", lambda match: spans[int(match.group(1))], cleaned)
     return cleaned.strip() if cleaned != text else text
 
 
