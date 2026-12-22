@@ -10,6 +10,9 @@ from .errors import ApiError
 CHARS_PER_TOKEN = 3
 IMAGE_TOKEN_ALLOWANCE = 1000
 MIN_SHARE_TOKENS = 200
+MAX_IMAGES = 8  # in one request, the current message's first
+HISTORY_DOCUMENTS_RESERVE = 8_000  # at most, on top of the history reserve, for web sources to leave to old documents
+DOCUMENT_DROPPED = "(Bu dosya bağlam sınırı nedeniyle artık gönderilmiyor.)"
 SYSTEM_PROMPT = ("Sen Sisyphos'sun: Kağan'ın kendi sunucusunda çalışan yerel bir asistansın. "
                  "Kullanıcının yazdığı dilde, açık ve öz cevap ver. Bugünün tarihi {today}.")
 TOOLS_RULE = ("Telefon araçları yalnız kullanıcının bu mesajda istediği iş için kullanılır. "
@@ -123,22 +126,30 @@ def _system_prompt(today: date | None, has_sources: bool, has_documents: bool, t
     return system
 
 
+def _block(document) -> str:
+    body = _neutralise_document(document.text or "(Bu dosyadan metin çıkarılamadı.)")
+    return f'\n\n<belge ad="{_attr(document.name)}">\n{body}\n</belge>'
+
+
 def _text_with_documents(user_text: str, documents) -> str:
-    text = _defuse(user_text)
-    for document in documents:
-        body = _neutralise_document(document.text or "(Bu dosyadan metin çıkarılamadı.)")
-        text += f'\n\n<belge ad="{_attr(document.name)}">\n{body}\n</belge>'
-    return text
+    return _defuse(user_text) + "".join(_block(document) for document in documents)
 
 
 def source_budget(user_text: str, attachments=(), budget_tokens: int = 24_000, history_reserve: int = 4_000,
-                  today: date | None = None) -> int:
-    """Tokens left for source blocks after the system prompt, the user text, documents, images and a history reserve."""
+                  today: date | None = None, history_documents=()) -> int:
+    """Tokens left for source blocks after the system prompt, the user text, documents, images and a history reserve.
+
+    `history_documents` are the documents of earlier turns: what they need (at most HISTORY_DOCUMENTS_RESERVE) is
+    kept back on top of the history reserve, so web sources cannot squeeze them out.
+    """
     documents = [a for a in attachments if a.kind != "image"]
     images = [a for a in attachments if a.kind == "image" and a.image]
-    used = (estimate_tokens(_system_prompt(today, True, bool(documents)))
+    history_documents = list(history_documents)
+    reserve = history_reserve + min(HISTORY_DOCUMENTS_RESERVE,
+                                    sum(estimate_tokens(_block(document)) for document in history_documents))
+    used = (estimate_tokens(_system_prompt(today, True, bool(documents) or bool(history_documents)))
             + estimate_tokens(_text_with_documents(user_text, documents))
-            + IMAGE_TOKEN_ALLOWANCE * len(images) + history_reserve)
+            + IMAGE_TOKEN_ALLOWANCE * len(images) + reserve)
     return max(0, budget_tokens - used)
 
 
@@ -184,35 +195,87 @@ def fit_sources(sources, available_tokens: int) -> list[Source]:
     return fitted
 
 
+def _upgrade_document(entry: dict, index: int, remaining: int) -> int:
+    """Give the kept turn's document `index` more than its note, as far as `remaining` tokens allow. Returns the
+    tokens spent: the whole document if it fits, else a cut one (when MIN_SHARE_TOKENS fit), else nothing."""
+    document, docs, cost = entry["originals"][index], entry["docs"], entry["cost"]
+
+    def priced(variant) -> tuple[list, int]:
+        changed = docs[:index] + [variant] + docs[index + 1:]
+        return changed, estimate_tokens(_text_with_documents(entry["text"], changed))
+
+    changed, new_cost = priced(document)
+    if new_cost - cost > remaining:
+        if not document.text:
+            return 0
+        body = _neutralise_document(document.text)
+        tokens = remaining + cost - priced(replace(document, text="…"))[1]
+        while tokens >= MIN_SHARE_TOKENS:
+            changed, new_cost = priced(replace(document, text=_truncate(body, tokens)))
+            if new_cost - cost <= remaining:
+                break
+            tokens -= max(1, tokens // 20)
+        else:
+            return 0
+    entry["docs"], entry["cost"] = changed, new_cost
+    return new_cost - cost
+
+
+def _history_content(entry: dict):
+    text = _text_with_documents(entry["text"], entry["docs"])
+    if not entry["images"]:
+        return text
+    return [{"type": "text", "text": text}, *_image_parts(entry["images"])]
+
+
+def _image_parts(images) -> list[dict]:
+    return [{"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(a.image).decode()}}
+            for a in images]
+
+
 def build_messages(history: list[dict], user_text: str, attachments=(), sources=(),
                    budget_tokens: int = 24_000, today: date | None = None, tools: bool = False) -> list[dict]:
+    """The chat messages of a run. A history entry may carry `files` (Attachments of its turn): they come back in the
+    same user turn, with what the budget leaves after the history texts, newest turn first (documents that do not fit
+    are cut or replaced by a short note; images cost IMAGE_TOKEN_ALLOWANCE each, MAX_IMAGES in total)."""
     documents = [a for a in attachments if a.kind != "image"]
-    system = _system_prompt(today, bool(sources), bool(documents), tools)
     text = _text_with_documents(user_text, documents)
     if sources:
         text = render_sources(sources) + "\n\n" + text
     images = [a for a in attachments if a.kind == "image" and a.image]
-    if images:
-        content = [{"type": "text", "text": text}] + [
-            {"type": "image_url",
-             "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(a.image).decode()}}
-            for a in images]
-    else:
-        content = text
+    content = [{"type": "text", "text": text}, *_image_parts(images)] if images else text
+    history_documents = any(f.kind != "image" for m in history for f in m.get("files") or ())
+    system = _system_prompt(today, bool(sources), bool(documents) or history_documents, tools)
     remaining = budget_tokens - estimate_tokens(system) - estimate_tokens(text) - IMAGE_TOKEN_ALLOWANCE * len(images)
     if remaining < 0:
         raise ApiError(413, "context_too_large", "Mesaj ve ekler modelin bağlam sınırını aşıyor.")
     kept = []
-    for message in reversed(history):
+    for message in reversed(history):  # the history texts first, each turn with the notes of its documents
         if message["role"] not in ("user", "assistant") or not message["text"]:
             continue
-        past = _defuse(message["text"])
-        cost = estimate_tokens(past)
-        if cost > remaining:
+        files = list(message.get("files") or ()) if message["role"] == "user" else []
+        originals = [f for f in files if f.kind != "image"]
+        entry = {"role": message["role"], "text": message["text"], "originals": originals,
+                 "docs": [replace(f, text=DOCUMENT_DROPPED) for f in originals],
+                 "images": [], "pictures": [f for f in files if f.kind == "image" and f.image]}
+        entry["cost"] = estimate_tokens(_text_with_documents(entry["text"], entry["docs"]))
+        if entry["cost"] > remaining:
             break
-        remaining -= cost
-        kept.append({"role": message["role"], "content": past})
+        remaining -= entry["cost"]
+        kept.append(entry)
     kept.reverse()
     if kept and kept[0]["role"] == "assistant":  # its user turn was trimmed away
         kept.pop(0)
-    return [{"role": "system", "content": system}, *kept, {"role": "user", "content": content}]
+    allowed_images = MAX_IMAGES - len(images)
+    for entry in reversed(kept):  # what is left goes to the files of the kept turns, newest first
+        for index in range(len(entry["originals"])):
+            remaining -= _upgrade_document(entry, index, remaining)
+        for picture in entry["pictures"]:
+            if allowed_images > 0 and remaining >= IMAGE_TOKEN_ALLOWANCE:
+                entry["images"].append(picture)
+                allowed_images -= 1
+                remaining -= IMAGE_TOKEN_ALLOWANCE
+    system = _system_prompt(today, bool(sources), bool(documents) or any(e["docs"] for e in kept), tools)
+    return [{"role": "system", "content": system},
+            *({"role": e["role"], "content": _history_content(e)} for e in kept),
+            {"role": "user", "content": content}]

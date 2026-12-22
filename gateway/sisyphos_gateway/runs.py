@@ -15,7 +15,7 @@ from .device_tools import DeviceTools
 from .errors import ApiError
 from .gate import ModelGate
 from .ids import new_id
-from .prompt import Attachment, build_messages, fit_sources, source_budget
+from .prompt import MAX_IMAGES, Attachment, build_messages, fit_sources, source_budget
 from .store import DEFAULT_TITLE, TERMINAL_RUN_STATES, iso, utcnow
 from .toolcalls import ToolCallAssembler, assistant_echo
 from .toolrun import (LIMIT_EMPTY, NO_TOOL_MODEL, NO_TOOLS_OFFERED, RUNNING_DETAIL, WAITING_DETAIL, Outcome,
@@ -27,6 +27,7 @@ from .upstream import UpstreamError
 LOG = logging.getLogger(__name__)
 FLUSH_SECONDS = 0.1
 HISTORY_LIMIT = 200
+IMAGE_TURNS = 4  # photos of the last answered turns keep going to the model, older ones are not sent
 TITLE_CHARS = 60
 RESTARTED = ("gateway_restarted", "Gateway yeniden başladığı için cevap yarıda kaldı.")
 CANCELLED = ("cancelled", "İptal edildi.")
@@ -103,8 +104,10 @@ class RunManager:
         if model is not None and not await self._catalog.exists(model):
             raise ApiError(404, "model_not_found", "Model bulunamadı.")
         uploads = [self._owned_upload(upload_id, device) for upload_id in attachment_ids]
-        chosen, switched = self._catalog.choose(model or conversation["model"],
-                                                any(u["kind"] == "image" for u in uploads))
+        seen = answered_turns(self._store.list_messages(conversation["id"], limit=HISTORY_LIMIT))
+        chosen, switched = self._catalog.choose(
+            model or conversation["model"],
+            any(u["kind"] == "image" for u in uploads) or bool(self._image_turns(seen)))
         title = title_from(text) if conversation["title"] == DEFAULT_TITLE else None
         try:
             with self._store.transaction():
@@ -336,12 +339,53 @@ class RunManager:
         searchable = [m for m in history if not m["sensitive_origin"]]  # phone data never reaches SearXNG (§11.4)
         sources = await self._gather_sources(run, user, searchable) if run["web"] else []
         attachments = [self._attachment(upload_id) for upload_id in user["attachments"]]
+        remembered = self._remembered(history, run["model"])
         if sources:
-            sources = fit_sources(sources, source_budget(user["text"], attachments))
-        messages = build_messages(history, user["text"], attachments, sources, tools=session is not None)
+            documents = [f for m in remembered for f in m.get("files", ()) if f.kind != "image"]
+            sources = fit_sources(sources, source_budget(user["text"], attachments, history_documents=documents))
+        messages = build_messages(remembered, user["text"], attachments, sources, tools=session is not None)
         if sources:  # only what the model sees, and only once the prompt could be built
             self._publish_sources(run, sources)
         return messages
+
+    def _image_turns(self, history: list[dict]) -> list[dict]:
+        """The user messages among the last IMAGE_TURNS answered turns of `history` that carry an image."""
+        recent = [m for m in history[-2 * IMAGE_TURNS:] if m["role"] == "user"]
+        return [m for m in recent if any((self._store.get_upload(i) or {}).get("kind") == "image"
+                                         for i in m["attachments"])]
+
+    def _remembered(self, history: list[dict], model: str) -> list[dict]:
+        """History for build_messages: each user turn also carries the attachments it had (G1). Photos only from the
+        last IMAGE_TURNS turns, newest first up to MAX_IMAGES, and only for a model that can see: the run's model was
+        chosen at submit, and the history may have changed since."""
+        photos = {m["id"] for m in self._image_turns(history)} if self._catalog.supports_vision(model) else set()
+        room = MAX_IMAGES
+        files = {}
+        for message in reversed(history):
+            if message["role"] != "user" or not message["attachments"]:
+                continue
+            files[message["id"]] = self._history_files(message["attachments"], message["id"] in photos, room)
+            room -= sum(1 for f in files[message["id"]] if f.kind == "image")
+        return [{**m, "files": files[m["id"]]} if m["id"] in files else m for m in history]
+
+    def _history_files(self, upload_ids: list[str], photos: bool, room: int) -> list[Attachment]:
+        """The attachments of one earlier turn. One whose row or file is gone is skipped, it never fails the run."""
+        found = []
+        for upload_id in upload_ids:
+            upload = self._store.get_upload(upload_id)
+            if upload is None:
+                continue
+            if upload["kind"] != "image":
+                found.append(Attachment(kind=upload["kind"], name=upload["meta"].get("name", "dosya"),
+                                        text=upload["text"]))
+            elif photos and room > 0:
+                try:
+                    image = Path(upload["path"]).read_bytes()
+                except OSError:
+                    continue
+                found.append(Attachment(kind="image", name=upload["meta"].get("name", "dosya"), image=image))
+                room -= 1
+        return found
 
     @staticmethod
     def _marks(progress: dict) -> dict:

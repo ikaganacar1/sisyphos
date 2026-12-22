@@ -75,6 +75,9 @@ class ModelCatalog:
     def supports_tools(self, name: str) -> bool:
         return name in self.capabilities.tools
 
+    def supports_vision(self, name: str) -> bool:
+        return name in self.capabilities.vision
+
     async def list(self) -> list[dict]:
         models, states, loading = await asyncio.gather(
             self._upstream.config_models(), self._upstream.status(), self._upstream.loading())
