@@ -213,6 +213,15 @@ def test_a_truncated_turn_fails_its_calls_without_a_proposal(client, ctx, device
     assert contents(fake.requests[-1]) == ['{"status":"failed","error":"truncated"}']
 
 
+def test_a_deeply_nested_call_fails_invalid_json_and_the_run_continues(client, ctx, device, fake):
+    fake.turns = [tool_turn(("c1", "device_status", "[" * 10_000)), text_turn("Yapılamadı.")]
+    with phone(client, ctx, device):
+        _, ids = start(client, device)
+        run = wait_run(client, device["headers"], ids["run_id"])
+    assert run["state"] == "done"
+    assert contents(fake.requests[-1]) == ['{"status":"failed","error":"invalid_json"}']
+
+
 def test_the_same_call_twice_in_a_run_is_refused(client, ctx, device, fake):
     fake.turns = [tool_turn(("c1", "device_status", "{}")), tool_turn(("c2", "device_status", "{}")),
                   text_turn("Bitti.")]
@@ -358,6 +367,23 @@ def test_a_result_with_a_bad_status_is_422(client, ctx, device, fake):
         response = answer(client, device, ids["run_id"], proposal["id"], status="timeout")
         assert response.status_code == 422 and response.json()["error"]["code"] == "invalid_request"
         answer(client, device, ids["run_id"], proposal["id"], result={})
+        wait_run(client, device["headers"], ids["run_id"])
+
+
+def test_a_deeply_nested_result_body_is_422_and_an_oversized_one_413(client, ctx, device, fake):
+    fake.turns = [tool_turn(("c1", "device_status", "{}")), text_turn("Tamam.")]
+    with phone(client, ctx, device):
+        _, ids = start(client, device)
+        proposal = pending(ctx, ids["run_id"])
+        url = f"/api/v1/runs/{ids['run_id']}/tool-results"
+        head = '{"proposal_id":"%s","status":"ok","result":' % proposal["id"]
+        deep = client.post(url, content=head + "[" * 20_000 + "]" * 20_000 + "}", headers={
+            **device["headers"], "content-type": "application/json"})
+        assert deep.status_code == 422 and deep.json()["error"]["code"] == "invalid_request"
+        big = client.post(url, content=head + '"' + "x" * 70_000 + '"}', headers={
+            **device["headers"], "content-type": "application/json"})
+        assert big.status_code == 413 and big.json()["error"]["code"] == "too_large"
+        assert answer(client, device, ids["run_id"], proposal["id"], result={}).status_code == 200
         wait_run(client, device["headers"], ids["run_id"])
 
 

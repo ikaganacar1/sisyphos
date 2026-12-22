@@ -151,3 +151,10 @@ async def test_scripted_turns_are_served_in_order_then_the_plain_reply(upstream,
     for expected in ("bir", "iki", "Merhaba!"):
         assert "".join([p async for p in upstream.chat_stream({"model": "m", "messages": []}, {})]) == expected
     assert [json.loads(raw)["model"] for raw in fake.raw_requests] == ["m", "m", "m"]
+
+
+def test_absurdly_deep_arguments_fail_as_invalid_json_not_with_an_exception():
+    assembler = ToolCallAssembler()
+    assembler.add(0, [{"index": 0, "id": "c1", "function": {"name": "device_status", "arguments": "[" * 10_000}}])
+    [call] = assembler.calls("tool_calls")
+    assert (call.arguments, call.error) == (None, "invalid_json")

@@ -121,6 +121,12 @@ def test_invalid_last_seq_is_closed_4400(client, device, ctx, raw):
     assert ctx.bus.subscriber_count == 0
 
 
+def test_a_deeply_nested_hello_is_closed_4400_not_a_crash(client, device, ctx):
+    raw = '{"type":"hello","data":{"last_seq":0,"tools":' + "[" * 50_000 + "]" * 50_000 + "}}"
+    assert close_code(client, device["headers"], lambda ws: ws.send_text(raw)) == 4400
+    assert ctx.bus.subscriber_count == 0
+
+
 def test_device_revoked_at_connect_is_closed_4403(client, device, ctx):
     ctx.store.revoke_device("test-phone")
     assert close_code(client, device["headers"]) == 4403

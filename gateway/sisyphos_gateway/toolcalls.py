@@ -73,7 +73,7 @@ def _judge(part: dict, index: int, finish_reason: str | None) -> ToolCall:
         return ToolCall(call_id, name, raw, {})
     try:
         value = json.loads(raw)
-    except ValueError:
+    except (ValueError, RecursionError):  # RecursionError: absurdly deep nesting
         return broken("invalid_json")
     if not isinstance(value, dict):
         return broken("not_an_object")

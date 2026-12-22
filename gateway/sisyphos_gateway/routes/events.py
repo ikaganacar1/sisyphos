@@ -42,7 +42,7 @@ async def read_hello(websocket: WebSocket) -> Hello | None:
         data = hello["data"]
         last_seq = data["last_seq"]
         tools = parse_tools(data.get("tools"))
-    except (asyncio.TimeoutError, ValueError, KeyError, TypeError, AttributeError):
+    except (asyncio.TimeoutError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
         return None
     if type(last_seq) is not int or last_seq < 0:  # no bools, floats, strings, Infinity
         return None
