@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="tool_device_status_title">Cihaz durumu</string>
+    <string name="tool_device_status_desc">Pil, şarj, ağ türü ve sessiz kip</string>
+    <string name="tool_device_time_title">Saat ve saat dilimi</string>
+    <string name="tool_device_time_desc">Yerel saat ve saat dilimi</string>
+</resources>
