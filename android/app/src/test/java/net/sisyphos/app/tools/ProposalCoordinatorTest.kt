@@ -427,6 +427,34 @@ class ProposalCoordinatorTest {
     }
 
     @Test
+    fun anExecutingToolWhoseToolWasSwitchedOffIsUncertainAndNeverRuns() = runTest {
+        seed("P1", "device.status", "executing", run = "R1")
+        settings = settings + ("device.status" to ToolSetting(false, Policy.AUTO))
+        coordinator().resume()
+        advanceUntilIdle()
+        assertEquals(0, probe.reads)
+        assertEquals(JournalState.UNCERTAIN.wire, row().state)
+        assertEquals("uncertain", api.posted.single().second.result!!.jsonObject["error"]!!.jsonPrimitive.content)
+    }
+
+    @Test
+    fun anExecutingToolWhoseWindowClosedDuringThePendingCheckIsUncertain() = runTest {
+        seed("P1", "device.status", "executing", run = "R1")
+        val slow = object : ToolResultApi by api {
+            override suspend fun run(id: String): RunDto = api.run(id).also { now += 31_000 }
+        }
+        val c = ProposalCoordinator(
+            journal = daos.journal, history = daos.history, registry = registry, settings = { settings },
+            permitted = { permitted }, taint = { tainted }, api = slow, notifier = notifier, isShowing = { showing },
+            scope = this, io = StandardTestDispatcher(testScheduler), clock = { now },
+        )
+        c.resume()
+        advanceUntilIdle()
+        assertEquals(0, probe.reads)
+        assertEquals(JournalState.UNCERTAIN.wire, row().state)
+    }
+
+    @Test
     fun anExecutingReadOnlyToolTheGatewayNoLongerWaitsForIsUncertain() = runTest {
         seed("P1", "device.status", "executing", run = "R1")
         api.notPending += "P1"

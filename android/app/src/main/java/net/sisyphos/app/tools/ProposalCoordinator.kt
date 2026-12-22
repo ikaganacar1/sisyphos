@@ -220,6 +220,34 @@ class ProposalCoordinator(
             spec = spec, setting = settings()[row.tool], hasPermissions = permitted(spec), tainted = false,
         ) as? Decision.Deny
 
+    /** What [authorize] found right before a tool would run. */
+    private sealed interface Auth {
+        data object Ok : Auth
+        /** The gateway could not be asked (network or API error). */
+        data object Unknown : Auth
+        /** The gateway no longer lists the proposal as pending: it settled it already. */
+        data object NotPending : Auth
+        data object Late : Auth
+        data class Refused(val status: String) : Auth
+    }
+
+    /**
+     * The one final authorization (§11.3), used by normal execution and by recovery, right before the tool runs:
+     * the gateway still waits, the window is open, the policy as it is now still allows it.
+     */
+    private suspend fun authorize(row: JournalEntity, spec: ToolSpec): Auth {
+        when (pendingAtGateway(row)) {
+            null -> return Auth.Unknown
+            false -> return Auth.NotPending
+            true -> Unit
+        }
+        if (clock() > row.deadlineAt) return Auth.Late
+        // A tool switched off (or its permission revoked) since the decision is never run, whoever approved it.
+        recheckPolicy(row, spec)?.let { return Auth.Refused(it.status) }
+        if (clock() > row.deadlineAt) return Auth.Late // the policy lookups may have used up the window
+        return Auth.Ok
+    }
+
     /** The checks after the decision (T18): arguments, the loop breaker, the hourly quota. */
     private suspend fun refusal(row: JournalEntity, spec: ToolSpec): String? {
         val args = parseArgs(row.argsJson) ?: return "invalid_arguments"
@@ -234,25 +262,27 @@ class ProposalCoordinator(
     private suspend fun execute(id: String) {
         val row = journal.get(id) ?: return
         val spec = registry.get(row.tool) ?: return
-        // §11.3: ask the gateway right before acting; its deadline is the authoritative one, so a replayed
-        // proposal that already timed out there can never get a fresh window here.
-        when (pendingAtGateway(row)) {
-            null -> return // cannot tell: stays APPROVED, resume() tries again and expireIfLate ends it
-            false -> {
+        // §11.3: the gateway's deadline is the authoritative one, so a replayed proposal that already timed out
+        // there can never get a fresh window here.
+        when (val auth = authorize(row, spec)) {
+            Auth.Unknown -> return // cannot tell: stays APPROVED, resume() tries again and expireIfLate ends it
+            Auth.NotPending -> {
                 journal.moveTo(id, JournalState.EXPIRED, clock()) // the server settled it already: no report
                 notifier.cancel(id)
                 return
             }
-            true -> Unit
-        }
-        if (expireIfLate(row)) return // the window may have closed during taint() or the check above
-        // A tool switched off (or its permission revoked) since the decision is never run, whoever approved it.
-        val deny = recheckPolicy(row, spec)
-        if (deny != null) {
-            val moved = journal.moveTo(id, JournalState.DENIED, clock(), decision = DECISION_DENY,
-                                       reportStatus = deny.status)
-            if (moved) report(id)
-            return
+            Auth.Late -> {
+                journal.moveTo(id, JournalState.EXPIRED, clock())
+                notifier.cancel(id)
+                return
+            }
+            is Auth.Refused -> {
+                val moved = journal.moveTo(id, JournalState.DENIED, clock(), decision = DECISION_DENY,
+                                           reportStatus = auth.status)
+                if (moved) report(id)
+                return
+            }
+            Auth.Ok -> Unit
         }
         // EXECUTING is on disk before the tool runs: a crash in between can never run it twice unnoticed (§11.3).
         if (!journal.moveTo(id, JournalState.EXECUTING, clock())) return
@@ -279,15 +309,15 @@ class ProposalCoordinator(
     private suspend fun recoverExecuting(row: JournalEntity) {
         val spec = registry.get(row.tool)
         if (spec != null && spec.risk != Risk.CRITICAL && clock() <= row.deadlineAt) {
-            // Read-only: harmless to run again, but only while the gateway still waits for the answer.
-            when (pendingAtGateway(row)) {
-                null -> return // cannot tell: stays EXECUTING for the next resume()
-                true -> return runTool(row, spec)
-                false -> Unit
+            // Read-only: harmless to run again, but only on the same final authorization as a first run.
+            when (authorize(row, spec)) {
+                Auth.Unknown -> return // cannot tell: stays EXECUTING for the next resume()
+                Auth.Ok -> return runTool(row, spec)
+                else -> Unit
             }
         }
-        // A critical action may have happened, or the window is gone: never again. The owner and the model hear
-        // "uncertain" (§11.3).
+        // A critical action may have happened, or the window or the permission is gone: never again. The owner and
+        // the model hear "uncertain" (§11.3).
         val moved = journal.moveTo(row.proposalId, JournalState.UNCERTAIN, clock(), reportStatus = FAILED,
                                    resultJson = failure("uncertain").toString())
         if (moved) report(row.proposalId)
