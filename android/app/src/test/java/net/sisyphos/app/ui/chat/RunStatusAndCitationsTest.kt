@@ -10,7 +10,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class RunStatusAndCitationsTest {
-    private val labels = StageLabels("Sırada", "Model yükleniyor", "Web'de aranıyor", "Sayfalar okunuyor", "Yazıyor")
+    private val labels = StageLabels("Sırada", "Model yükleniyor", "Web'de aranıyor", "Sayfalar okunuyor", "Yazıyor", "Telefon aracı bekleniyor")
 
     @Test
     fun stagesMapToTheirWords() {
@@ -123,5 +123,14 @@ class RunStatusAndCitationsTest {
         assertEquals("9 Ara 2026", Citations.publishedLabel("2026-12-09T10:00:00Z", ZoneId.of("UTC")))
         assertNull(Citations.publishedLabel(null))
         assertNull(Citations.publishedLabel("dün"))
+    }
+
+    @Test
+    fun waitingToolShowsTheServerSentence() {
+        assertEquals(
+            "Telefonda onay bekleniyor",
+            RunStatus(RunStage.WAITING_TOOL, "Telefonda onay bekleniyor.").text(labels),
+        )
+        assertEquals("Telefon aracı bekleniyor", RunStatus(RunStage.WAITING_TOOL).text(labels))
     }
 }

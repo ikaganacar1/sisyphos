@@ -123,6 +123,7 @@
     <string name="stage_searching">Web\'de aranıyor</string>
     <string name="stage_reading">Sayfalar okunuyor</string>
     <string name="stage_generating">Yazıyor</string>
+    <string name="stage_waiting_tool">Telefon aracı bekleniyor</string>
 
     <!-- Chat -->
     <string name="chat_back">Sohbetlere dön</string>

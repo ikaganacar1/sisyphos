@@ -353,4 +353,21 @@ class RoomEventSinkTest {
         sink.reset(0)
         assertEquals(0L, sink.lastSeq())
     }
+
+    @Test
+    fun aSeqGapIsNotALoss() = runTest {
+        // plan P4a T5: device-scoped events leave holes in the sequence; the phone must not treat them as loss
+        feed(1, "conversation.updated", """{"conversation_id":"c"}""")
+        refresher.calls.clear()
+        feed(7, "conversation.updated", """{"conversation_id":"c"}""")
+        assertEquals(7L, sink.lastSeq())
+        assertFalse(fakes.sync.needsResync)
+        assertEquals(listOf("conv:c"), refresher.calls) // only the event's own refresh, no resync
+    }
+
+    @Test
+    fun toolEventsAdvanceLastSeq() = runTest {
+        feed(2, "tool.proposal", """{"proposal_id":"P1","run_id":"R1","tool":"device.status","args":{}}""")
+        assertEquals(2L, sink.lastSeq())
+    }
 }
