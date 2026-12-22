@@ -331,6 +331,31 @@ def test_version_1_database_gains_the_p4a_columns(tmp_path):
     store.close()
 
 
+def test_version_1_migration_backfills_taint_from_attachments_sources_and_web_runs(tmp_path):
+    path = tmp_path / "db.sqlite"
+    conn = sqlite3.connect(path)
+    conn.executescript(V1_SCHEMA)
+    now = "'2026-12-01T00:00:00.000Z'"
+    for message_id, role, attachments, sources in (
+            ("u-att", "user", '["up1"]', "[]"), ("a-src", "assistant", "[]", '[{"n": 1}]'),
+            ("a-web", "assistant", "[]", "[]"), ("a-plain", "assistant", "[]", "[]"),
+            ("u-plain", "user", "[]", "[]")):
+        conn.execute("INSERT INTO messages (id, conversation_id, role, text, status, attachments, sources, "
+                     "created_at) VALUES (?, 'c1', ?, 'x', 'done', ?, ?, " + now + ")",
+                     (message_id, role, attachments, sources))
+    for run_id, assistant_id, web in (("r1", "a-web", 1), ("r2", "a-plain", 0)):
+        conn.execute("INSERT INTO runs (id, conversation_id, user_message_id, assistant_message_id, model, web, "
+                     "state, stage, created_at) VALUES (?, 'c1', 'u-plain', ?, 'm', ?, 'done', 'done', " + now + ")",
+                     (run_id, assistant_id, web))
+    conn.commit()
+    conn.close()
+    store = Store(path)
+    tainted = {m: store.get_message(m)["tainted"] for m in ("m1", "u-att", "a-src", "a-web", "a-plain", "u-plain")}
+    assert tainted == {"m1": False, "u-att": True, "a-src": True, "a-web": True, "a-plain": False,
+                       "u-plain": False}
+    store.close()
+
+
 def test_message_taint_flags_round_trip(store):
     conversation = store.create_conversation()
     message = store.add_message(conversation["id"], "user", "x", tainted=True)

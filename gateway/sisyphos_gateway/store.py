@@ -149,6 +149,12 @@ def _migrate_to_2(conn: sqlite3.Connection) -> None:
                                             "sensitive_origin": "INTEGER NOT NULL DEFAULT 0"})
     _add_missing_columns(conn, "runs", {"tools": "INTEGER NOT NULL DEFAULT 0", "device_id": "TEXT"})
     _add_missing_columns(conn, "events", {"device_id": "TEXT"})
+    # Taint is a one-way flag (T12): what already holds outside text must not start out clean. The column default
+    # alone would let an old web answer or attachment count as trusted history.
+    conn.execute("UPDATE messages SET tainted = 1 WHERE role = 'user' AND attachments != '[]'")
+    conn.execute("UPDATE messages SET tainted = 1 WHERE role = 'assistant' AND sources != '[]'")
+    conn.execute("UPDATE messages SET tainted = 1 WHERE role = 'assistant' "
+                 "AND id IN (SELECT assistant_message_id FROM runs WHERE web = 1)")
 
 
 MIGRATIONS = [(1, _migrate_to_1), (2, _migrate_to_2)]  # (target version, step), in ascending order
