@@ -1,5 +1,6 @@
 package net.sisyphos.app.ui.server
 
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -11,12 +12,17 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -25,7 +31,9 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -34,6 +42,9 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModel
@@ -44,15 +55,19 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import java.util.Locale
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import net.sisyphos.app.AppContainer
 import net.sisyphos.app.R
+import net.sisyphos.app.SharedContent
 import net.sisyphos.app.data.ActiveAlert
 import net.sisyphos.app.debug.DebugSeed
 import net.sisyphos.app.net.api.AlertLevel
+import net.sisyphos.app.net.api.FindingLevel
 import net.sisyphos.app.net.api.GpuDto
 import net.sisyphos.app.net.api.MonitorSnapshot
 import net.sisyphos.app.net.events.ConnectionState
 import net.sisyphos.app.net.tls.CertificateExpiry
+import net.sisyphos.app.ui.components.ButtonKind
 import net.sisyphos.app.ui.components.ConnectionLine
 import net.sisyphos.app.ui.components.Group
 import net.sisyphos.app.ui.components.LabelRow
@@ -60,9 +75,11 @@ import net.sisyphos.app.ui.components.PageBar
 import net.sisyphos.app.ui.components.PageTitle
 import net.sisyphos.app.ui.components.RollingNumber
 import net.sisyphos.app.ui.components.StatusDot
+import net.sisyphos.app.ui.components.StoneButton
 import net.sisyphos.app.ui.components.pastTitle
 import net.sisyphos.app.ui.components.settings.CertificateWarning
 import net.sisyphos.app.ui.conversations.TimeLabels
+import net.sisyphos.app.ui.stone.ClimbingStone
 import net.sisyphos.app.ui.stone.LoadRidge
 import net.sisyphos.app.ui.theme.MetricStyle
 import net.sisyphos.app.ui.theme.Motion
@@ -74,6 +91,7 @@ private class ServerVmFactory(private val container: AppContainer) : ViewModelPr
         fetch = { DebugSeed.monitor() ?: container.monitor.refresh() },
         alerts = container.alertsState.alerts,
         connection = container.connectionState,
+        fetchHealth = { DebugSeed.health() ?: container.monitor.health() },
     ) as T
 }
 
@@ -94,11 +112,29 @@ fun ServerTab(container: AppContainer) {
         }
     }
     val expiry by container.certificateExpiry.collectAsState()
-    ServerContent(ui, now, expiry)
+    // Measured when the screen is opened (or as soon as there is a connection) and with the button, never in between.
+    var opened by remember { mutableStateOf(false) }
+    val connected = ui.connection is ConnectionState.Connected
+    LaunchedEffect(vm, connected) {
+        if (connected && !opened) {
+            opened = true
+            vm.measure()
+        }
+    }
+    val scope = rememberCoroutineScope()
+    ServerContent(ui, now, expiry, onMeasure = { scope.launch { vm.measure() } }, onAsk = { container.shares.offer(SharedContent.ServerQuestion(it)) })
 }
 
 @Composable
-internal fun ServerContent(ui: ServerUiState, nowMs: Long, expiry: CertificateExpiry) {
+internal fun ServerContent(
+    ui: ServerUiState,
+    nowMs: Long,
+    expiry: CertificateExpiry,
+    onMeasure: () -> Unit = {},
+    onAsk: (String) -> Unit = {},
+) {
+    // Without the router no model can answer; the report itself does not need one.
+    val ask = onAsk.takeIf { ui.snapshot?.routerOnline != false }
     val list = rememberLazyListState()
     val age = sampleAgeSeconds(ui.snapshot?.sampledAt, nowMs)
     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
@@ -127,9 +163,12 @@ internal fun ServerContent(ui: ServerUiState, nowMs: Long, expiry: CertificateEx
                     }
                 }
             }
-            items(ui.alerts, key = { "alert-" + it.id }) { AlertNotice(it, inset.animateItem()) }
+            items(ui.alerts, key = { "alert-" + it.id }) { AlertNotice(it, ask, inset.animateItem()) }
             ui.snapshot?.let { snapshot ->
                 if (snapshot.gpus.isNotEmpty()) item(key = "load") { Load(snapshot.gpus, ui) }
+            }
+            if (ui.health.offered) item(key = "health") { Health(ui.health, onMeasure, ask, inset) }
+            ui.snapshot?.let { snapshot ->
                 val memory = snapshot.gpus.filter { it.memUsedMib != null && (it.memTotalMib ?: 0.0) > 0 }
                 if (memory.isNotEmpty()) {
                     item(key = "memory") {
@@ -181,6 +220,51 @@ private fun Load(gpus: List<GpuDto>, ui: ServerUiState) {
         if (span >= 60) Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 6.dp)) {
             Text(stringResource(R.string.server_span, (span / 60).roundToInt()), Modifier.weight(1f), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.stone.muted)
             Text(stringResource(R.string.server_now), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.stone.muted)
+        }
+    }
+}
+
+/** What the server's own doctor finds, without any model: it is also there when no model can be loaded. */
+@Composable
+private fun Health(health: HealthUi, onMeasure: () -> Unit, onAsk: ((String) -> Unit)?, modifier: Modifier) {
+    Column(modifier.animateContentSize(Motion.settle())) {
+        Row(Modifier.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+            val title = stringResource(R.string.health_section)
+            Text(
+                health.report?.clock()?.let { "$title, $it" } ?: title, Modifier.weight(1f).padding(start = 4.dp).semantics { heading() },
+                style = MaterialTheme.typography.labelMedium, color = MaterialTheme.stone.muted,
+            )
+            if (health.measuring) {
+                val measuring = stringResource(R.string.health_measuring)
+                Box(Modifier.size(48.dp).semantics { contentDescription = measuring }, Alignment.Center) { ClimbingStone(height = 18.dp) }
+            } else {
+                IconButton(onMeasure) {
+                    Icon(Icons.Outlined.Refresh, stringResource(R.string.health_measure), Modifier.size(20.dp), MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+        health.problem?.let {
+            Text(
+                it.ifEmpty { stringResource(R.string.health_unreachable) }, Modifier.padding(start = 4.dp, bottom = 12.dp),
+                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.stone.working,
+            )
+        }
+        val report = health.report
+        when {
+            report != null -> Group {
+                report.sorted().forEach { finding ->
+                    row {
+                        val question = stringResource(R.string.health_question, finding.title)
+                        FindingRow(finding, onAsk?.takeIf { finding.level != FindingLevel.INFO }?.let { { it(question) } })
+                    }
+                }
+                if (report.findings.isEmpty()) row { QuietRow() }
+                if (report.unknown.isNotEmpty()) row { UnseenRow(report.unknown) }
+            }
+            health.measuring -> Text(
+                stringResource(R.string.health_measuring), Modifier.padding(start = 4.dp), style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.stone.muted,
+            )
         }
     }
 }
@@ -253,7 +337,7 @@ private fun Notice(color: Color, modifier: Modifier = Modifier, content: @Compos
 }
 
 @Composable
-private fun AlertNotice(alert: ActiveAlert, modifier: Modifier) {
+private fun AlertNotice(alert: ActiveAlert, onAsk: ((String) -> Unit)?, modifier: Modifier) {
     val critical = alert.level == AlertLevel.CRITICAL
     val scheme = MaterialTheme.colorScheme
     val text = if (critical) scheme.onErrorContainer else scheme.onTertiaryContainer
@@ -269,6 +353,10 @@ private fun AlertNotice(alert: ActiveAlert, modifier: Modifier) {
         }
         Text(alert.title, style = MaterialTheme.typography.titleMedium, color = text)
         if (alert.body.isNotBlank()) Text(alert.body, style = MaterialTheme.typography.bodyMedium, color = text)
+        if (onAsk != null) {
+            val question = stringResource(R.string.health_question, alert.title)
+            StoneButton(stringResource(R.string.health_why), { onAsk(question) }, Modifier.padding(top = 8.dp), ButtonKind.QUIET)
+        }
     }
 }
 

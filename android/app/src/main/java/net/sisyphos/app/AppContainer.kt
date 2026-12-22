@@ -78,6 +78,9 @@ private val Context.settingsStore by preferencesDataStore(name = "settings")
 sealed interface SharedContent {
     data class Text(val text: String) : SharedContent
     data class File(val file: PreparedFile) : SharedContent
+
+    /** "Neden?" on the server screen: this app's own question about the server, not text from outside. */
+    data class ServerQuestion(val text: String) : SharedContent
 }
 
 /**

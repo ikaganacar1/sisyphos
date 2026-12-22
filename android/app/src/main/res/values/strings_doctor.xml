@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="composer_server">Sunucu</string>
+    <string name="chat_start_server">Sunucuyu sor</string>
+    <string name="chat_empty_server">Sunucunun o anki raporu da modele gider.</string>
+    <string name="health_section">Sağlık</string>
+    <string name="health_measure">Yeniden ölç</string>
+    <string name="health_measuring">Sunucu ölçülüyor</string>
+    <string name="health_unreachable">Rapor alınamadı. Bağlantıyı kontrol edip yeniden ölçün.</string>
+    <string name="health_report">Sunucu raporu</string>
+    <string name="health_report_at">Sunucu raporu, %1$s</string>
+    <string name="health_quiet">Bakılan yerlerde sorun yok</string>
+    <string name="health_notes">%1$d bilgi</string>
+    <string name="health_more">%1$d kayıt daha</string>
+    <string name="health_unseen_count">%1$d yere bakılamadı</string>
+    <string name="health_unseen_title">Bakılamayan yerler</string>
+    <string name="health_failed">Sunucuya bakılamadı</string>
+    <string name="health_checks">Modelin baktıkları: %1$s</string>
+    <string name="health_caution">Komut çalıştırmadan önce kontrol edin; bu cevap sunucu kayıtları okunarak yazıldı.</string>
+    <string name="health_why">Neden?</string>
+    <string name="health_question">“%1$s”: bu neden oluyor ve ne yapmalıyım?</string>
+    <string name="health_level_critical">Kritik</string>
+    <string name="health_level_warning">Uyarı</string>
+    <string name="health_level_info">Bilgi</string>
+</resources>

@@ -83,6 +83,9 @@ class SisyphosApi(private val client: Call.Factory, private val base: suspend ()
 
     suspend fun monitorSnapshot(): MonitorSnapshot = get(listOf("monitor", "snapshot"), MonitorSnapshot.serializer())
 
+    /** Measured while we wait, about two seconds. */
+    suspend fun serverHealth(): HealthDto = get(listOf("server", "health"), HealthDto.serializer())
+
     // ---- plumbing ----
 
     private suspend fun <T> get(

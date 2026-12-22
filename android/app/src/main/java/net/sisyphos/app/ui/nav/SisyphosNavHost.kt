@@ -189,6 +189,7 @@ fun SisyphosNavHost(container: AppContainer, debugQr: String?) {
                     when (val taken = if (sharedNow != null) container.shares.take(shareSerial) else null) {
                         is SharedContent.Text -> vm.appendDraft(taken.text)
                         is SharedContent.File -> vm.attachPrepared(taken.file)
+                        is SharedContent.ServerQuestion -> vm.askAboutServer(taken.text)
                         null -> Unit
                     }
                 }

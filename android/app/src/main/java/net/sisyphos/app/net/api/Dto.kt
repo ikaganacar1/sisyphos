@@ -112,6 +112,42 @@ data class SourceDto(
     val readStatusValue: ReadStatus get() = ReadStatus.parse(readStatus)
 }
 
+/** One thing the server doctor found. Written by its fixed rules, never by a model. */
+@Serializable
+data class FindingDto(
+    val id: String = "",
+    val severity: String = "",
+    val title: String = "",
+    val evidence: String = "",
+    val advice: String = "",
+) {
+    val level: FindingLevel get() = FindingLevel.parse(severity)
+}
+
+enum class FindingLevel(val wire: String) {
+    CRITICAL("critical"), WARNING("warning"), INFO("info");
+
+    companion object {
+        fun parse(raw: String?): FindingLevel = entries.firstOrNull { it.wire == raw } ?: INFO
+    }
+}
+
+/** A place the doctor could not look at. Never to be mistaken for "no problem there". */
+@Serializable
+data class UnseenDto(val name: String = "", val reason: String = "")
+
+/** The doctor's report: with an answer (then [checks] names what the model looked at besides), or on its own. */
+@Serializable
+data class HealthDto(
+    /** Local time of the server, `YYYY-MM-DD HH:MM:SS`; null when there was no report. */
+    val at: String? = null,
+    val findings: List<FindingDto> = emptyList(),
+    val unknown: List<UnseenDto> = emptyList(),
+    val checks: List<String> = emptyList(),
+    /** Why there is no report (Turkish), or null. */
+    val error: String? = null,
+)
+
 @Serializable
 data class MessageDto(
     val id: String,
@@ -128,6 +164,8 @@ data class MessageDto(
     val error: ErrorInfo? = null,
     /** The gateway's taint of this message (absent on an older gateway: false). */
     val tainted: Boolean = false,
+    /** Only on an answer to a question about the server. */
+    val health: HealthDto? = null,
 ) {
     val statusValue: MessageStatus get() = MessageStatus.parse(status)
 }
@@ -152,6 +190,7 @@ data class RunDto(
     @SerialName("text_length") val textLength: Int = 0,
     @SerialName("finish_reason") val finishReason: String? = null,
     val sources: List<SourceDto> = emptyList(),
+    val health: HealthDto? = null,
     val error: ErrorInfo? = null,
     @SerialName("pending_proposals") val pendingProposals: List<ToolProposalData> = emptyList(),
 ) {
@@ -266,6 +305,8 @@ data class PostMessageRequest(
     val tools: Boolean? = null,
     /** The text came from another app or was pasted. Only sent when true, so an older gateway sees the P4a frame. */
     val external: Boolean? = null,
+    /** About the server itself: the gateway adds the doctor's report and tools. Only sent when true. */
+    val server: Boolean? = null,
 )
 
 @Serializable

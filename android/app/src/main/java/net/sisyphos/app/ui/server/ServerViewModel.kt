@@ -2,6 +2,7 @@ package net.sisyphos.app.ui.server
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import java.time.Instant
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -11,11 +12,22 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
-import net.sisyphos.app.ui.stone.RIDGE_SAMPLES
 import net.sisyphos.app.data.ActiveAlert
+import net.sisyphos.app.net.api.ApiException
+import net.sisyphos.app.net.api.HealthDto
 import net.sisyphos.app.net.api.MonitorSnapshot
 import net.sisyphos.app.net.events.ConnectionState
-import java.time.Instant
+import net.sisyphos.app.ui.stone.RIDGE_SAMPLES
+
+/** The doctor's report on this screen. */
+data class HealthUi(
+    val report: HealthDto? = null,
+    val measuring: Boolean = false,
+    /** Why the last measurement gave nothing: the gateway's own Turkish sentence, or "" when it could not be reached. */
+    val problem: String? = null,
+    /** False once an older gateway has said that it has no such thing; the section is then not there. */
+    val offered: Boolean = true,
+)
 
 data class ServerUiState(
     /** Null until the first successful read. */
@@ -29,6 +41,7 @@ data class ServerUiState(
     /** Counts the samples in [load]. */
     val samples: Int = 0,
     val sampleSeconds: Double = 5.0,
+    val health: HealthUi = HealthUi(),
 ) {
     /** The gateway reported no sample yet (`sampled_at` is null). */
     val sampleUnknown: Boolean get() = snapshot != null && snapshot.sampledAt == null
@@ -49,7 +62,9 @@ class ServerViewModel(
     alerts: Flow<List<ActiveAlert>>,
     connection: Flow<ConnectionState>,
     private val pollMs: Long = POLL_MS,
+    private val fetchHealth: suspend () -> HealthDto = { HealthDto() },
 ) : ViewModel() {
+    private val health = MutableStateFlow(HealthUi())
     private val snapshot = MutableStateFlow<MonitorSnapshot?>(null)
     private val unreachable = MutableStateFlow(false)
 
@@ -57,8 +72,10 @@ class ServerViewModel(
 
     private val past = MutableStateFlow(Past())
 
-    val state: StateFlow<ServerUiState> = combine(snapshot, unreachable, alerts, connection, past) { s, u, a, c, p ->
-        ServerUiState(s, u, a, c, p.load, p.samples, p.seconds)
+    val state: StateFlow<ServerUiState> = combine(
+        snapshot, unreachable, alerts, connection, combine(past, health, ::Pair),
+    ) { s, u, a, c, (p, h) ->
+        ServerUiState(s, u, a, c, p.load, p.samples, p.seconds, h)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ServerUiState())
 
     /** Reads once; a failure keeps the last snapshot and marks it stale. */
@@ -72,6 +89,26 @@ class ServerViewModel(
             throw e
         } catch (e: Exception) {
             unreachable.value = true
+        }
+    }
+
+    /** Asks the doctor once (about two seconds). A failure keeps the older report, with its own time on it. */
+    suspend fun measure() {
+        if (health.value.measuring) return
+        health.update { it.copy(measuring = true) }
+        try {
+            val report = fetchHealth()
+            health.value = HealthUi(report)
+        } catch (e: CancellationException) {
+            health.update { it.copy(measuring = false) }
+            throw e
+        } catch (e: ApiException) {
+            health.update {
+                if (e.status == 404) HealthUi(offered = false)
+                else it.copy(measuring = false, problem = if (e.code == DOCTOR_UNAVAILABLE) e.message else "")
+            }
+        } catch (_: Exception) {
+            health.update { it.copy(measuring = false, problem = "") }
         }
     }
 
@@ -98,5 +135,6 @@ class ServerViewModel(
 
     companion object {
         const val POLL_MS = 5_000L
+        private const val DOCTOR_UNAVAILABLE = "server_doctor_unavailable"
     }
 }

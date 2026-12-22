@@ -6,6 +6,7 @@ import net.sisyphos.app.data.db.ConversationEntity
 import net.sisyphos.app.data.db.MessageEntity
 import net.sisyphos.app.net.api.ApiJson
 import net.sisyphos.app.net.api.ConversationDto
+import net.sisyphos.app.net.api.HealthDto
 import net.sisyphos.app.net.api.MessageDto
 import net.sisyphos.app.net.api.MessageStatus
 import net.sisyphos.app.net.api.SourceDto
@@ -17,6 +18,11 @@ fun encodeSources(sources: List<SourceDto>): String = ApiJson.encodeToString(sou
 
 fun decodeSources(json: String): List<SourceDto> =
     runCatching { ApiJson.decodeFromString(sourcesSerializer, json) }.getOrDefault(emptyList())
+
+fun encodeHealth(health: HealthDto): String = ApiJson.encodeToString(HealthDto.serializer(), health)
+
+fun decodeHealth(json: String?): HealthDto? =
+    json?.let { runCatching { ApiJson.decodeFromString(HealthDto.serializer(), it) }.getOrNull() }
 
 fun encodeIds(ids: List<String>): String = ApiJson.encodeToString(idsSerializer, ids)
 
@@ -31,7 +37,7 @@ fun ConversationDto.toEntity(deleted: Boolean = false) =
  * what the event stream already wrote, so it never moves an answer backwards:
  *  - a locally finished answer (done, error, cancelled) is not turned back into `pending`; the row is kept;
  *  - while both sides are pending, the longer text wins and non-empty local sources are not replaced by an
- *    empty list.
+ *    empty list; the same goes for the doctor's report, which only grows while the answer is written.
  * The client-only fields survive.
  */
 fun MessageDto.toEntity(conversationId: String, existing: MessageEntity?): MessageEntity {
@@ -41,6 +47,8 @@ fun MessageDto.toEntity(conversationId: String, existing: MessageEntity?): Messa
     val localText = existing?.takeIf { bothPending && DeltaMerge.length(it.text) > DeltaMerge.length(text) }?.text
     val keepSources = bothPending && sources.isEmpty() && existing != null &&
         decodeSources(existing.sourcesJson).isNotEmpty()
+    val localHealth = existing?.healthJson
+    val keepHealth = health == null || bothPending && (decodeHealth(localHealth)?.checks?.size ?: -1) > health.checks.size
     return MessageEntity(
         id = id,
         conversationId = conversationId,
@@ -59,6 +67,8 @@ fun MessageDto.toEntity(conversationId: String, existing: MessageEntity?): Messa
         tools = existing?.tools ?: false,
         external = existing?.external ?: false,
         tainted = tainted || existing?.tainted == true,
+        server = existing?.server ?: false,
+        healthJson = if (keepHealth) localHealth else encodeHealth(health!!),
         finishReason = existing?.finishReason,
     )
 }

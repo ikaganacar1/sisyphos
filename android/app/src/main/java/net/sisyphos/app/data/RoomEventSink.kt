@@ -1,13 +1,12 @@
 package net.sisyphos.app.data
 
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
-import java.util.concurrent.atomic.AtomicLong
 import net.sisyphos.app.data.db.ConversationDao
 import net.sisyphos.app.data.db.DraftDao
 import net.sisyphos.app.data.db.HistoryDao
-import net.sisyphos.app.data.db.append
 import net.sisyphos.app.data.db.MessageDao
 import net.sisyphos.app.data.db.MessageEntity
 import net.sisyphos.app.data.db.RunDao
@@ -15,6 +14,7 @@ import net.sisyphos.app.data.db.RunEntity
 import net.sisyphos.app.data.db.SyncDao
 import net.sisyphos.app.data.db.SyncEntity
 import net.sisyphos.app.data.db.TransactionRunner
+import net.sisyphos.app.data.db.append
 import net.sisyphos.app.net.api.ApiException
 import net.sisyphos.app.net.api.MessageStatus
 import net.sisyphos.app.net.api.RunDto
@@ -25,6 +25,7 @@ import net.sisyphos.app.net.events.EventSink
 import net.sisyphos.app.net.events.RunDeltaData
 import net.sisyphos.app.net.events.RunDoneData
 import net.sisyphos.app.net.events.RunErrorData
+import net.sisyphos.app.net.events.RunHealthData
 import net.sisyphos.app.net.events.RunSourcesData
 import net.sisyphos.app.net.events.RunStatusData
 import net.sisyphos.app.net.events.ServerEvent
@@ -144,6 +145,7 @@ class RoomEventSink(
     private suspend fun applyEvent(event: ServerEvent, resynced: RunDto?, ts: String): (suspend () -> Unit)? = when (event) {
         is ServerEvent.RunStatus -> status(event.data).let { null }
         is ServerEvent.RunSources -> sources(event.data).let { null }
+        is ServerEvent.RunHealth -> health(event.data).let { null }
         is ServerEvent.RunDelta -> delta(event.data, resynced).let { null }
         is ServerEvent.RunDone -> done(event.data)
         is ServerEvent.RunError -> failed(event.data)
@@ -239,6 +241,12 @@ class RoomEventSink(
         val message = messages.get(data.assistantMessageId)
         if (message == null) return noteEarly(data.runId, data.assistantMessageId)
         messages.upsert(message.copy(sourcesJson = encodeSources(data.sources)))
+    }
+
+    private suspend fun health(data: RunHealthData) {
+        val message = messages.get(data.assistantMessageId)
+        if (message == null) return noteEarly(data.runId, data.assistantMessageId)
+        messages.upsert(message.copy(healthJson = encodeHealth(data.health)))
     }
 
     private suspend fun delta(data: RunDeltaData, resynced: RunDto?) {

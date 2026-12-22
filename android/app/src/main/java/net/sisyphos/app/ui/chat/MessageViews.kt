@@ -58,9 +58,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
-import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.stringResource
@@ -75,10 +75,10 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.mikepenz.markdown.compose.MarkdownElement
 import com.mikepenz.markdown.compose.components.markdownComponents
 import com.mikepenz.markdown.compose.elements.MarkdownCodeBlock
 import com.mikepenz.markdown.compose.elements.MarkdownCodeFence
-import com.mikepenz.markdown.compose.MarkdownElement
 import com.mikepenz.markdown.m3.Markdown
 import com.mikepenz.markdown.m3.markdownColor
 import com.mikepenz.markdown.m3.markdownTypography
@@ -88,12 +88,15 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import net.sisyphos.app.R
 import net.sisyphos.app.data.ChatRepository
+import net.sisyphos.app.net.api.HealthDto
 import net.sisyphos.app.net.api.ReadStatus
 import net.sisyphos.app.net.api.RunStage
 import net.sisyphos.app.net.api.SourceDto
 import net.sisyphos.app.ui.components.ButtonKind
 import net.sisyphos.app.ui.components.StoneButton
 import net.sisyphos.app.ui.components.sinks
+import net.sisyphos.app.ui.server.HealthCard
+import net.sisyphos.app.ui.server.HealthFooter
 import net.sisyphos.app.ui.stone.ClimbingStone
 import net.sisyphos.app.ui.theme.Carved
 import net.sisyphos.app.ui.theme.LocalStill
@@ -225,11 +228,13 @@ fun AssistantBlock(
     onAllow: (String) -> Unit,
     onDeny: (String) -> Unit,
     places: BlockPlaces = remember { BlockPlaces() },
+    onShowHealth: (HealthDto) -> Unit = {},
 ) {
     val text = item.message.text
     val live = item.live
     val streaming = live != null && live.stage == RunStage.GENERATING
     Column(Modifier.fillMaxWidth().onPlaced { places.item = it }, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        item.health?.let { health -> HealthCard(health) { onShowHealth(health) } }
         if (item.sources.isNotEmpty()) SourcesSummary(item.sources)
         if (text.isNotBlank()) {
             val shown = remember(text, item.sources) { Citations.literalBlockHtml(Citations.linkify(text, item.sources)) }
@@ -239,6 +244,8 @@ fun AssistantBlock(
                 AnswerMarkdown(
                     rememberThrottled(shown, active = streaming),
                     immediate = live == null && shown.length <= IMMEDIATE_MAX_CHARS, places = places,
+                    // A command here may have been put into the model's mouth by a log line: not one tap away.
+                    copyCode = item.health == null,
                 )
             }
             // Words can be picked out once they no longer change under the finger.
@@ -273,6 +280,7 @@ fun AssistantBlock(
                 color = MaterialTheme.stone.muted,
             )
         }
+        if (live == null && text.isNotBlank()) item.health?.let { HealthFooter(it) }
         if (live == null && text.isNotBlank()) AnswerActions(text)
         if (item.sources.isNotEmpty()) SourceCards(item.sources, onOpenUrl, onShowSources)
     }
@@ -353,17 +361,17 @@ private fun CopyButton(text: String, label: String) {
 
 /** A block of code: its language, a button that copies it, and lines that scroll sideways instead of wrapping. */
 @Composable
-private fun CodeBlock(code: String, language: String?, style: TextStyle) {
+private fun CodeBlock(code: String, language: String?, style: TextStyle, copy: Boolean) {
     Column(
         Modifier.fillMaxWidth().padding(vertical = 4.dp).clip(MaterialTheme.shapes.medium).background(MaterialTheme.stone.code),
     ) {
-        Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().heightIn(min = 40.dp).padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             DisableSelection {
                 Text(
                     language.orEmpty(), Modifier.weight(1f), style = MaterialTheme.typography.labelSmall.copy(fontFamily = Mono),
                     color = MaterialTheme.stone.muted,
                 )
-                CopyButton(code, stringResource(R.string.chat_copy_code))
+                if (copy) CopyButton(code, stringResource(R.string.chat_copy_code))
             }
         }
         Text(
@@ -374,7 +382,12 @@ private fun CodeBlock(code: String, language: String?, style: TextStyle) {
 }
 
 @Composable
-internal fun AnswerMarkdown(text: String, immediate: Boolean = false, places: BlockPlaces = remember { BlockPlaces() }) {
+internal fun AnswerMarkdown(
+    text: String,
+    immediate: Boolean = false,
+    places: BlockPlaces = remember { BlockPlaces() },
+    copyCode: Boolean = true,
+) {
     val body = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onBackground)
     val title = body.copy(fontFamily = Carved, fontWeight = FontWeight.Medium)
     val mono = body.copy(fontFamily = Mono, fontSize = 13.5.sp)
@@ -409,8 +422,8 @@ internal fun AnswerMarkdown(text: String, immediate: Boolean = false, places: Bl
             ),
         ),
         components = markdownComponents(
-            codeFence = { model -> MarkdownCodeFence(model.content, model.node, model.typography.code) { code, language, style -> CodeBlock(code, language, style) } },
-            codeBlock = { model -> MarkdownCodeBlock(model.content, model.node, model.typography.code) { code, language, style -> CodeBlock(code, language, style) } },
+            codeFence = { model -> MarkdownCodeFence(model.content, model.node, model.typography.code) { code, language, style -> CodeBlock(code, language, style, copyCode) } },
+            codeBlock = { model -> MarkdownCodeBlock(model.content, model.node, model.typography.code) { code, language, style -> CodeBlock(code, language, style, copyCode) } },
         ),
         success = { state, components, modifier ->
             PlacedBlocks(places, modifier) {

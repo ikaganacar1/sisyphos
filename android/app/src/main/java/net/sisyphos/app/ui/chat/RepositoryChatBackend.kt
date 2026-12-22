@@ -62,9 +62,10 @@ class RepositoryChatBackend(
         attachments: List<String>,
         tools: Boolean,
         external: Boolean,
+        server: Boolean,
         draftKey: String?,
         draftText: String,
-    ) = chat.send(conversationId, text, model, web, attachments, tools, external, draftKey, draftText)
+    ) = chat.send(conversationId, text, model, web, attachments, tools, external, server, draftKey, draftText)
 
     override suspend fun resend(pendingId: String) = chat.resend(pendingId)
     override suspend fun retry(assistantMessageId: String) = chat.retry(assistantMessageId)

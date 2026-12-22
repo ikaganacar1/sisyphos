@@ -3,14 +3,18 @@ package net.sisyphos.app.ui.chat
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.CreationExtras
-import androidx.lifecycle.createSavedStateHandle
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Job
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -23,27 +27,25 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.Deferred
-import kotlinx.coroutines.async
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import java.util.concurrent.atomic.AtomicLong
 import net.sisyphos.app.data.ChatRepository
 import net.sisyphos.app.data.ConversationGone
 import net.sisyphos.app.data.LEFTOVER_DRAFT
+import net.sisyphos.app.data.ModelInfo
 import net.sisyphos.app.data.NEW_CHAT_DRAFT
 import net.sisyphos.app.data.SEPARATOR
-import net.sisyphos.app.data.ModelInfo
 import net.sisyphos.app.data.db.ConversationEntity
 import net.sisyphos.app.data.db.DraftEntity
 import net.sisyphos.app.data.db.JournalEntity
 import net.sisyphos.app.data.db.LocalStatus
 import net.sisyphos.app.data.db.MessageEntity
 import net.sisyphos.app.data.db.RunEntity
+import net.sisyphos.app.data.decodeHealth
 import net.sisyphos.app.data.decodeIds
 import net.sisyphos.app.data.decodeSources
+import net.sisyphos.app.net.api.HealthDto
 import net.sisyphos.app.net.api.MessageStatus
 import net.sisyphos.app.net.api.ModelState
 import net.sisyphos.app.net.api.RunStage
@@ -63,7 +65,7 @@ interface ChatBackend {
     suspend fun refreshModels()
     suspend fun create(model: String?): String
     suspend fun send(conversationId: String, text: String, model: String?, web: Boolean,
-        attachments: List<String>, tools: Boolean, external: Boolean, draftKey: String?, draftText: String): String
+        attachments: List<String>, tools: Boolean, external: Boolean, server: Boolean, draftKey: String?, draftText: String): String
     suspend fun resend(pendingId: String)
     suspend fun retry(assistantMessageId: String): String?
     suspend fun cancel(runId: String)
@@ -137,6 +139,8 @@ sealed interface ChatItem {
     data class Assistant(
         val message: MessageEntity,
         val sources: List<SourceDto>,
+        /** The server doctor's report this answer was written with, or null. */
+        val health: HealthDto? = null,
         /** Non-null while the run of this answer is in flight. */
         val live: RunStatus?,
         val runId: String?,
@@ -165,6 +169,8 @@ data class ChatUiState(
     /** The "Araçlar" toggle; only ever true for a model with tools while at least one tool is on. */
     val tools: Boolean = false,
     val toolsAvailable: Boolean = false,
+    /** The "Sunucu" toggle: the next question is about the server itself. */
+    val server: Boolean = false,
     val draft: String = "",
     /** Bumped only when the ViewModel itself replaces the draft (send, restore, share), never by typing. */
     val draftVersion: Int = 0,
@@ -218,6 +224,7 @@ class ChatViewModel(
     }
     private val web = MutableStateFlow(false)
     private val tools = MutableStateFlow(false)
+    private val server = MutableStateFlow(false)
     private val attachments = MutableStateFlow<List<AttachmentUi>>(emptyList())
     private val chosenModel = MutableStateFlow<String?>(null)
     private val hasMore = MutableStateFlow(false)
@@ -256,8 +263,8 @@ class ChatViewModel(
         messages, conversation, liveRun, backend.models, backend.defaultTextModel,
     ) { list, conv, run, models, default -> Remote(list, conv, run, models, default) }
 
-    private val toolState = combine(tools, backend.toolsEnabled(), cards) { on, enabled, rows ->
-        ToolState(on, enabled, rows)
+    private val toolState = combine(tools, backend.toolsEnabled(), cards, server) { on, enabled, rows, aboutServer ->
+        ToolState(on, enabled, rows, aboutServer)
     }
 
     private data class Extras(val picked: String?, val more: Boolean, val tools: ToolState, val load: ChatLoad)
@@ -549,6 +556,15 @@ class ChatViewModel(
 
     fun toggleTools() = tools.update { !it }
 
+    fun toggleServer() = server.update { !it }
+
+    /** "Neden?" on the server screen: the question stands ready with "Sunucu" on. Sending it is the owner's tap. */
+    fun askAboutServer(question: String) {
+        server.value = true
+        replaceDraft { question }
+        schedulePersist()
+    }
+
     /** "İzin ver" on a card. */
     fun approve(proposalId: String) = backend.approveProposal(proposalId)
 
@@ -579,6 +595,7 @@ class ChatViewModel(
         val files = sentAttachments.mapNotNull { it.uploadId }
         val webOn = web.value
         val toolsOn = tools.value && state.value.toolsAvailable
+        val aboutServer = server.value
         val model = state.value.model
         val typedIn = draftKey()
         // The text is in the store before anything else happens; it stays there until the message row exists.
@@ -611,7 +628,7 @@ class ChatViewModel(
                 }
                 try {
                     // The draft goes in the same transaction that stores the pending row (never both, never neither).
-                    backend.send(id, text, model, webOn, files, toolsOn, external, typedIn, sentDraft)
+                    backend.send(id, text, model, webOn, files, toolsOn, external, aboutServer, typedIn, sentDraft)
                     persisted = Draft() // the store no longer holds it: the same words typed again are a new draft
                 } catch (e: CancellationException) {
                     throw e
@@ -794,7 +811,7 @@ class ChatViewModel(
         val defaultModel: String?,
     )
 
-    private class ToolState(val on: Boolean, val enabled: Boolean, val rows: List<JournalEntity>)
+    private class ToolState(val on: Boolean, val enabled: Boolean, val rows: List<JournalEntity>, val server: Boolean)
 
     private fun build(
         r: Remote,
@@ -828,6 +845,7 @@ class ChatViewModel(
             web = webOn,
             tools = toolsNow.on,
             toolsAvailable = info?.tools == true && toolsNow.enabled,
+            server = toolsNow.server,
             draft = text.text,
             draftVersion = text.version,
             attachments = files,
@@ -891,6 +909,7 @@ class ChatViewModel(
         return ChatItem.Assistant(
             message = m,
             sources = decodeSources(m.sourcesJson),
+            health = decodeHealth(m.healthJson),
             live = if (pending) liveStatus(run, modelInfo) else null,
             runId = m.runId ?: run?.id,
             failed = m.status == MessageStatus.ERROR.wire,

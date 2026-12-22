@@ -3,6 +3,7 @@ package net.sisyphos.app.debug
 import android.content.Intent
 import kotlinx.coroutines.flow.StateFlow
 import net.sisyphos.app.AppContainer
+import net.sisyphos.app.net.api.HealthDto
 import net.sisyphos.app.net.api.MonitorSnapshot
 import net.sisyphos.app.net.events.ConnectionState
 
@@ -14,6 +15,8 @@ object DebugSeed {
     val connection: StateFlow<ConnectionState>? = null
 
     fun monitor(): MonitorSnapshot? = null
+
+    fun health(): HealthDto? = null
 
     val hour: Int? = null
 

@@ -100,10 +100,10 @@ interface MessageDao {
     @Query("SELECT COUNT(*) FROM messages WHERE conversation_id = :id")
     suspend fun countIn(id: String): Int
 
-    /** Messages that brought outside text into the conversation: web sources, attachments, a web send. */
+    /** Messages that brought outside text into the conversation: web sources, attachments, a web send, server records. */
     @Query(
         "SELECT COUNT(*) FROM messages WHERE conversation_id = :id " +
-            "AND (sources_json != '[]' OR attachments_json != '[]' OR web = 1 OR external = 1 OR tainted = 1)",
+            "AND (sources_json != '[]' OR attachments_json != '[]' OR web = 1 OR external = 1 OR tainted = 1 OR server = 1)",
     )
     suspend fun untrustedIn(id: String): Int
 

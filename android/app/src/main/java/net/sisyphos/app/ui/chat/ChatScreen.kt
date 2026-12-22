@@ -51,6 +51,7 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Language
@@ -113,6 +114,7 @@ import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.launch
 import net.sisyphos.app.R
 import net.sisyphos.app.data.ModelInfo
+import net.sisyphos.app.net.api.HealthDto
 import net.sisyphos.app.net.api.ModelState
 import net.sisyphos.app.net.api.SourceDto
 import net.sisyphos.app.net.events.ConnectionState
@@ -124,6 +126,7 @@ import net.sisyphos.app.ui.components.StoneButton
 import net.sisyphos.app.ui.components.groupShape
 import net.sisyphos.app.ui.components.sinks
 import net.sisyphos.app.ui.conversations.RenameDialog
+import net.sisyphos.app.ui.server.HealthSheet
 import net.sisyphos.app.ui.stone.ClimbingStone
 import net.sisyphos.app.ui.stone.Hillside
 import net.sisyphos.app.ui.theme.LocalStill
@@ -178,6 +181,7 @@ fun ChatScreen(
     }
     var modelSheet by remember { mutableStateOf(false) }
     var sources by remember { mutableStateOf<List<SourceDto>?>(null) }
+    var health by remember { mutableStateOf<HealthDto?>(null) }
     var renaming by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf(false) }
 
@@ -211,6 +215,8 @@ fun ChatScreen(
                 onPhoto = { photos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
                 onFile = { picker.launch(arrayOf("application/pdf", "text/*")) },
                 onWeb = viewModel::toggleWeb,
+                onServer = viewModel::toggleServer,
+                onShowHealth = { health = it },
             )
             News(snackbar, Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp))
         }
@@ -221,6 +227,7 @@ fun ChatScreen(
             onStop = viewModel::stop,
             onToggleWeb = viewModel::toggleWeb,
             onToggleTools = viewModel::toggleTools,
+            onToggleServer = viewModel::toggleServer,
             onAttach = { picker.launch(arrayOf("image/*", "application/pdf", "text/*")) },
             onRemoveAttachment = viewModel::removeAttachment,
         )
@@ -232,6 +239,7 @@ fun ChatScreen(
             onDismiss = { modelSheet = false })
     }
     sources?.let { list -> SourcesSheet(list, openUrl, onDismiss = { sources = null }) }
+    health?.let { HealthSheet(it, onDismiss = { health = null }) }
     if (renaming) {
         RenameDialog(state.title, onDismiss = { renaming = false }, onSave = {
             viewModel.rename(it)
@@ -386,6 +394,8 @@ private fun MessageList(
     onPhoto: () -> Unit,
     onFile: () -> Unit,
     onWeb: () -> Unit,
+    onServer: () -> Unit,
+    onShowHealth: (HealthDto) -> Unit,
 ) {
     val labels = StageLabels(
         stringResource(R.string.stage_queued),
@@ -406,7 +416,7 @@ private fun MessageList(
         when (state.load) {
             ChatLoad.LOADING -> LoadingChat()
             ChatLoad.FAILED -> LoadFailedChat(onReload)
-            ChatLoad.LOADED -> EmptyChat(state, onPhoto, onFile, onWeb)
+            ChatLoad.LOADED -> EmptyChat(state, onPhoto, onFile, onWeb, onServer)
         }
         return
     }
@@ -519,6 +529,7 @@ private fun MessageList(
                     is ChatItem.Assistant ->
                         AssistantBlock(
                             item, labels, onRetry, onOpenUrl, onShowSources, onAllow, onDeny, places.getOrPut(item.key) { BlockPlaces() },
+                            onShowHealth,
                         )
                 }
             }
@@ -608,7 +619,7 @@ private fun LoadFailedChat(onReload: () -> Unit) {
 
 /** A new conversation: the stone waits at the foot of the hill, and three ways to begin besides typing. */
 @Composable
-private fun EmptyChat(state: ChatUiState, onPhoto: () -> Unit, onFile: () -> Unit, onWeb: () -> Unit) {
+private fun EmptyChat(state: ChatUiState, onPhoto: () -> Unit, onFile: () -> Unit, onWeb: () -> Unit, onServer: () -> Unit) {
     val still = LocalStill.current
     val climb = remember { Animatable(if (still) 0.16f else 0f) }
     LaunchedEffect(Unit) { climb.animateTo(0.16f, spring(dampingRatio = 0.75f, stiffness = 60f)) }
@@ -622,7 +633,8 @@ private fun EmptyChat(state: ChatUiState, onPhoto: () -> Unit, onFile: () -> Uni
             val eyes = state.models.filter { it.vision }.singleOrNull()?.name?.takeIf { it != state.model }
             val lines = listOfNotNull(
                 state.model?.let { stringResource(R.string.chat_empty_model, it) },
-                eyes?.let { stringResource(R.string.chat_empty_vision, it) },
+                eyes?.takeIf { !state.server }?.let { stringResource(R.string.chat_empty_vision, it) },
+                if (state.server) stringResource(R.string.chat_empty_server) else null,
             )
             Text(
                 lines.joinToString(" ").ifBlank { stringResource(R.string.chat_empty_body) },
@@ -635,6 +647,7 @@ private fun EmptyChat(state: ChatUiState, onPhoto: () -> Unit, onFile: () -> Uni
             StoneButton(stringResource(R.string.chat_start_photo), onPhoto, kind = ButtonKind.QUIET, icon = Icons.Outlined.Image)
             StoneButton(stringResource(R.string.chat_start_file), onFile, kind = ButtonKind.QUIET, icon = Icons.Outlined.Description)
             if (!state.web) StoneButton(stringResource(R.string.chat_start_web), onWeb, kind = ButtonKind.QUIET, icon = Icons.Outlined.Language)
+            if (!state.server) StoneButton(stringResource(R.string.chat_start_server), onServer, kind = ButtonKind.QUIET, icon = Icons.Outlined.Dns)
         }
         Spacer(Modifier.height(16.dp))
     }

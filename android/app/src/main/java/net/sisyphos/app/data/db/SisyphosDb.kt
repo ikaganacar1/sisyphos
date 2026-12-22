@@ -9,8 +9,8 @@ import androidx.room.withTransaction
 import androidx.sqlite.db.SupportSQLiteDatabase
 
 /**
- * Room schema v5 (A11; v2 added `sync.needs_resync`, v3 the tool journal and history marks, v4 the quota receipts,
- * v5 `messages.external` and `messages.tainted` and the drafts table). Every step from v2 on has a real migration ([MIGRATION_2_3] and the ones after it) and
+ * Room schema v6 (A11; v2 added `sync.needs_resync`, v3 the tool journal and history marks, v4 the quota receipts,
+ * v5 `messages.external` and `messages.tainted` and the drafts table, v6 `messages.server` and `messages.health_json`). Every step from v2 on has a real migration ([MIGRATION_2_3] and the ones after it) and
  * no destructive fallback applies from v2 on: unsent messages exist only on the phone, and the tool journal knows
  * whether a critical action may already have happened. Only v1 (a development build, never released) is dropped.
  * The schemas are exported to `app/schemas`; add the next version's file with every bump and a migration test.
@@ -20,7 +20,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         ConversationEntity::class, MessageEntity::class, RunEntity::class, SyncEntity::class,
         JournalEntity::class, HistoryMarkEntity::class, QuotaEntity::class, DraftEntity::class,
     ],
-    version = 5,
+    version = 6,
     exportSchema = true,
 )
 abstract class SisyphosDb : RoomDatabase() {
@@ -84,8 +84,16 @@ val MIGRATION_4_5 = object : Migration(4, 5) {
     }
 }
 
-/** Room chains these, so a phone on v2 reaches v5 through all three and one on v4 through the last. */
-val MIGRATIONS: Array<Migration> = arrayOf(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+/** v5 to v6: questions about the server, and the doctor's report their answers were written with. */
+val MIGRATION_5_6 = object : Migration(5, 6) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE `messages` ADD COLUMN `server` INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE `messages` ADD COLUMN `health_json` TEXT")
+    }
+}
+
+/** Room chains these, so a phone on v2 reaches the newest version through all of them and one on v5 through the last. */
+val MIGRATIONS: Array<Migration> = arrayOf(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
 
 /**
  * Runs a block in one database transaction. The sink and the repositories go through this interface

@@ -1,22 +1,21 @@
 package net.sisyphos.app.data
 
 import java.io.IOException
-import java.util.concurrent.ConcurrentHashMap
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.launch
 import java.time.Instant
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import net.sisyphos.app.data.db.ConversationDao
-import net.sisyphos.app.data.db.DraftDao
-import net.sisyphos.app.data.db.append
 import net.sisyphos.app.data.db.ConversationEntity
+import net.sisyphos.app.data.db.DraftDao
 import net.sisyphos.app.data.db.HistoryDao
 import net.sisyphos.app.data.db.JournalDao
 import net.sisyphos.app.data.db.LocalStatus
@@ -25,8 +24,10 @@ import net.sisyphos.app.data.db.MessageEntity
 import net.sisyphos.app.data.db.RunDao
 import net.sisyphos.app.data.db.RunEntity
 import net.sisyphos.app.data.db.TransactionRunner
+import net.sisyphos.app.data.db.append
 import net.sisyphos.app.data.db.markComplete
 import net.sisyphos.app.net.api.ApiException
+import net.sisyphos.app.net.api.HealthDto
 import net.sisyphos.app.net.api.MessageStatus
 import net.sisyphos.app.net.api.PostMessageRequest
 import net.sisyphos.app.net.api.PostMessageResponse
@@ -251,6 +252,7 @@ class ChatRepository(
         attachments: List<String> = emptyList(),
         tools: Boolean = false,
         external: Boolean = false,
+        server: Boolean = false,
         /**
          * The draft this text was typed in: removed in the same transaction that stores the pending row, but only
          * while it still is [draftText]. Another screen may have written a new one under the same key meanwhile.
@@ -280,6 +282,7 @@ class ChatRepository(
                     web = web,
                     tools = tools,
                     external = external,
+                    server = server,
                 ),
             )
             draftKey?.let { drafts.deleteIfText(it, draftText) }
@@ -404,11 +407,12 @@ class ChatRepository(
             conversationId = answer.conversationId,
             text = question.text,
             model = answer.model ?: question.model,
-            // The question remembers the choice; sources are the fallback for rows that lost it (REST reload).
+            // The question remembers the choices; what the answer carries is the fallback for rows that lost them (REST reload).
             web = question.web || decodeSources(answer.sourcesJson).isNotEmpty(),
             attachments = decodeIds(question.attachmentsJson),
             tools = question.tools,
             external = question.external,
+            server = question.server || answer.healthJson != null,
         )
     }
 
@@ -434,6 +438,7 @@ class ChatRepository(
         val request = PostMessageRequest(
             key, row.text, row.model, row.web, decodeIds(row.attachmentsJson),
             tools = if (row.tools) true else null, external = if (row.external) true else null,
+            server = if (row.server) true else null,
         )
         val response = post(row, request) ?: return
         val early = commit(row, response)
@@ -553,6 +558,7 @@ class ChatRepository(
                 if (dto.sources.isNotEmpty() && decodeSources(answer.sourcesJson).isEmpty()) {
                     updated = updated.copy(sourcesJson = encodeSources(dto.sources))
                 }
+                dto.health?.takeIf { answer.healthJson == null }?.let { updated = updated.copy(healthJson = encodeHealth(it)) }
                 if (updated != answer) messages.upsert(updated)
             }
         }
@@ -587,6 +593,9 @@ class MonitorRepository(
     /** Told the ids of the open alerts after each snapshot, so that notifications of resolved ones go away. */
     private val onSnapshot: (Set<String>) -> Unit = {},
 ) {
+    /** The doctor's report, measured now. */
+    suspend fun health(): HealthDto = api.serverHealth()
+
     /** Reads the snapshot, seeds the open alerts, and returns it for the server screen. */
     suspend fun refresh() = api.monitorSnapshot().also {
         alerts.replaceAll(it.alerts)

@@ -54,6 +54,10 @@ data class MessageEntity(
     val external: Boolean = false,
     /** The gateway says this message may carry untrusted text (web, an upload, shared or pasted text); not [external]. */
     val tainted: Boolean = false,
+    /** The question is about the server itself (kept for the retry). */
+    val server: Boolean = false,
+    /** The server doctor's report an answer was written with, or null. */
+    @ColumnInfo(name = "health_json") val healthJson: String? = null,
     /** `stop`, `length`, ... from `run.done`; the app says so when the answer was cut at the token limit. */
     @ColumnInfo(name = "finish_reason") val finishReason: String? = null,
 )

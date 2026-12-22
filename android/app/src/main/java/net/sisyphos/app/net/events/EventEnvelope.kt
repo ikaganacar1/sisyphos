@@ -7,6 +7,7 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import net.sisyphos.app.net.api.AlertLevel
 import net.sisyphos.app.net.api.ApiJson
+import net.sisyphos.app.net.api.HealthDto
 import net.sisyphos.app.net.api.RunStage
 import net.sisyphos.app.net.api.SourceDto
 import net.sisyphos.app.net.api.ModelState as ApiModelState
@@ -24,6 +25,7 @@ data class EventEnvelope(
         when (type) {
             "run.status" -> ServerEvent.RunStatus(data.parse(RunStatusData.serializer()))
             "run.sources" -> ServerEvent.RunSources(data.parse(RunSourcesData.serializer()))
+            "run.health" -> ServerEvent.RunHealth(data.parse(RunHealthData.serializer()))
             "run.delta" -> ServerEvent.RunDelta(data.parse(RunDeltaData.serializer()))
             "run.done" -> ServerEvent.RunDone(data.parse(RunDoneData.serializer()))
             "run.error" -> ServerEvent.RunError(data.parse(RunErrorData.serializer()))
@@ -57,6 +59,7 @@ private fun <T> JsonObject.parse(serializer: KSerializer<T>): T = ApiJson.decode
 sealed interface ServerEvent {
     data class RunStatus(val data: RunStatusData) : ServerEvent
     data class RunSources(val data: RunSourcesData) : ServerEvent
+    data class RunHealth(val data: RunHealthData) : ServerEvent
     data class RunDelta(val data: RunDeltaData) : ServerEvent
     data class RunDone(val data: RunDoneData) : ServerEvent
     data class RunError(val data: RunErrorData) : ServerEvent
@@ -88,6 +91,14 @@ data class RunSourcesData(
     @SerialName("run_id") val runId: String,
     @SerialName("assistant_message_id") val assistantMessageId: String,
     val sources: List<SourceDto> = emptyList(),
+)
+
+/** The doctor's report for this answer; sent again, whole, after each further look at the server. */
+@Serializable
+data class RunHealthData(
+    @SerialName("run_id") val runId: String,
+    @SerialName("assistant_message_id") val assistantMessageId: String,
+    val health: HealthDto = HealthDto(),
 )
 
 /** `offset` counts Unicode code points of the text before this chunk (spec §5.2.1). */

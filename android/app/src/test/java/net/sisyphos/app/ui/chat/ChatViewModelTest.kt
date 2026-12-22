@@ -64,6 +64,7 @@ class FakeChatBackend : ChatBackend {
     var openId: String? = "unset"
     val sentTools = mutableListOf<Boolean>()
     val sentExternal = mutableListOf<Boolean>()
+    val sentServer = mutableListOf<Boolean>()
     /** The draft store: key `""` is the new chat. */
     val drafts = mutableMapOf<String, net.sisyphos.app.data.db.DraftEntity>()
     val savedDrafts = mutableListOf<Pair<String, String>>()
@@ -136,10 +137,12 @@ class FakeChatBackend : ChatBackend {
         attachments: List<String>,
         tools: Boolean,
         external: Boolean,
+        server: Boolean,
         draftKey: String?,
         draftText: String,
     ): String {
         sentTools += tools
+        sentServer += server
         sentExternal += external
         calls += "send:$conversationId:$text:$model:$web:${attachments.joinToString(",")}"
         sendGate?.await()

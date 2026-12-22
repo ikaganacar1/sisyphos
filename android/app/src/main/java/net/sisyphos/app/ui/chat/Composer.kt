@@ -10,6 +10,7 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -25,6 +26,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -35,6 +37,7 @@ import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -83,6 +86,7 @@ fun Composer(
     onStop: () -> Unit,
     onToggleWeb: () -> Unit,
     onToggleTools: () -> Unit,
+    onToggleServer: () -> Unit,
     onAttach: () -> Unit,
     onRemoveAttachment: (Long) -> Unit,
 ) {
@@ -150,9 +154,12 @@ fun Composer(
             IconButton(onClick = onAttach, modifier = Modifier.size(48.dp)) {
                 Icon(Icons.Outlined.Add, stringResource(R.string.chat_attach), Modifier.size(24.dp), MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            Toggle(stringResource(R.string.chat_web), Icons.Outlined.Language, state.web, onToggleWeb)
-            if (state.toolsAvailable) Toggle(stringResource(R.string.composer_tools), Icons.Outlined.Build, state.tools, onToggleTools)
-            Box(Modifier.weight(1f))
+            // Three modes do not fit beside each other on a narrow phone or with large letters: then they slide.
+            Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), Arrangement.spacedBy(2.dp)) {
+                Toggle(stringResource(R.string.chat_web), Icons.Outlined.Language, state.web, onToggleWeb)
+                Toggle(stringResource(R.string.composer_server), Icons.Outlined.Dns, state.server, onToggleServer)
+                if (state.toolsAvailable) Toggle(stringResource(R.string.composer_tools), Icons.Outlined.Build, state.tools, onToggleTools)
+            }
             val haptics = LocalHapticFeedback.current
             val stop = state.activeRunId != null
             SendButton(

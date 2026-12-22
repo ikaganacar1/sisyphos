@@ -7,6 +7,7 @@ import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.withContext
@@ -16,11 +17,14 @@ import net.sisyphos.app.data.db.JournalEntity
 import net.sisyphos.app.data.db.LocalStatus
 import net.sisyphos.app.data.db.MessageEntity
 import net.sisyphos.app.data.db.RunEntity
+import net.sisyphos.app.data.encodeHealth
 import net.sisyphos.app.data.encodeSources
 import net.sisyphos.app.net.api.AlertDto
 import net.sisyphos.app.net.api.CardLoad
 import net.sisyphos.app.net.api.EndpointKind
+import net.sisyphos.app.net.api.FindingDto
 import net.sisyphos.app.net.api.GpuDto
+import net.sisyphos.app.net.api.HealthDto
 import net.sisyphos.app.net.api.LoadHistory
 import net.sisyphos.app.net.api.ModelCapabilities
 import net.sisyphos.app.net.api.ModelDto
@@ -29,6 +33,7 @@ import net.sisyphos.app.net.api.ModelsResponse
 import net.sisyphos.app.net.api.MonitorSnapshot
 import net.sisyphos.app.net.api.RunningModel
 import net.sisyphos.app.net.api.SourceDto
+import net.sisyphos.app.net.api.UnseenDto
 import net.sisyphos.app.net.events.ConnectionState
 
 /**
@@ -87,6 +92,25 @@ object DebugSeed {
         )
     }
 
+    private val report = HealthDto(
+        at = "2026-12-22 21:04:00",
+        findings = listOf(
+            FindingDto("f1", "warning", "Wi-Fi kartı kapalı, ama sistem bağlı sanıyor", "wlp8s0 arayüzü kapalı, NetworkManager 'bağlı' diyor.",
+                "Bağlantıyı kapatıp aç; düzelmezse sunucuyu yeniden başlat."),
+            FindingDto("f2", "warning", "plasmashell sürekli işlemci kullanıyor", "Şu an 1 çekirdek, 18 gündür ortalama 0,5.",
+                "Programı kapatıp yeniden aç; masaüstünün parçasıysa oturumu kapatıp aç."),
+            FindingDto("f3", "info", "Yeniden başlatma bekliyor", "2026-12-09 tarihinden beri.", "Uygun bir zamanda yeniden başlat."),
+        ),
+        unknown = listOf(UnseenDto("disk sağlığı", "süre yetmedi")),
+        checks = listOf("ağ", "günlük (ath12k)"),
+    )
+
+    /** The doctor's report of the sample server, after the time a real one takes. */
+    suspend fun health(): HealthDto? = if (!active) null else {
+        delay(1_600)
+        report.copy(checks = emptyList())
+    }
+
     fun openId(intent: Intent?): String? = intent?.getStringExtra("open")
 
     suspend fun seed(container: AppContainer) = withContext(Dispatchers.IO) {
@@ -111,6 +135,7 @@ object DebugSeed {
             listOf(
                 ConversationEntity("seed-c1", "RTX 3090 güç limiti", "muse-fast", at(60), at(0)),
                 ConversationEntity("seed-c2", "vLLM'de 128k bağlam", "muse-fast", at(30), at(4)),
+                ConversationEntity("seed-c9", "Wi-Fi neden çalışmıyor?", "muse-fast", at(24), at(7)),
                 ConversationEntity("seed-c3", "SearXNG ayarları", "muse-fast", at(25), at(8)),
                 ConversationEntity("seed-c4", "Fatura fotoğrafı", "qwen3.8-27b", at(20), at(9)),
                 ConversationEntity("seed-c5", "Fotoğraf yorumu", "qwen3.8-27b", at(15), at(10)),
@@ -148,6 +173,15 @@ object DebugSeed {
                 msg("u2", "seed-c2", "user", "İki 3090'da 128k bağlamı nasıl çalıştırırım?", "done", at(6)),
                 msg("a2", "seed-c2", "assistant", answer, "done", at(5), sources = encodeSources(sources),
                     finish = "length"),
+                msg("u10", "seed-c9", "user", "Wi-Fi neden çalışmıyor?", "done", at(8)).copy(server = true),
+                msg("a10", "seed-c9", "assistant",
+                    "Wi-Fi kartı kapalı; NetworkManager'ın \"bağlı\" demesi eski bilgi.\n\n**Kanıt:** `ath12k_pci` sürücüsü bu açılışta 73 " +
+                        "hata verdi, 20'si `IO_PAGE_FAULT`. İnternet şu an kablodan geliyor.\n\n**Yapılabilecek:** Bağlantıyı kapatıp açın:\n\n" +
+                        "```bash\nnmcli radio wifi off\nnmcli radio wifi on\n```\n\nDüzelmezse bekleyen yeniden başlatmayı yapın.",
+                    "done", at(7)).copy(healthJson = encodeHealth(report)),
+                msg("u11", "seed-c9", "user", "Diskim dolmak üzere mi?", "done", at(6)).copy(server = true),
+                msg("a11", "seed-c9", "assistant", "Bilmiyorum; şu an sunucuya bakamadım.", "done", at(5))
+                    .copy(healthJson = encodeHealth(HealthDto(error = "Doktor servisi çalışmıyor."))),
                 msg("u3", "seed-c3", "user", "Hangi motorları kapatmalıyım?", "done", at(10)),
                 msg(
                     "a3", "seed-c3", "assistant",
