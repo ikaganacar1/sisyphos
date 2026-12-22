@@ -1,0 +1,127 @@
+"""`sisyphos-doctor`: the report, or a conversation about it with a local model, in the terminal."""
+
+import argparse
+import asyncio
+import json
+import sys
+
+from ..upstream import Upstream, UpstreamError
+from . import ask, client
+from .clean import printable
+
+UPSTREAM = "http://127.0.0.1:11435"
+MODEL = "muse-fast"
+MARKS = {"critical": ("KRİTİK", "31"), "warning": ("UYARI", "33"), "info": ("BİLGİ", "36")}
+CAUTION = "Komut çalıştırmadan önce kontrol et: bu cevap, dışarıdan yazılabilen günlük satırları okunarak yazıldı."
+CHECK_NAMES = {"machine": "genel durum", "disks": "diskler", "disk_health": "disk sağlığı", "memory": "bellek",
+               "pressure": "yoğunluk", "processes": "süreçler", "failed_units": "servisler",
+               "own_units": "Sisyphos servisleri", "panel": "panel", "restarts": "yeniden başlamalar", "links": "ağ kartları",
+               "routing": "ağ yolu", "driver_errors": "ağ sürücüleri", "gpus": "ekran kartları", "models": "modeller",
+               "containers": "konteynerler", "updates": "güncellemeler", "clock": "saat", "oom_kills": "bellek taşması",
+               "gpu_errors": "ekran kartı hataları"}
+
+
+def paint(text: str, code: str, color: bool) -> str:
+    return f"\x1b[{code}m{text}\x1b[0m" if color else text
+
+
+def render(report: dict, color: bool = False) -> str:
+    lines = [paint(f"Sunucu sağlığı · {report['at']}", "1", color)]
+    if not report["findings"]:
+        lines.append("Bakılan yerlerde sorun yok.")
+    for finding in report["findings"]:
+        label, code = MARKS[finding["severity"]]
+        lines += ["", f"{paint(label, code, color)}  {paint(finding['title'], '1', color)}", f"  {finding['evidence']}",
+                  f"  → {finding['advice']}"]
+    if report["unknown"]:
+        lines += ["", "Bakılamayanlar:"]
+        lines += [f"  {CHECK_NAMES.get(u['check'], u['check'])}: {u['reason']}" for u in report["unknown"]]
+    return "\n".join(lines)
+
+
+def describe(name: str, arguments: dict) -> str:
+    detail = next((arguments[k] for k in ("topic", "unit", "contains", "level") if arguments.get(k)), "")
+    return f"{name.removeprefix('server.')} ({printable(str(detail))})"
+
+
+def converse(question: str | None, model: str, report: dict, answer, refresh, read=input) -> int:
+    """One question, or with None a conversation until an empty line. `answer(messages)` returns ask.answer's result or
+    raises UpstreamError; `refresh()` returns a new report. Kept in memory: questions and answers, no tool results."""
+    single, turns = question is not None, []
+    while True:
+        if question is None:
+            try:
+                question = read("\nsoru (çıkmak için boş bırak)> ").strip()
+            except EOFError:
+                question = ""
+            if not question:
+                return 0
+            if turns:  # a follow-up is answered from new measurements
+                try:
+                    report = refresh()
+                except client.DoctorUnavailable as exc:
+                    print(f"{exc} Önceki rapor kullanılıyor.")
+        asked = {"role": "user", "content": question}
+        try:
+            result = answer([{"role": "system", "content": ask.opening(report)}, *turns, asked])
+        except UpstreamError as exc:
+            print(f"\n{exc.message} Yukarıdaki rapor modelden bağımsızdır.")
+            if single:
+                return 1
+        else:
+            text = printable(result["text"])
+            turns += [asked, {"role": "assistant", "content": text}]
+            print(f"\n{text}\n\n{model}, {result['seconds']:.0f} sn. {CAUTION}")
+        if single:
+            return 0
+        question = None
+
+
+async def _answer(model: str, messages: list[dict]) -> dict:
+    async def call_tool(name: str, arguments: dict) -> dict:
+        try:
+            return client.tool(name, arguments)
+        except client.DoctorUnavailable as exc:
+            return {"error": str(exc)}
+
+    upstream = Upstream(UPSTREAM)
+    try:
+        try:
+            if (await upstream.status()).get(model) != "ready":
+                print(f"\n{model} yükleniyor, bir iki dakika sürebilir…", flush=True)
+        except UpstreamError:
+            pass  # the question itself will say so
+        return await ask.answer(upstream, model, messages, call_tool,
+                                on_check=lambda name, arguments: print(f"  bakıyor: {describe(name, arguments)}", flush=True))
+    finally:
+        await upstream.aclose()
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="sisyphos-doctor", description="Sunucunun sağlık raporu. Hiçbir şeyi değiştirmez.")
+    parser.add_argument("--json", action="store_true", help="raporu JSON olarak yaz")
+    parser.add_argument("--model", default=MODEL, help=f"cevabı yazacak yerel model (varsayılan: {MODEL})")
+    parser.add_argument("komut", nargs="?", choices=["sor"], help="yerel modele sor")
+    parser.add_argument("soru", nargs="*", help="soru; boşsa konuşma açılır")
+    options = parser.parse_intermixed_args(argv)  # options may also stand between `sor` and the question
+    try:
+        report = client.report()
+    except client.DoctorUnavailable as exc:
+        print(f"sisyphos-doctor: {exc}", file=sys.stderr)
+        return 2
+    if options.json:
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+        return 0
+    print(render(report, color=sys.stdout.isatty()))
+    if options.komut != "sor":
+        return 0
+    try:
+        return converse(" ".join(options.soru).strip() or None, options.model, report,
+                        answer=lambda messages: asyncio.run(_answer(options.model, messages)), refresh=client.report)
+    except KeyboardInterrupt:
+        print()
+        return 130
+
+
+if __name__ == "__main__":
+    sys.exit(main())
