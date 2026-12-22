@@ -52,7 +52,8 @@ def test_the_network_check_brings_the_drivers_own_errors(monkeypatch):
         {"__REALTIME_TIMESTAMP": "1000000", "MESSAGE": "ring 5 stuck", "SYSLOG_IDENTIFIER": "kernel"}))
     found = tools.call("server.check", {"topic": "network"})
     assert found["driver_errors"][0]["driver"] == "ath12k_pci" and found["driver_errors"][0]["lines"] == 1
-    assert any("_KERNEL_DEVICE=+pci:0000:08:00.0" in argv for argv in seen)
+    driver_query = next(argv for argv in seen if "_KERNEL_DEVICE=+pci:0000:08:00.0" in argv)
+    assert "--boot=0" in driver_query  # what an earlier boot had is over
 
 
 def test_a_model_that_failed_to_start_stands_apart_from_the_rest_of_the_log(monkeypatch):
