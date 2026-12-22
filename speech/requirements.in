@@ -1,0 +1,6 @@
+# What speech.py imports. After a change: deploy/make-lock.sh speech
+antalia-mini==1.0.1
+balbal==0.9.0
+ema-lightning==1.2.0
+soundfile==0.14.0
+torch==2.16.0+cpu

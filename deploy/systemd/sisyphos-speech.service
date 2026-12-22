@@ -1,0 +1,42 @@
+[Unit]
+Description=Sisyphos speech: writes down what was said, reads answers aloud
+Requires=sisyphos-speech.socket
+After=sisyphos-speech.socket
+
+[Service]
+Type=exec
+User=sisyphos-speech
+Group=sisyphos-speech
+Environment=HOME=/nonexistent
+Environment=SISYPHOS_SPEECH_FILES=/opt/sisyphos-speech/current/files
+ExecStart=/opt/sisyphos-speech/current/bin/python -I /opt/sisyphos-speech/current/speech.py
+TimeoutStopSec=10
+# The models and part of their code come from other people: no network, nothing to write to, nothing private to read.
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateIPC=yes
+InaccessiblePaths=-/var/lib/sisyphos-gateway -/etc/sisyphos -/mnt -/media
+ProtectProc=invisible
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+UMask=0077
+# Measured: 1.2 GB with the recogniser and both voices. No swap: a slow answer is worse than none.
+MemoryMax=3G
+MemorySwapMax=0
+TasksMax=128

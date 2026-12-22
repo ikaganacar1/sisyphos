@@ -1,0 +1,21 @@
+# sha256  destination  address. The models and the two pieces of code that no package index has, at fixed revisions.
+# balbal-v2: balbal Community License 1.1 (personal use). ahenk-cep: CC BY 4.0. antalia-mini and trnorm: Apache-2.0.
+eb6efd7ace263b9c3402ddbf68cfd642f5399fd2511b0a97753575c47e9c826d  balbal-v2/LICENSE  https://huggingface.co/erayyapagci/balbal-v2/resolve/9c1deb3d0635bcd882ea4b6fcbb249c484447718/LICENSE
+b16df096284d86ad24c45ec5dc51ec32c64555e71cbf49adcaee7e7f70693d34  balbal-v2/model.json  https://huggingface.co/erayyapagci/balbal-v2/resolve/9c1deb3d0635bcd882ea4b6fcbb249c484447718/model.json
+8791fd7caa8ee9bd90ea4f993ef7d93b91dbc8aba183811926f97d62ce48a99e  balbal-v2/lm/model.binary  https://huggingface.co/erayyapagci/balbal-v2/resolve/9c1deb3d0635bcd882ea4b6fcbb249c484447718/lm/model.binary
+d32adc44b00536a9c77bb1efe3595589d7e74c3c664587c25423cb07df4e1158  balbal-v2/lm/tokenizer.model  https://huggingface.co/erayyapagci/balbal-v2/resolve/9c1deb3d0635bcd882ea4b6fcbb249c484447718/lm/tokenizer.model
+22e0d58ccbfb45031d1f2631842481e8264efa20acbf6144b2bac9ecc9a5bf45  balbal-v2/onnx/model.onnx  https://huggingface.co/erayyapagci/balbal-v2/resolve/9c1deb3d0635bcd882ea4b6fcbb249c484447718/onnx/model.onnx
+14de9da0305efb9e3c28369eeb4364eea47b62b2c0dd798569e4811cce6a7776  balbal-v2/onnx/model.onnx.data  https://huggingface.co/erayyapagci/balbal-v2/resolve/9c1deb3d0635bcd882ea4b6fcbb249c484447718/onnx/model.onnx.data
+01fb2b741b9991888305c9bd9fcadeba1f23025c7a92b738be379f6fcb36b332  ahenk/ahenk_cep.py  https://huggingface.co/ozgurguler/ahenk-cep-tr/resolve/f8782a9b237fee68587ce91ba802dfbb2f1513bb/ahenk_cep.py
+020e2d31cb51847a9f06376febbb6ba9329ded7c3084a7fdd4f45adada3f23d3  ahenk/student.pt  https://huggingface.co/ozgurguler/ahenk-cep-tr/resolve/f8782a9b237fee68587ce91ba802dfbb2f1513bb/student.pt
+5caeede49ce987a94e31fc8a58bed569e993c820fe6f1c9b301d6c489d3cbbd1  ahenk/decoder.pt  https://huggingface.co/ozgurguler/ahenk-cep-tr/resolve/f8782a9b237fee68587ce91ba802dfbb2f1513bb/decoder.pt
+cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30  antalia/LICENSE  https://huggingface.co/cloud0day3/antalia-mini/resolve/83e793c5d487c9f3e9ffc911786090acb536ec9a/LICENSE
+e22ec7fcbe635dced92070f81e6f1ee83b0d25a23877b0c9ab7fc86e7abe4cd7  antalia/config.json  https://huggingface.co/cloud0day3/antalia-mini/resolve/83e793c5d487c9f3e9ffc911786090acb536ec9a/config.json
+72c36a6855ce95dc1d35960a7b61515136813313406e5b9ae1c2ebe6cd2ad428  antalia/acoustic.safetensors  https://huggingface.co/cloud0day3/antalia-mini/resolve/83e793c5d487c9f3e9ffc911786090acb536ec9a/acoustic.safetensors
+89ca374cc55864b38a36f9ea87c41e1b17376e5d6d68e3a0458332861509bbf6  antalia/vocoder.safetensors  https://huggingface.co/cloud0day3/antalia-mini/resolve/83e793c5d487c9f3e9ffc911786090acb536ec9a/vocoder.safetensors
+00de279530961b7564fab5c84ebf57136e85ac6794e768319a3cc6f3cf3f3174  lib/trnorm/__init__.py  https://raw.githubusercontent.com/ozguradmin/ahenk-turkish-tts/a27c48e65cf4dcee553f52ede6aa3c8227c8586a/src/trnorm/__init__.py
+63ad3ef434eab9a71837f17b3611f5617a55a088b679a3ad6696b032be491254  lib/trnorm/casing.py  https://raw.githubusercontent.com/ozguradmin/ahenk-turkish-tts/a27c48e65cf4dcee553f52ede6aa3c8227c8586a/src/trnorm/casing.py
+68ca50ad2bd5e7987858685a1ffe16a7e1ac815d34c01ee9f094d21fc0da58ca  lib/trnorm/itn.py  https://raw.githubusercontent.com/ozguradmin/ahenk-turkish-tts/a27c48e65cf4dcee553f52ede6aa3c8227c8586a/src/trnorm/itn.py
+c5090e747f13df9136e8cd52dfa5c8e52df6c67eaf9195905ea8e4123b168777  lib/trnorm/lexicon.py  https://raw.githubusercontent.com/ozguradmin/ahenk-turkish-tts/a27c48e65cf4dcee553f52ede6aa3c8227c8586a/src/trnorm/lexicon.py
+7eb9e3e08c5ddfccffff8f30d2b44977b92830f606da3cb8badd9beb577f5867  lib/trnorm/normalizer.py  https://raw.githubusercontent.com/ozguradmin/ahenk-turkish-tts/a27c48e65cf4dcee553f52ede6aa3c8227c8586a/src/trnorm/normalizer.py
+4943bf81455a133c6eb854d8b15901ef95eb636925d25d7dfbca26154e747978  lib/trnorm/numbers.py  https://raw.githubusercontent.com/ozguradmin/ahenk-turkish-tts/a27c48e65cf4dcee553f52ede6aa3c8227c8586a/src/trnorm/numbers.py

@@ -42,6 +42,9 @@ jobs:
       - name: Gateway tests
         working-directory: gateway
         run: .venv/bin/python -m pytest -q -p no:cacheprovider
+      # The service around the speech models and its installer; the models themselves are tried at every install.
+      - name: Speech service tests
+        run: gateway/.venv/bin/python -m pytest -q -p no:cacheprovider speech/tests
 
   panel:
     runs-on: ubuntu-24.04
