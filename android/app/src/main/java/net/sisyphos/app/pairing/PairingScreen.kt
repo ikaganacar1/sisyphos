@@ -92,8 +92,10 @@ fun PairingScreen(viewModel: PairingViewModel, debugQr: String?, onFinished: () 
     BackHandler(enabled = state !is PairingState.Scanning && state !is PairingState.Done) { viewModel.cancel() }
 
     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).statusBarsPadding()) {
-        AnimatedContent(targetState = state::class, label = "pairing") { _ ->
-            when (val s = state) {
+        // Each slot draws the state it was made for (not the live one), so the outgoing slot of a change never
+        // shows the incoming page too (two scanners on one camera); the key keeps a same-page change from animating.
+        AnimatedContent(targetState = state, contentKey = { it::class }, label = "pairing") { s ->
+            when (s) {
                 is PairingState.Scanning -> ScanContent(s.notice, viewModel::onScanned)
                 is PairingState.Confirm -> ConfirmContent(s.payload, s.keySummary, enrolling = false, viewModel)
                 is PairingState.Enrolling -> ConfirmContent(s.payload, s.keySummary, enrolling = true, viewModel)
