@@ -79,7 +79,7 @@ class RepositoryChatBackend(
     override fun approveProposal(proposalId: String) = coordinator.approve(proposalId)
     override fun denyProposal(proposalId: String) = coordinator.deny(proposalId)
 
-    override suspend fun discard(pendingId: String) = chat.discard(pendingId)
+    override suspend fun discard(pendingId: String): Boolean = chat.discard(pendingId)
     override fun markOpen(conversationId: String) = chat.markOpen(conversationId)
     override fun clearOpen(conversationId: String) = chat.clearOpen(conversationId)
     override fun keepUnsent(text: String) = UnsentDrafts.keep(text)

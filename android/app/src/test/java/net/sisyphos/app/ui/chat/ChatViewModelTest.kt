@@ -65,6 +65,7 @@ class FakeChatBackend : ChatBackend {
     val sentExternal = mutableListOf<Boolean>()
     val unsent = mutableListOf<String>()
     var failDiscard = false
+    var discardResult: Boolean? = null
     var failRefresh = false
     var modelGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
     var retryGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
@@ -173,10 +174,13 @@ class FakeChatBackend : ChatBackend {
         calls += "delete:$conversationId"
     }
 
-    override suspend fun discard(pendingId: String) {
+    override suspend fun discard(pendingId: String): Boolean {
         calls += "discard:$pendingId"
         if (failDiscard) throw IOException("x")
+        discardResult?.let { return it }
+        val existed = rows.value.any { it.id == pendingId }
         rows.value = rows.value.filterNot { it.id == pendingId }
+        return existed
     }
 
     override fun markOpen(conversationId: String) {
@@ -553,6 +557,17 @@ class ChatViewModelTest {
         assertEquals("discard:k2", backend.calls.last())
         assertTrue(vm.state.value.items.isEmpty())
         backend.setExternalCheck(vm)
+    }
+
+    @Test
+    fun takingBackAMessageThatWasSentMeanwhileDoesNotPutItInTheFieldToo() {
+        val vm = vm()
+        backend.rows.value = listOf(
+            backend.message("k1", "user", LocalStatus.SEND_FAILED, "gitti").copy(errorCode = "model_busy"),
+        )
+        backend.discardResult = false // a resume delivered it between the tap and the delete
+        vm.edit("k1")
+        assertEquals("", vm.state.value.draft)
     }
 
     private fun FakeChatBackend.setExternalCheck(vm: ChatViewModel) {

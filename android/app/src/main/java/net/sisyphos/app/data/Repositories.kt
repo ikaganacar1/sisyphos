@@ -254,13 +254,28 @@ class ChatRepository(
     /** Tries a stored outgoing message again with the same `client_msg_id` (a network retry, A12). */
     suspend fun resend(pendingId: String) {
         val conversationId = messages.get(pendingId)?.conversationId ?: return
-        launchInOrder(conversationId) { deliver(pendingId) }
+        // Then the messages that waited behind it go on, in the same turn under the same lock.
+        launchInOrder(conversationId) { deliver(pendingId); drain(conversationId, mutableSetOf(pendingId)) }
     }
 
-    /** Drops an outgoing message the server did not accept (the owner chose "Sil" or took the text back to edit). */
-    suspend fun discard(pendingId: String) {
-        val row = messages.get(pendingId) ?: return
-        if (row.status == LocalStatus.SEND_FAILED) messages.delete(pendingId)
+    /**
+     * Drops an outgoing message the server did not accept (the owner chose "Sil" or took the text back to edit):
+     * one that failed, or one that only waits behind a failed one. Under the conversation's lock, so no delivery of
+     * it is in flight. Returns whether a row was deleted (false: it was accepted meanwhile, or is gone), and lets
+     * the messages behind it go on.
+     */
+    suspend fun discard(pendingId: String): Boolean {
+        val conversationId = messages.get(pendingId)?.conversationId ?: return false
+        var deleted = false
+        inOrder(conversationId) {
+            val row = messages.get(pendingId)
+            if (row != null && LocalStatus.isLocalOnly(row.status)) {
+                messages.delete(pendingId)
+                deleted = true
+            }
+        }
+        if (deleted) dispatch(conversationId)
+        return deleted
     }
 
     /**
@@ -299,8 +314,7 @@ class ChatRepository(
      * server anyway, so nothing is posted past it: the later ones stay `sending` until the next resume retries
      * the oldest first. Messages of other conversations are not held up.
      */
-    private suspend fun drain(conversationId: String) {
-        val tried = mutableSetOf<String>()
+    private suspend fun drain(conversationId: String, tried: MutableSet<String> = mutableSetOf()) {
         while (true) {
             val row = messages.resumable().firstOrNull { it.conversationId == conversationId } ?: return
             if (!tried.add(row.id)) return
@@ -376,7 +390,11 @@ class ChatRepository(
                 if (attempt >= retryDelaysMs.size) return fail(row, NETWORK_ERROR, null).let { null }
                 pause(retryDelaysMs[attempt++])
             } catch (e: ApiException) {
-                return fail(row, e.code, e.message).let { null }
+                if (e.status !in NOT_THROUGH) return fail(row, e.code, e.message).let { null }
+                // The gateway or a proxy in front of it could not take the message right now (a restart): the same as
+                // no network, but the answer's own text stays for the screen.
+                if (attempt >= retryDelaysMs.size) return fail(row, NETWORK_ERROR, e.message).let { null }
+                pause(retryDelaysMs[attempt++])
             }
         }
     }
@@ -477,6 +495,9 @@ class ChatRepository(
 
     companion object {
         const val NETWORK_ERROR = "network"
+
+        /** HTTP statuses that mean "did not get through" (too many requests, bad gateway, unavailable, timeout). */
+        private val NOT_THROUGH = setOf(429, 502, 503, 504)
         const val INTERNAL_ERROR = "internal"
     }
 }

@@ -62,7 +62,7 @@ interface ChatBackend {
     suspend fun delete(conversationId: String)
 
     /** Drops an outgoing message the server did not accept (the owner chose "Sil" or took the text back). */
-    suspend fun discard(pendingId: String)
+    suspend fun discard(pendingId: String): Boolean
 
     /** This chat is on screen (resumed): notifications for it are not needed and a reset reloads it. */
     fun markOpen(conversationId: String)
@@ -432,8 +432,9 @@ class ChatViewModel(
         if (item.delivery != UserDelivery.FAILED || item.attachmentCount > 0) return
         viewModelScope.launch {
             guarded(ChatError.SEND) {
-                backend.discard(pendingId)
-                giveBack(item.message.text, item.message.external, emptyList())
+                // Only when the row really went: a resume may have sent it meanwhile, and then it must not also
+                // be back in the field.
+                if (backend.discard(pendingId)) giveBack(item.message.text, item.message.external, emptyList())
             }
         }
     }
