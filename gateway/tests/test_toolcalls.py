@@ -151,3 +151,24 @@ async def test_scripted_turns_are_served_in_order_then_the_plain_reply(upstream,
     for expected in ("bir", "iki", "Merhaba!"):
         assert "".join([p async for p in upstream.chat_stream({"model": "m", "messages": []}, {})]) == expected
     assert [json.loads(raw)["model"] for raw in fake.raw_requests] == ["m", "m", "m"]
+
+
+def test_absurdly_deep_arguments_fail_as_invalid_json_not_with_an_exception():
+    assembler = ToolCallAssembler()
+    assembler.add(0, [{"index": 0, "id": "c1", "function": {"name": "device_status", "arguments": "[" * 10_000}}])
+    [call] = assembler.calls("tool_calls")
+    assert (call.arguments, call.error) == (None, "invalid_json")
+
+
+def test_a_name_or_an_id_over_its_cap_fails_the_call_and_stops_growing():
+    assembler = ToolCallAssembler()
+    assembler.add(0, [{"index": 0, "id": "c1", "function": {"name": "x" * 40}}])
+    assembler.add(0, [{"index": 0, "function": {"name": "y" * 40}}])
+    assembler.add(0, [{"index": 0, "function": {"name": "z" * 10_000}}])
+    assembler.add(0, [{"index": 1, "id": "i" * 129, "function": {"name": "device_status", "arguments": "{}"}}])
+    long_name, long_id = assembler.calls("tool_calls")
+    assert (long_name.error, len(long_name.name), long_name.arguments) == ("invalid_name", 64, None)
+    assert (long_id.error, long_id.id) == ("invalid_name", "call_1")
+    ok = ToolCallAssembler()
+    ok.add(0, [{"index": 0, "id": "i" * 128, "function": {"name": "n" * 64, "arguments": "{}"}}])
+    assert ok.calls("tool_calls")[0].error is None

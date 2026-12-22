@@ -149,6 +149,12 @@ def _migrate_to_2(conn: sqlite3.Connection) -> None:
                                             "sensitive_origin": "INTEGER NOT NULL DEFAULT 0"})
     _add_missing_columns(conn, "runs", {"tools": "INTEGER NOT NULL DEFAULT 0", "device_id": "TEXT"})
     _add_missing_columns(conn, "events", {"device_id": "TEXT"})
+    # Taint is a one-way flag (T12): what already holds outside text must not start out clean. The column default
+    # alone would let an old web answer or attachment count as trusted history.
+    conn.execute("UPDATE messages SET tainted = 1 WHERE role = 'user' AND attachments != '[]'")
+    conn.execute("UPDATE messages SET tainted = 1 WHERE role = 'assistant' AND sources != '[]'")
+    conn.execute("UPDATE messages SET tainted = 1 WHERE role = 'assistant' "
+                 "AND id IN (SELECT assistant_message_id FROM runs WHERE web = 1)")
 
 
 MIGRATIONS = [(1, _migrate_to_1), (2, _migrate_to_2)]  # (target version, step), in ascending order
@@ -502,8 +508,9 @@ class Store:
             event["device_id"] = device_id
         return event
 
-    def events_after(self, seq: int, limit: int = 1000, device_id=ALL_DEVICES) -> list[dict]:
-        """Events after `seq`. A device sees broadcast events and its own; None sees broadcast events only."""
+    def events_after(self, seq: int, limit: int = 1000, *, device_id) -> list[dict]:
+        """Events after `seq`. A device sees broadcast events and its own; None sees broadcast events only; ALL_DEVICES
+        (tests, maintenance) sees everything. There is no default: every caller says whose view it is."""
         if device_id is ALL_DEVICES:
             rows = self._all("SELECT * FROM events WHERE seq > ? ORDER BY seq LIMIT ?", (seq, limit))
         else:
@@ -549,12 +556,19 @@ class Store:
         return self._proposal(self._one("SELECT * FROM tool_proposals WHERE id = ?", (proposal_id,)))
 
     def pending_proposals(self, run_id: str) -> list[dict]:
-        rows = self._all("SELECT * FROM tool_proposals WHERE run_id = ? AND status = 'pending' "
-                         "ORDER BY created_at, id", (run_id,))
+        """Proposals still open to an answer: pending and not past their deadline (the timer may lag behind it)."""
+        rows = self._all("SELECT * FROM tool_proposals WHERE run_id = ? AND status = 'pending' AND expires_at > ? "
+                         "ORDER BY created_at, id", (run_id, utcnow()))
         return [self._proposal(row) for row in rows]
 
     def all_pending_proposals(self) -> list[dict]:
+        """Every pending row, past its deadline or not: recovery settles them all."""
         return [self._proposal(row) for row in self._all("SELECT * FROM tool_proposals WHERE status = 'pending'")]
+
+    def conversation_pending_proposals(self, conversation_id: str) -> list[dict]:
+        rows = self._all("SELECT * FROM tool_proposals WHERE conversation_id = ? AND status = 'pending' "
+                         "ORDER BY created_at, id", (conversation_id,))
+        return [self._proposal(row) for row in rows]
 
     def resolve_proposal(self, proposal_id: str, *, status: str, resolved_by: str, summary: str) -> bool:
         """Settle a pending proposal. Exactly one caller wins (plan P4a T8); False when it was settled already."""

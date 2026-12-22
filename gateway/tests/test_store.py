@@ -3,7 +3,7 @@ import time
 
 import pytest
 
-from sisyphos_gateway.store import DEFAULT_TITLE, SCHEMA_VERSION, Store
+from sisyphos_gateway.store import ALL_DEVICES, DEFAULT_TITLE, SCHEMA_VERSION, Store
 
 
 def test_device_lookup_and_revoke(store):
@@ -102,7 +102,7 @@ def test_events_sequence_bounds_and_prune(store):
     assert store.event_bounds() == (1, 0)
     seqs = [store.append_event("t", {"i": i})["seq"] for i in range(5)]
     assert seqs == sorted(seqs)
-    assert [e["data"]["i"] for e in store.events_after(seqs[1])] == [2, 3, 4]
+    assert [e["data"]["i"] for e in store.events_after(seqs[1], device_id=ALL_DEVICES)] == [2, 3, 4]
     store.prune_events(max_rows=2, max_days=7)
     assert store.event_bounds() == (seqs[3], seqs[4])
     assert store.append_event("t", {})["seq"] == seqs[4] + 1
@@ -326,8 +326,33 @@ def test_version_1_database_gains_the_p4a_columns(tmp_path):
     assert user_version(path) == 2
     message = store.get_message("m1")
     assert message["tainted"] is False and message["sensitive_origin"] is False
-    assert store.events_after(0) == [{"seq": 1, "ts": "2026-12-01T00:00:00.000Z", "type": "old", "data": {}}]
+    assert store.events_after(0, device_id=ALL_DEVICES) == [{"seq": 1, "ts": "2026-12-01T00:00:00.000Z", "type": "old", "data": {}}]
     assert store.pending_proposals("r1") == []
+    store.close()
+
+
+def test_version_1_migration_backfills_taint_from_attachments_sources_and_web_runs(tmp_path):
+    path = tmp_path / "db.sqlite"
+    conn = sqlite3.connect(path)
+    conn.executescript(V1_SCHEMA)
+    now = "'2026-12-01T00:00:00.000Z'"
+    for message_id, role, attachments, sources in (
+            ("u-att", "user", '["up1"]', "[]"), ("a-src", "assistant", "[]", '[{"n": 1}]'),
+            ("a-web", "assistant", "[]", "[]"), ("a-plain", "assistant", "[]", "[]"),
+            ("u-plain", "user", "[]", "[]")):
+        conn.execute("INSERT INTO messages (id, conversation_id, role, text, status, attachments, sources, "
+                     "created_at) VALUES (?, 'c1', ?, 'x', 'done', ?, ?, " + now + ")",
+                     (message_id, role, attachments, sources))
+    for run_id, assistant_id, web in (("r1", "a-web", 1), ("r2", "a-plain", 0)):
+        conn.execute("INSERT INTO runs (id, conversation_id, user_message_id, assistant_message_id, model, web, "
+                     "state, stage, created_at) VALUES (?, 'c1', 'u-plain', ?, 'm', ?, 'done', 'done', " + now + ")",
+                     (run_id, assistant_id, web))
+    conn.commit()
+    conn.close()
+    store = Store(path)
+    tainted = {m: store.get_message(m)["tainted"] for m in ("m1", "u-att", "a-src", "a-web", "a-plain", "u-plain")}
+    assert tainted == {"m1": False, "u-att": True, "a-src": True, "a-web": True, "a-plain": False,
+                       "u-plain": False}
     store.close()
 
 
@@ -355,7 +380,7 @@ def test_scoped_events_are_filtered_per_device(store):
     assert scoped["device_id"] == "A"
     assert [e["type"] for e in store.events_after(0, device_id="A")] == ["all", "mine"]
     assert [e["type"] for e in store.events_after(0, device_id=None)] == ["all"]
-    every = store.events_after(0)
+    every = store.events_after(0, device_id=ALL_DEVICES)
     assert [e["type"] for e in every] == ["all", "mine", "theirs"]
     assert "device_id" not in every[0] and every[2]["device_id"] == "B"
 
@@ -363,7 +388,7 @@ def test_scoped_events_are_filtered_per_device(store):
 def proposal(**overrides):
     base = {"id": "p1", "run_id": "r1", "conversation_id": "c1", "device_id": "A", "tool": "device.status",
             "tool_call_id": "call_1", "args": {}, "risk": "low", "reason": "", "forced_ask": False,
-            "decision": "auto", "created_at": "2026-12-22T10:00:00.000Z", "expires_at": "2026-12-22T10:00:30.000Z"}
+            "decision": "auto", "created_at": "2026-12-22T10:00:00.000Z", "expires_at": "2099-12-22T10:00:30.000Z"}
     return {**base, **overrides}
 
 
@@ -395,7 +420,7 @@ def test_scrub_removes_only_that_conversations_tool_rows_and_events(store):
         store.append_event("run.delta", {"run_id": run_id, "text": "x"})
     assert store.scrub_conversation_tools(drop["id"]) == 1
     assert store.get_proposal("p-rd") is None and store.get_proposal("p-rk") is not None
-    assert [(e["type"], e["data"]["run_id"]) for e in store.events_after(0)] == [
+    assert [(e["type"], e["data"]["run_id"]) for e in store.events_after(0, device_id=ALL_DEVICES)] == [
         ("tool.proposal", "rk"), ("run.delta", "rk"), ("run.delta", "rd")]
 
 
@@ -405,4 +430,9 @@ def test_rolled_back_proposal_leaves_no_trace(store):
             store.add_proposal(proposal())
             store.append_event("tool.proposal", {"run_id": "r1"}, device_id="A")
             raise RuntimeError("boom")
-    assert store.get_proposal("p1") is None and store.events_after(0) == []
+    assert store.get_proposal("p1") is None and store.events_after(0, device_id=ALL_DEVICES) == []
+
+
+def test_events_after_has_no_default_view(store):
+    with pytest.raises(TypeError):
+        store.events_after(0)

@@ -1,5 +1,6 @@
 import dataclasses
 import json
+import re
 from datetime import datetime
 
 import httpx
@@ -10,7 +11,7 @@ from sisyphos_gateway import tools as tools_module
 from sisyphos_gateway.api import create_app
 from sisyphos_gateway.device_tools import OfferedTool
 from sisyphos_gateway.prompt import FINAL_TOOLS_RULE, TOOLS_RULE, Source
-from sisyphos_gateway.store import Store
+from sisyphos_gateway.store import ALL_DEVICES, Store
 from sisyphos_gateway.toolrun import LIMIT_EMPTY, NO_TOOL_MODEL, NO_TOOLS_OFFERED, WAITING_DETAIL
 from sisyphos_gateway.tools import ToolSpec
 from tests.certs import auth_headers, make_cert
@@ -81,6 +82,17 @@ def test_tools_payload_lists_only_offered_tools(client, ctx, device, fake):
     assert [t["function"]["name"] for t in fake.requests[-1]["tools"]] == ["device_time"]
 
 
+def test_a_tool_of_another_version_is_not_offered_and_cannot_be_called(client, ctx, device, fake):
+    status_v2 = {**STATUS, "version": 2}
+    fake.turns = [tool_turn(("c1", "device_status", "{}")), text_turn("Yapılamadı.")]
+    with phone(client, ctx, device, tools=(status_v2, TIME)):
+        _, ids = start(client, device)
+        wait_run(client, device["headers"], ids["run_id"])
+    assert [t["function"]["name"] for t in fake.requests[0]["tools"]] == ["device_time"]
+    assert proposal_rows(ctx, ids["run_id"]) == []
+    assert contents(fake.requests[-1]) == ['{"status":"failed","error":"unknown_tool"}']
+
+
 def test_the_gate_is_free_while_the_phone_decides(client, ctx, device, fake):
     fake.turns = [tool_turn(("c1", "device_status", "{}")), text_turn("Bitti.")]
     with phone(client, ctx, device):
@@ -126,7 +138,7 @@ def test_an_ask_decision_waits_longer(client, ctx, device, fake):
         assert proposal["decision"] == "ask"
         span = (datetime.fromisoformat(proposal["expires_at"]) - datetime.fromisoformat(proposal["created_at"]))
         assert span.total_seconds() == pytest.approx(1.2, abs=0.05)
-        waiting = [e for e in ctx.store.events_after(0) if e["type"] == "run.status"
+        waiting = [e for e in ctx.store.events_after(0, device_id=ALL_DEVICES) if e["type"] == "run.status"
                    and e["data"]["stage"] == "waiting_tool"]
         assert [e["data"]["detail"] for e in waiting] == [WAITING_DETAIL]
         answer(client, device, ids["run_id"], proposal["id"], result={})
@@ -164,7 +176,7 @@ def test_a_model_without_tools_runs_plain(client, ctx, device, fake):
         _, ids = start(client, device, model="qwen3.8-27b")
         wait_run(client, device["headers"], ids["run_id"])
     assert "tools" not in fake.requests[-1] and "tool_choice" not in fake.requests[-1]
-    queued = [e for e in ctx.store.events_after(0) if e["type"] == "run.status" and e["data"]["stage"] == "queued"]
+    queued = [e for e in ctx.store.events_after(0, device_id=ALL_DEVICES) if e["type"] == "run.status" and e["data"]["stage"] == "queued"]
     assert NO_TOOL_MODEL in queued[0]["data"]["detail"]
 
 
@@ -172,7 +184,7 @@ def test_a_phone_that_offers_nothing_runs_plain(client, ctx, device, fake):
     _, ids = start(client, device)
     wait_run(client, device["headers"], ids["run_id"])
     assert "tools" not in fake.requests[-1]
-    queued = [e for e in ctx.store.events_after(0) if e["type"] == "run.status" and e["data"]["stage"] == "queued"]
+    queued = [e for e in ctx.store.events_after(0, device_id=ALL_DEVICES) if e["type"] == "run.status" and e["data"]["stage"] == "queued"]
     assert queued[0]["data"]["detail"] == NO_TOOLS_OFFERED
 
 
@@ -211,6 +223,15 @@ def test_a_truncated_turn_fails_its_calls_without_a_proposal(client, ctx, device
         wait_run(client, device["headers"], ids["run_id"])
     assert proposal_rows(ctx, ids["run_id"]) == []
     assert contents(fake.requests[-1]) == ['{"status":"failed","error":"truncated"}']
+
+
+def test_a_deeply_nested_call_fails_invalid_json_and_the_run_continues(client, ctx, device, fake):
+    fake.turns = [tool_turn(("c1", "device_status", "[" * 10_000)), text_turn("Yapılamadı.")]
+    with phone(client, ctx, device):
+        _, ids = start(client, device)
+        run = wait_run(client, device["headers"], ids["run_id"])
+    assert run["state"] == "done"
+    assert contents(fake.requests[-1]) == ['{"status":"failed","error":"invalid_json"}']
 
 
 def test_the_same_call_twice_in_a_run_is_refused(client, ctx, device, fake):
@@ -275,6 +296,29 @@ def test_a_leaked_call_on_the_last_turn_ends_empty(client, ctx, device, fake, mo
     assert run["state"] == "error" and run["error"] == {"code": "empty_completion", "message": LIMIT_EMPTY}
 
 
+def test_a_preamble_does_not_make_an_empty_final_turn_a_done_run(client, ctx, device, fake):
+    fake.turns = [tool_turn(("c1", "device_status", "{}"), text="Bakıyorum"), text_turn("")]
+    with phone(client, ctx, device):
+        _, ids = start(client, device)
+        answer(client, device, ids["run_id"], pending(ctx, ids["run_id"])["id"], result={})
+        run = wait_run(client, device["headers"], ids["run_id"])
+    assert run["state"] == "error" and run["error"]["code"] == "empty_completion"
+    assert run["text_so_far"] == "Bakıyorum"
+
+
+def test_a_preamble_plus_a_markup_only_forced_final_turn_ends_with_the_limit_message(
+        client, ctx, device, fake, monkeypatch):
+    echo_tool(monkeypatch)
+    fake.turns = [tool_turn(("c1", "test_echo", '{"n": 1}'), text="Bakıyorum")] + [
+        tool_turn((f"c{n}", "test_echo", json.dumps({"n": n}))) for n in range(2, 5)] + [text_turn(LEAK)]
+    with phone(client, ctx, device, tools=(ECHO,)):
+        _, ids = start(client, device)
+        for _ in range(4):
+            answer(client, device, ids["run_id"], pending(ctx, ids["run_id"])["id"], result={})
+        run = wait_run(client, device["headers"], ids["run_id"])
+    assert run["state"] == "error" and run["error"] == {"code": "empty_completion", "message": LIMIT_EMPTY}
+
+
 def test_leaked_markup_is_stripped_from_the_saved_answer(client, ctx, device, fake, monkeypatch):
     echo_tool(monkeypatch)
     fake.turns = [tool_turn((f"c{n}", "test_echo", json.dumps({"n": n}))) for n in range(1, 5)] + [
@@ -296,7 +340,7 @@ def test_conversational_text_of_a_tool_turn_is_streamed_and_kept(client, ctx, de
         answer(client, device, ids["run_id"], proposal["id"], result={})
         run = wait_run(client, device["headers"], ids["run_id"])
     assert run["text_so_far"] == "Bakıyorum.\n\nPilin %80."
-    deltas = "".join(e["data"]["text"] for e in ctx.store.events_after(0) if e["type"] == "run.delta")
+    deltas = "".join(e["data"]["text"] for e in ctx.store.events_after(0, device_id=ALL_DEVICES) if e["type"] == "run.delta")
     assert deltas == "Bakıyorum.\n\nPilin %80."
     assert fake.requests[-1]["messages"][-2]["content"] == "Bakıyorum."
 
@@ -323,6 +367,24 @@ def test_a_result_after_the_timeout_is_409_proposal_expired(client, ctx, device,
         response = answer(client, device, ids["run_id"], proposal["id"], result={})
         wait_run(client, device["headers"], ids["run_id"])
     assert response.status_code == 409 and response.json()["error"]["code"] == "proposal_expired"
+
+
+def test_a_result_past_the_deadline_is_refused_even_before_the_timer_fires(client, ctx, device, fake):
+    fake.turns = [tool_turn(("c1", "device_status", "{}")), text_turn("Tamam.")]
+    with phone(client, ctx, device):
+        _, ids = start(client, device)
+        proposal = pending(ctx, ids["run_id"])
+        ctx.store._exec("UPDATE tool_proposals SET expires_at = '2020-01-01T00:00:00.000Z' WHERE id = ?",
+                        (proposal["id"],))
+        assert client.get(f"/api/v1/runs/{ids['run_id']}", headers=device["headers"]).json()["pending_proposals"] == []
+        response = answer(client, device, ids["run_id"], proposal["id"], result={"battery_percent": 80})
+        assert response.status_code == 409 and response.json()["error"]["code"] == "proposal_expired"
+        run = wait_run(client, device["headers"], ids["run_id"])
+    assert run["state"] == "done"
+    assert ctx.store.get_proposal(proposal["id"])["status"] == "timeout"
+    assert [e["data"]["status"] for e in tool_events(ctx, ids["run_id"]) if e["type"] == "tool.resolved"] == [
+        "timeout"]
+    assert contents(fake.requests[-1]) == ['{"status":"timeout"}']
 
 
 def test_a_result_for_another_devices_run_is_404_run_not_found(client, ctx, device, fake):
@@ -361,6 +423,23 @@ def test_a_result_with_a_bad_status_is_422(client, ctx, device, fake):
         wait_run(client, device["headers"], ids["run_id"])
 
 
+def test_a_deeply_nested_result_body_is_422_and_an_oversized_one_413(client, ctx, device, fake):
+    fake.turns = [tool_turn(("c1", "device_status", "{}")), text_turn("Tamam.")]
+    with phone(client, ctx, device):
+        _, ids = start(client, device)
+        proposal = pending(ctx, ids["run_id"])
+        url = f"/api/v1/runs/{ids['run_id']}/tool-results"
+        head = '{"proposal_id":"%s","status":"ok","result":' % proposal["id"]
+        deep = client.post(url, content=head + "[" * 20_000 + "]" * 20_000 + "}", headers={
+            **device["headers"], "content-type": "application/json"})
+        assert deep.status_code == 422 and deep.json()["error"]["code"] == "invalid_request"
+        big = client.post(url, content=head + '"' + "x" * 70_000 + '"}', headers={
+            **device["headers"], "content-type": "application/json"})
+        assert big.status_code == 413 and big.json()["error"]["code"] == "too_large"
+        assert answer(client, device, ids["run_id"], proposal["id"], result={}).status_code == 200
+        wait_run(client, device["headers"], ids["run_id"])
+
+
 def test_a_large_result_is_bounded_before_the_model_sees_it(client, ctx, device, fake):
     fake.turns = [tool_turn(("c1", "device_status", "{}")), text_turn("Tamam.")]
     with phone(client, ctx, device):
@@ -383,7 +462,7 @@ def test_raw_results_of_sensitive_tools_are_never_stored(client, ctx, device, fa
         answer(client, device, ids["run_id"], proposal["id"], result={"secret": "GİZLİ-987"})
         assert wait_run(client, device["headers"], ids["run_id"])["state"] == "done"
     assert "GİZLİ-987" in contents(fake.requests[-1])[0]  # the model did see it
-    assert "GİZLİ-987" not in json.dumps(ctx.store.events_after(0), ensure_ascii=False)
+    assert "GİZLİ-987" not in json.dumps(ctx.store.events_after(0, device_id=ALL_DEVICES), ensure_ascii=False)
     assert "GİZLİ-987" not in json.dumps(proposal_rows(ctx, ids["run_id"]), ensure_ascii=False)
     assert "GİZLİ-987".encode() not in settings.db_path.read_bytes()
     assert ctx.store.get_proposal(proposal["id"])["summary"] == "ok, 24 bayt"
@@ -398,9 +477,15 @@ def test_pending_proposals_only_for_the_owner_device(client, ctx, device, fake):
         mine = client.get(f"/api/v1/runs/{ids['run_id']}", headers=device["headers"]).json()["pending_proposals"]
         assert len(mine) == 1 and set(mine[0]) == {
             "proposal_id", "run_id", "conversation_id", "assistant_message_id", "tool", "args", "risk", "reason",
-            "expires_at", "forced_ask"}
+            "expires_at", "forced_ask", "server_time"}
         assert mine[0]["proposal_id"] == proposal["id"]
+        server_time = mine[0]["server_time"]
+        assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z", server_time)  # same shape as expires_at
+        assert re.sub(r"\d", "0", server_time) == re.sub(r"\d", "0", mine[0]["expires_at"])
+        assert proposal["created_at"] <= server_time < mine[0]["expires_at"]
         assert mine[0]["assistant_message_id"] == ids["assistant_message_id"]
+        [event] = [e for e in tool_events(ctx, ids["run_id"]) if e["type"] == "tool.proposal"]
+        assert "server_time" not in event["data"]  # only the REST view carries the gateway's clock
         theirs = client.get(f"/api/v1/runs/{ids['run_id']}", headers=other).json()["pending_proposals"]
         assert theirs == []
         answer(client, device, ids["run_id"], proposal["id"], result={})
@@ -421,6 +506,27 @@ def test_tool_events_are_never_sent_to_another_device(client, ctx, device, fake)
     assert [e["type"] for e in mine if e["type"].startswith("tool.")] == ["tool.proposal", "tool.resolved"]
 
 
+def test_a_failure_right_after_the_proposal_never_leaves_a_pending_row(client, ctx, device, fake, monkeypatch):
+    real_status = ctx.runs._status
+
+    def failing_status(run, stage, detail):
+        if stage == "waiting_tool":
+            raise RuntimeError("boom")
+        real_status(run, stage, detail)
+
+    monkeypatch.setattr(ctx.runs, "_status", failing_status)
+    fake.turns = [tool_turn(("c1", "device_status", "{}")), text_turn("Tamam.")]
+    with phone(client, ctx, device):
+        _, ids = start(client, device)
+        run = wait_run(client, device["headers"], ids["run_id"])
+    assert run["state"] == "error" and run["error"]["code"] == "internal_error"
+    [row] = proposal_rows(ctx, ids["run_id"])
+    assert row["status"] == "unavailable"
+    assert ctx.store.pending_proposals(ids["run_id"]) == [] and ctx.store.all_pending_proposals() == []
+    assert [e["data"]["status"] for e in tool_events(ctx, ids["run_id"]) if e["type"] == "tool.resolved"] == [
+        "unavailable"]
+
+
 def test_cancel_while_waiting_ends_the_run_and_the_proposal(client, ctx, device, fake):
     fake.turns = [tool_turn(("c1", "device_status", "{}")), text_turn("Tamam.")]
     with phone(client, ctx, device, tools=({**STATUS, "decision": "ask"},)):
@@ -434,6 +540,26 @@ def test_cancel_while_waiting_ends_the_run_and_the_proposal(client, ctx, device,
     assert resolved == ["cancelled"]
 
 
+def test_leaked_markup_is_stripped_on_the_cancel_and_error_paths_too(client, ctx, device, fake, monkeypatch):
+    fake.turns = [tool_turn(("c1", "device_status", "{}"), text="Bakıyorum\n" + LEAK), text_turn("Tamam.")]
+    with phone(client, ctx, device, tools=({**STATUS, "decision": "ask"},)):
+        _, ids = start(client, device)
+        pending(ctx, ids["run_id"])
+        client.post(f"/api/v1/runs/{ids['run_id']}/cancel", headers=device["headers"])
+        cancelled = wait_run(client, device["headers"], ids["run_id"])
+    assert cancelled["state"] == "cancelled" and cancelled["text_so_far"] == "Bakıyorum"
+
+    echo_tool(monkeypatch)
+    fake.turns = [tool_turn(("c1", "test_echo", '{"n": 1}'), text="Bakıyorum")] + [
+        tool_turn((f"c{n}", "test_echo", json.dumps({"n": n}))) for n in range(2, 5)] + [text_turn(LEAK)]
+    with phone(client, ctx, device, tools=(ECHO,)):
+        _, ids = start(client, device, client_msg_id="msg-0002")
+        for _ in range(4):
+            answer(client, device, ids["run_id"], pending(ctx, ids["run_id"])["id"], result={})
+        failed = wait_run(client, device["headers"], ids["run_id"])
+    assert failed["state"] == "error" and failed["text_so_far"] == "Bakıyorum"
+
+
 def test_deleting_the_conversation_scrubs_its_tool_rows_and_events(client, ctx, device, fake):
     fake.turns = [tool_turn(("c1", "device_status", "{}")), text_turn("Tamam.")]
     with phone(client, ctx, device, tools=({**STATUS, "decision": "ask"},)):
@@ -443,6 +569,24 @@ def test_deleting_the_conversation_scrubs_its_tool_rows_and_events(client, ctx, 
         assert deleted.status_code == 204
         run = wait_run(client, device["headers"], ids["run_id"])
     assert run["state"] == "cancelled"
+    assert proposal_rows(ctx, ids["run_id"]) == [] and tool_events(ctx, ids["run_id"]) == []
+
+
+def test_deleting_the_conversation_tells_the_phone_its_pending_proposal_is_cancelled(client, ctx, device, fake):
+    fake.turns = [tool_turn(("c1", "device_status", "{}")), text_turn("Tamam.")]
+    with phone(client, ctx, device, tools=({**STATUS, "decision": "ask"},)) as ws:
+        conversation, ids = start(client, device)
+        pending(ctx, ids["run_id"])
+        assert client.delete(f"/api/v1/conversations/{conversation['id']}",
+                             headers=device["headers"]).status_code == 204
+        seen = []
+        while not seen or seen[-1]["type"] != "tool.resolved":
+            seen.append(ws.receive_json())
+        wait_run(client, device["headers"], ids["run_id"])
+    proposal, resolved = [e for e in seen if e["type"].startswith("tool.")]
+    assert proposal["type"] == "tool.proposal"
+    assert resolved == {**resolved, "type": "tool.resolved", "data": {
+        "proposal_id": proposal["data"]["proposal_id"], "run_id": ids["run_id"], "status": "cancelled"}}
     assert proposal_rows(ctx, ids["run_id"]) == [] and tool_events(ctx, ids["run_id"]) == []
 
 
@@ -495,7 +639,7 @@ def test_a_model_swapped_out_while_waiting_is_loaded_again(client, ctx, device, 
         fake.states["muse-fast"] = "unloaded"
         answer(client, device, ids["run_id"], proposal["id"], result={})
         run = wait_run(client, device["headers"], ids["run_id"])
-    events = ctx.store.events_after(0)
+    events = ctx.store.events_after(0, device_id=ALL_DEVICES)
     resolved = next(i for i, e in enumerate(events) if e["type"] == "tool.resolved")
     after = events[resolved:]
     assert any(e["type"] == "run.status" and e["data"]["stage"] == "loading_model" for e in after)

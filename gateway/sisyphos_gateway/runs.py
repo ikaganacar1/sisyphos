@@ -16,7 +16,7 @@ from .errors import ApiError
 from .gate import ModelGate
 from .ids import new_id
 from .prompt import Attachment, build_messages, fit_sources, source_budget
-from .store import DEFAULT_TITLE, TERMINAL_RUN_STATES, iso
+from .store import DEFAULT_TITLE, TERMINAL_RUN_STATES, iso, utcnow
 from .toolcalls import ToolCallAssembler, assistant_echo
 from .toolrun import (LIMIT_EMPTY, NO_TOOL_MODEL, NO_TOOLS_OFFERED, RUNNING_DETAIL, WAITING_DETAIL, Outcome,
                       ToolBroker, ToolSession, model_content, proposal_view, reason_from, strip_tool_markup,
@@ -143,6 +143,12 @@ class RunManager:
             task.cancel()
         return len(targets)
 
+    def cancel_conversation_proposals(self, conversation_id: str) -> int:
+        """Settle the open proposals of a conversation that is going away as `cancelled`, so the phone is told now
+        (the conversation's rows and events are scrubbed right after). Returns how many were settled."""
+        return sum(self._settle(proposal, "cancelled")
+                   for proposal in self._store.conversation_pending_proposals(conversation_id))
+
     async def shutdown(self) -> None:
         self._closing = True
         tasks = [task for task, _ in self._tasks.values()]
@@ -157,8 +163,9 @@ class RunManager:
         message = self._store.get_message(run["assistant_message_id"])
         error = {"code": run["error_code"], "message": run["error_message"]} if run["error_code"] else None
         mine = device_id is not None and device_id == run["device_id"]  # other devices never see proposals (T5)
-        pending = ([proposal_view(p, run["assistant_message_id"]) for p in self._store.pending_proposals(run["id"])]
-                   if mine else [])
+        now = utcnow()  # the phone measures a proposal's remaining time against the gateway's clock, not its own
+        pending = ([{**proposal_view(p, run["assistant_message_id"]), "server_time": now}
+                    for p in self._store.pending_proposals(run["id"])] if mine else [])
         return {"id": run["id"], "conversation_id": run["conversation_id"], "user_message_id": run["user_message_id"],
                 "assistant_message_id": run["assistant_message_id"], "model": run["model"], "state": run["state"],
                 "stage": run["stage"], "text_so_far": message["text"], "text_length": len(message["text"]),
@@ -218,6 +225,7 @@ class RunManager:
     async def _execute(self, run: dict, switched: bool) -> None:
         progress = {"text": "", "tainted": False, "sensitive": False}
         load = {"since": None, "watcher": None}
+        session = None  # set once opened; the error paths below save through it
 
         def owns_load() -> bool:
             """This run started a cold load and the phone has not been told the model is ready."""
@@ -240,17 +248,20 @@ class RunManager:
                         watcher = await self._prepare_model(run, load, progress)
                         info = await self._generate(run, messages, progress, watcher, session)
             answer = self._answer(progress, session)
-            if not answer.strip():
+            # A tool run's earlier turns may have written a preamble; only the last turn can be the answer.
+            last_turn = answer if session is None else strip_tool_markup(info["text"])
+            if not last_turn.strip():
                 if info.get("dropped") or (session is not None and info.get("final")):
                     raise UpstreamError("empty_completion", LIMIT_EMPTY)
                 raise UpstreamError("empty_completion", EMPTY_AFTER_REASONING if info["reasoning"] else EMPTY)
             self._finish(run, "done", text=answer, usage=info["usage"],
                          finish_reason=info.get("finish_reason"), **self._marks(progress))
         except asyncio.CancelledError:
+            saved = self._answer(progress, session)
             if self._closing:
-                self._finish(run, "error", *RESTARTED, text=progress["text"], **self._marks(progress))
+                self._finish(run, "error", *RESTARTED, text=saved, **self._marks(progress))
             else:
-                self._finish(run, "cancelled", *CANCELLED, text=progress["text"], **self._marks(progress))
+                self._finish(run, "cancelled", *CANCELLED, text=saved, **self._marks(progress))
                 if owns_load():
                     # This task is being cancelled, so do not await here: publish from a detached task.
                     self._start_true_state(run["model"])
@@ -263,13 +274,14 @@ class RunManager:
                 code = "model_load_failed"
             if code == "model_load_failed":
                 self._model_state_event(run["model"], "failed", exc.message)
-            self._finish(run, "error", code, exc.message, text=progress["text"], **self._marks(progress))
+            self._finish(run, "error", code, exc.message, text=self._answer(progress, session),
+                         **self._marks(progress))
             if code != "model_load_failed" and owns_load():
                 self._start_true_state(run["model"])
         except Exception:
             LOG.exception("run %s failed", run["id"])
-            self._finish(run, "error", "internal_error", "Beklenmeyen bir hata oluştu.", text=progress["text"],
-                         **self._marks(progress))
+            self._finish(run, "error", "internal_error", "Beklenmeyen bir hata oluştu.",
+                         text=self._answer(progress, session), **self._marks(progress))
             if owns_load():
                 self._start_true_state(run["model"])
         finally:
@@ -521,15 +533,22 @@ class RunManager:
         if proposal["status"] != "pending":
             return Outcome(proposal["status"])
         future = self._broker.register(proposal["id"])  # before any await: no answer can arrive unseen
-        self._status(run, "waiting_tool", WAITING_DETAIL if decision == "ask" else RUNNING_DETAIL)
         try:
-            return await asyncio.wait_for(asyncio.shield(future), timeout)
-        except TimeoutError:
-            if self._settle(proposal, "timeout"):
-                return Outcome("timeout")
-            return future.result() if future.done() else Outcome("timeout")  # the phone won by a hair
-        except asyncio.CancelledError:
-            self._settle(proposal, "unavailable" if self._closing else "cancelled")
+            self._status(run, "waiting_tool", WAITING_DETAIL if decision == "ask" else RUNNING_DETAIL)
+            try:
+                return await asyncio.wait_for(asyncio.shield(future), timeout)
+            except TimeoutError:
+                if self._settle(proposal, "timeout"):
+                    return Outcome("timeout")
+                return future.result() if future.done() else Outcome("timeout")  # the phone won by a hair
+        except BaseException as exc:
+            # Cancel, shutdown, or a failure of the status publish or the settle: the row must never stay pending
+            # for a run that is over. A no-op when the proposal was settled already.
+            status = "unavailable" if self._closing or not isinstance(exc, asyncio.CancelledError) else "cancelled"
+            try:
+                self._settle(proposal, status)
+            except Exception:
+                LOG.exception("run %s: proposal %s could not be settled", run["id"], proposal["id"])
             raise
         finally:
             self._broker.discard(proposal["id"])
@@ -579,10 +598,16 @@ class RunManager:
         spec = REGISTRY.get(proposal["tool"])
         value = bound_result(clean_result(result)) if result is not None else None
         summary = summarize(status, value, sensitive=bool(spec and spec.sensitive))
-        if self._settle(proposal, status, by="device", summary=summary):
-            self._broker.resolve(proposal["id"], Outcome(status, value))  # raw value: memory only (T11)
-            return
-        current = self._store.get_proposal(proposal["id"])
-        if current is not None and current["resolved_by"] == "device":
+        with self._store.transaction():  # the deadline check and the compare-and-set are one step
+            current = self._store.get_proposal(proposal["id"])
+            expired = current is not None and current["status"] == "pending" and current["expires_at"] <= utcnow()
+            if expired:
+                self._settle(proposal, "timeout")  # the timer is late: settle it here, once
+            elif self._settle(proposal, status, by="device", summary=summary):
+                self._broker.resolve(proposal["id"], Outcome(status, value))  # raw value: memory only (T11)
+                return
+        if expired:
+            self._broker.resolve(proposal["id"], Outcome("timeout"))
+        elif current is not None and current["resolved_by"] == "device":
             return
         raise ApiError(409, "proposal_expired", "Bu öneri artık geçerli değil.")
