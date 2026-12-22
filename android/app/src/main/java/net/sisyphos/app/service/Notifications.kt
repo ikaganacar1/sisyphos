@@ -52,14 +52,18 @@ interface NotificationPoster {
     fun cancelAlert(alertId: String)
 
     /** "Sisyphos telefonunda bir işlem yapmak istiyor": a proposal waits for the owner's answer. */
-    fun toolRequest(proposalId: String, conversationId: String)
+    fun toolRequest(proposalId: String, conversationId: String, timeoutMs: Long)
     fun cancelTool(proposalId: String)
+    fun cancelAllTools()
 }
 
 /** The [ToolNotifier] of the app: the coordinator's show/cancel become the poster's tool notification. */
 class AppToolNotifier(private val poster: NotificationPoster) : ToolNotifier {
-    override fun show(proposalId: String, conversationId: String) = poster.toolRequest(proposalId, conversationId)
+    override fun show(proposalId: String, conversationId: String, timeoutMs: Long) =
+        poster.toolRequest(proposalId, conversationId, timeoutMs)
+
     override fun cancel(proposalId: String) = poster.cancelTool(proposalId)
+    override fun cancelAll() = poster.cancelAllTools()
 }
 
 /**
@@ -122,7 +126,7 @@ class AndroidNotificationPoster(private val context: Context) : NotificationPost
 
     override fun cancelAlert(alertId: String) = manager.cancel(alertNotificationId(alertId))
 
-    override fun toolRequest(proposalId: String, conversationId: String) {
+    override fun toolRequest(proposalId: String, conversationId: String, timeoutMs: Long) {
         val public = NotificationCompat.Builder(context, Channels.TOOLS)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(context.getString(R.string.notification_tool_public))
@@ -135,6 +139,7 @@ class AndroidNotificationPoster(private val context: Context) : NotificationPost
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setPublicVersion(public)
             .setAutoCancel(true)
+            .setTimeoutAfter(timeoutMs.coerceAtLeast(1)) // the window is the card's lifetime
             .setOnlyAlertOnce(true) // onBackground() posts the same card again: no new sound each time
             .setContentIntent(openApp(context, conversationId))
             .build()
@@ -142,6 +147,12 @@ class AndroidNotificationPoster(private val context: Context) : NotificationPost
     }
 
     override fun cancelTool(proposalId: String) = manager.cancel(toolNotificationId(proposalId))
+
+    override fun cancelAllTools() {
+        for (active in manager.activeNotifications) {
+            if (active.notification.channelId == Channels.TOOLS) manager.cancel(active.id)
+        }
+    }
 
     private fun toolNotificationId(proposalId: String) = "tool:$proposalId".hashCode()
 

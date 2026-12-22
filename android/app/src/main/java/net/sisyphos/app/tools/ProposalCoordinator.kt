@@ -143,7 +143,7 @@ class ProposalCoordinator(
             guarded {
                 for (row in journal.openCards().first()) {
                     locked(row.proposalId) {
-                        if (!expireIfLate(row)) notifier.show(row.proposalId, row.conversationId)
+                        if (!expireIfLate(row)) notifier.show(row.proposalId, row.conversationId, row.deadlineAt - clock())
                     }
                 }
             }
@@ -196,7 +196,9 @@ class ProposalCoordinator(
             }
         } else {
             journal.setDecision(row.proposalId, DECISION_ASK, clock()) // the card shows it; the owner moves it on
-            if (!isShowing(row.conversationId)) notifier.show(row.proposalId, row.conversationId)
+            if (!isShowing(row.conversationId)) {
+                notifier.show(row.proposalId, row.conversationId, row.deadlineAt - clock())
+            }
         }
     }
 

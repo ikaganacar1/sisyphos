@@ -39,9 +39,16 @@ class ServiceAndNotifierTest {
         }
 
         val toolRequests = mutableListOf<Pair<String, String>>()
+        val toolTimeouts = mutableListOf<Long>()
         val toolCancelled = mutableListOf<String>()
-        override fun toolRequest(proposalId: String, conversationId: String) {
+        var allToolsCancelled = 0
+        override fun toolRequest(proposalId: String, conversationId: String, timeoutMs: Long) {
             toolRequests += proposalId to conversationId
+            toolTimeouts += timeoutMs
+        }
+
+        override fun cancelAllTools() {
+            allToolsCancelled++
         }
 
         override fun cancelTool(proposalId: String) {
@@ -94,8 +101,11 @@ class ServiceAndNotifierTest {
     fun theToolNotifierPostsAndCancels() {
         val poster = FakePoster()
         val notifier = AppToolNotifier(poster)
-        notifier.show("p1", "c1")
+        notifier.show("p1", "c1", 25_000L)
         notifier.cancel("p1")
+        notifier.cancelAll()
+        assertEquals(listOf(25_000L), poster.toolTimeouts)
+        assertEquals(1, poster.allToolsCancelled)
         assertEquals(listOf("p1" to "c1"), poster.toolRequests)
         assertEquals(listOf("p1"), poster.toolCancelled)
     }

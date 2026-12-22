@@ -292,6 +292,7 @@ class AppContainer(context: Context) {
     fun unpair() {
         val oldClient = detachHttp()
         session.close { closeHttp(oldClient) } // sets the persisted mark and cancels the work first
+        toolNotifier.cancelAll() // no card of the old pairing may stay on the lock screen
         chainStore.clear()
         keyProvider.delete()
         _paired.value = false

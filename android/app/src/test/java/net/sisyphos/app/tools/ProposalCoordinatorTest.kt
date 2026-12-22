@@ -55,10 +55,14 @@ class ProposalCoordinatorTest {
 
     private class RecordingNotifier : ToolNotifier {
         val shown = mutableListOf<String>()
+        val timeouts = mutableListOf<Long>()
         val cancelled = mutableListOf<String>()
-        override fun show(proposalId: String, conversationId: String) {
+        override fun show(proposalId: String, conversationId: String, timeoutMs: Long) {
             shown += proposalId
+            timeouts += timeoutMs
         }
+
+        override fun cancelAll() = Unit
 
         override fun cancel(proposalId: String) {
             cancelled += proposalId
@@ -568,6 +572,7 @@ class ProposalCoordinatorTest {
         coordinator().receive(proposal("P1"))
         advanceUntilIdle()
         assertEquals(listOf("P1"), notifier.shown)
+        assertEquals(listOf(30_000L), notifier.timeouts) // what is left of the server's window
 
         showing = true
         coordinator().receive(proposal("P2", tool = "device.time"))
