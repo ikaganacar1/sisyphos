@@ -533,6 +533,26 @@ def test_cancel_while_waiting_ends_the_run_and_the_proposal(client, ctx, device,
     assert resolved == ["cancelled"]
 
 
+def test_leaked_markup_is_stripped_on_the_cancel_and_error_paths_too(client, ctx, device, fake, monkeypatch):
+    fake.turns = [tool_turn(("c1", "device_status", "{}"), text="Bakıyorum\n" + LEAK), text_turn("Tamam.")]
+    with phone(client, ctx, device, tools=({**STATUS, "decision": "ask"},)):
+        _, ids = start(client, device)
+        pending(ctx, ids["run_id"])
+        client.post(f"/api/v1/runs/{ids['run_id']}/cancel", headers=device["headers"])
+        cancelled = wait_run(client, device["headers"], ids["run_id"])
+    assert cancelled["state"] == "cancelled" and cancelled["text_so_far"] == "Bakıyorum"
+
+    echo_tool(monkeypatch)
+    fake.turns = [tool_turn(("c1", "test_echo", '{"n": 1}'), text="Bakıyorum")] + [
+        tool_turn((f"c{n}", "test_echo", json.dumps({"n": n}))) for n in range(2, 5)] + [text_turn(LEAK)]
+    with phone(client, ctx, device, tools=(ECHO,)):
+        _, ids = start(client, device, client_msg_id="msg-0002")
+        for _ in range(4):
+            answer(client, device, ids["run_id"], pending(ctx, ids["run_id"])["id"], result={})
+        failed = wait_run(client, device["headers"], ids["run_id"])
+    assert failed["state"] == "error" and failed["text_so_far"] == "Bakıyorum"
+
+
 def test_deleting_the_conversation_scrubs_its_tool_rows_and_events(client, ctx, device, fake):
     fake.turns = [tool_turn(("c1", "device_status", "{}")), text_turn("Tamam.")]
     with phone(client, ctx, device, tools=({**STATUS, "decision": "ask"},)):

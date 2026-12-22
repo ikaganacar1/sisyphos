@@ -218,6 +218,7 @@ class RunManager:
     async def _execute(self, run: dict, switched: bool) -> None:
         progress = {"text": "", "tainted": False, "sensitive": False}
         load = {"since": None, "watcher": None}
+        session = None  # set once opened; the error paths below save through it
 
         def owns_load() -> bool:
             """This run started a cold load and the phone has not been told the model is ready."""
@@ -249,10 +250,11 @@ class RunManager:
             self._finish(run, "done", text=answer, usage=info["usage"],
                          finish_reason=info.get("finish_reason"), **self._marks(progress))
         except asyncio.CancelledError:
+            saved = self._answer(progress, session)
             if self._closing:
-                self._finish(run, "error", *RESTARTED, text=progress["text"], **self._marks(progress))
+                self._finish(run, "error", *RESTARTED, text=saved, **self._marks(progress))
             else:
-                self._finish(run, "cancelled", *CANCELLED, text=progress["text"], **self._marks(progress))
+                self._finish(run, "cancelled", *CANCELLED, text=saved, **self._marks(progress))
                 if owns_load():
                     # This task is being cancelled, so do not await here: publish from a detached task.
                     self._start_true_state(run["model"])
@@ -265,13 +267,14 @@ class RunManager:
                 code = "model_load_failed"
             if code == "model_load_failed":
                 self._model_state_event(run["model"], "failed", exc.message)
-            self._finish(run, "error", code, exc.message, text=progress["text"], **self._marks(progress))
+            self._finish(run, "error", code, exc.message, text=self._answer(progress, session),
+                         **self._marks(progress))
             if code != "model_load_failed" and owns_load():
                 self._start_true_state(run["model"])
         except Exception:
             LOG.exception("run %s failed", run["id"])
-            self._finish(run, "error", "internal_error", "Beklenmeyen bir hata oluştu.", text=progress["text"],
-                         **self._marks(progress))
+            self._finish(run, "error", "internal_error", "Beklenmeyen bir hata oluştu.",
+                         text=self._answer(progress, session), **self._marks(progress))
             if owns_load():
                 self._start_true_state(run["model"])
         finally:
