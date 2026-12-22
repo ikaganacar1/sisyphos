@@ -88,11 +88,14 @@ async def patch_conversation(conversation_id: str, body: ConversationIn, state=D
 
 @router.delete("/conversations/{conversation_id}", status_code=204)
 async def delete_conversation(conversation_id: str, state=Depends(app_state), _=Depends(current_device)):
+    existing(state, conversation_id)
+    state.runs.cancel_conversation(conversation_id)
+    # Before the scrub: the phone gets its tool.resolved live, the later settle of the run finds the row settled.
+    state.runs.cancel_conversation_proposals(conversation_id)
     with state.store.transaction():
         if not state.store.delete_conversation(conversation_id):
             raise ApiError(404, "conversation_not_found", "Sohbet bulunamadı.")
         state.store.scrub_conversation_tools(conversation_id)  # proposal args really go (spec §11.8)
-    state.runs.cancel_conversation(conversation_id)  # a waiting run's settle then finds no row: no new event
     return Response(status_code=204)
 
 

@@ -565,6 +565,24 @@ def test_deleting_the_conversation_scrubs_its_tool_rows_and_events(client, ctx, 
     assert proposal_rows(ctx, ids["run_id"]) == [] and tool_events(ctx, ids["run_id"]) == []
 
 
+def test_deleting_the_conversation_tells_the_phone_its_pending_proposal_is_cancelled(client, ctx, device, fake):
+    fake.turns = [tool_turn(("c1", "device_status", "{}")), text_turn("Tamam.")]
+    with phone(client, ctx, device, tools=({**STATUS, "decision": "ask"},)) as ws:
+        conversation, ids = start(client, device)
+        pending(ctx, ids["run_id"])
+        assert client.delete(f"/api/v1/conversations/{conversation['id']}",
+                             headers=device["headers"]).status_code == 204
+        seen = []
+        while not seen or seen[-1]["type"] != "tool.resolved":
+            seen.append(ws.receive_json())
+        wait_run(client, device["headers"], ids["run_id"])
+    proposal, resolved = [e for e in seen if e["type"].startswith("tool.")]
+    assert proposal["type"] == "tool.proposal"
+    assert resolved == {**resolved, "type": "tool.resolved", "data": {
+        "proposal_id": proposal["data"]["proposal_id"], "run_id": ids["run_id"], "status": "cancelled"}}
+    assert proposal_rows(ctx, ids["run_id"]) == [] and tool_events(ctx, ids["run_id"]) == []
+
+
 def test_recover_marks_pending_proposals_unavailable(client, ctx, device):
     mine = device_id(ctx, device)
     conversation = ctx.store.create_conversation()

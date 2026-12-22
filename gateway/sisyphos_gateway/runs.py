@@ -143,6 +143,12 @@ class RunManager:
             task.cancel()
         return len(targets)
 
+    def cancel_conversation_proposals(self, conversation_id: str) -> int:
+        """Settle the open proposals of a conversation that is going away as `cancelled`, so the phone is told now
+        (the conversation's rows and events are scrubbed right after). Returns how many were settled."""
+        return sum(self._settle(proposal, "cancelled")
+                   for proposal in self._store.conversation_pending_proposals(conversation_id))
+
     async def shutdown(self) -> None:
         self._closing = True
         tasks = [task for task, _ in self._tasks.values()]

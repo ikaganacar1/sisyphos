@@ -564,6 +564,11 @@ class Store:
         """Every pending row, past its deadline or not: recovery settles them all."""
         return [self._proposal(row) for row in self._all("SELECT * FROM tool_proposals WHERE status = 'pending'")]
 
+    def conversation_pending_proposals(self, conversation_id: str) -> list[dict]:
+        rows = self._all("SELECT * FROM tool_proposals WHERE conversation_id = ? AND status = 'pending' "
+                         "ORDER BY created_at, id", (conversation_id,))
+        return [self._proposal(row) for row in rows]
+
     def resolve_proposal(self, proposal_id: str, *, status: str, resolved_by: str, summary: str) -> bool:
         """Settle a pending proposal. Exactly one caller wins (plan P4a T8); False when it was settled already."""
         cursor = self._exec("UPDATE tool_proposals SET status = ?, resolved_by = ?, summary = ?, resolved_at = ? "
