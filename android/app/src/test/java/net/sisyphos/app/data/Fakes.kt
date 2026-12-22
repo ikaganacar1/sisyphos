@@ -179,8 +179,18 @@ class FakeJournalDao : JournalDao {
         m.values.filter { it.state == "received" && it.decision == "ask" }.sortedBy { it.receivedAt }
     }
 
+    val quota = MutableStateFlow<Map<String, Long>>(emptyMap())
+
+    override suspend fun insertQuota(receipt: net.sisyphos.app.data.db.QuotaEntity) {
+        if (receipt.proposalId !in quota.value) quota.value = quota.value + (receipt.proposalId to receipt.receivedAt)
+    }
+
     override suspend fun receivedSince(since: Long, exceptId: String) =
-        rows.value.values.count { it.receivedAt >= since && it.proposalId != exceptId }
+        quota.value.count { it.value >= since && it.key != exceptId }
+
+    override suspend fun pruneQuota(before: Long) {
+        quota.value = quota.value.filterValues { it >= before }
+    }
 
     override suspend fun sameCallInRun(runId: String, tool: String, argsJson: String, exceptId: String) =
         rows.value.values.count {
@@ -237,6 +247,7 @@ class FakeTx(private val daos: Fakes) : TransactionRunner {
         val seq = daos.sync.value
         val resync = daos.sync.needsResync
         val journal = daos.journal.rows.value
+        val quota = daos.journal.quota.value
         val marks = daos.history.ids.value
         try {
             return block()
@@ -247,6 +258,7 @@ class FakeTx(private val daos: Fakes) : TransactionRunner {
             daos.sync.value = seq
             daos.sync.needsResync = resync
             daos.journal.rows.value = journal
+            daos.journal.quota.value = quota
             daos.history.ids.value = marks
             throw e
         }

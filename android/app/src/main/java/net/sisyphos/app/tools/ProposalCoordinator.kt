@@ -23,6 +23,7 @@ import kotlinx.serialization.json.put
 import net.sisyphos.app.data.db.HistoryDao
 import net.sisyphos.app.data.db.JournalDao
 import net.sisyphos.app.data.db.JournalEntity
+import net.sisyphos.app.data.db.QuotaEntity
 import net.sisyphos.app.data.db.RunDao
 import net.sisyphos.app.net.api.ApiException
 import net.sisyphos.app.net.api.ApiJson
@@ -81,6 +82,8 @@ class ProposalCoordinator(
             forcedAsk = data.forcedAsk, state = JournalState.RECEIVED.wire, receivedAt = now,
             deadlineAt = now + windowMs(eventTs, data.expiresAt), updatedAt = now,
         )
+        journal.pruneQuota(now - HOUR_MS)
+        journal.insertQuota(QuotaEntity(data.proposalId, now))
         return journal.insertIgnore(entry) != -1L
     }
 

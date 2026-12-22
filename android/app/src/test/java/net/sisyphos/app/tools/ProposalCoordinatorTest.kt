@@ -128,6 +128,7 @@ class ProposalCoordinatorTest {
         receivedAt: Long = now,
         run: String = "R$id",
     ) = daos.journal.rows.let {
+        daos.journal.quota.value = daos.journal.quota.value + (id to receivedAt)
         it.value = it.value + (
             id to JournalEntity(
                 proposalId = id, runId = run, conversationId = "C1", assistantMessageId = "A1", tool = tool,
@@ -306,6 +307,32 @@ class ProposalCoordinatorTest {
         assertEquals("failed", request.status)
         assertEquals("rate_limited", request.result!!.jsonObject["error"]!!.jsonPrimitive.content)
         assertEquals(0, probe.reads)
+    }
+
+    @Test
+    fun clearingTheHistoryDoesNotResetTheHourlyQuota() = runTest {
+        val c = coordinator()
+        repeat(30) { assertTrue(c.receive(proposal(id = "Q$it", run = "RQ$it"))) }
+        advanceUntilIdle()
+        assertEquals(30, api.posted.size)
+        daos.journal.clearFinished() // "Geçmişi sil"
+        assertTrue(daos.journal.rows.value.isEmpty())
+        api.posted.clear()
+        c.receive(proposal(id = "P31", run = "R31"))
+        advanceUntilIdle()
+        assertEquals("rate_limited", api.posted.single().second.result!!.jsonObject["error"]!!.jsonPrimitive.content)
+        assertEquals(30, probe.reads)
+    }
+
+    @Test
+    fun quotaReceiptsOlderThanAnHourAreForgotten() = runTest {
+        val c = coordinator()
+        repeat(30) { c.record(proposal(id = "Q$it", run = "RQ$it"), "2026-12-22T10:00:00.000Z", "C1") }
+        now += 3_600_001
+        c.receive(proposal(id = "P31", run = "R31"))
+        advanceUntilIdle()
+        assertEquals("ok", api.posted.single { it.second.proposalId == "P31" }.second.status)
+        assertEquals(1, daos.journal.quota.value.size)
     }
 
     @Test

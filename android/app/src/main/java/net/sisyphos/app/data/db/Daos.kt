@@ -199,8 +199,15 @@ interface JournalDao {
     @Query("SELECT * FROM tool_journal WHERE state = 'received' AND decision = 'ask' ORDER BY received_at")
     fun openCards(): Flow<List<JournalEntity>>
 
-    @Query("SELECT COUNT(*) FROM tool_journal WHERE received_at >= :since AND proposal_id != :exceptId")
+    /** The hourly quota counts receipts, not journal rows: clearing the history must not reset it. */
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertQuota(receipt: QuotaEntity)
+
+    @Query("SELECT COUNT(*) FROM tool_quota WHERE received_at >= :since AND proposal_id != :exceptId")
     suspend fun receivedSince(since: Long, exceptId: String): Int
+
+    @Query("DELETE FROM tool_quota WHERE received_at < :before")
+    suspend fun pruneQuota(before: Long)
 
     @Query(
         "SELECT COUNT(*) FROM tool_journal WHERE run_id = :runId AND tool = :tool AND args_json = :argsJson " +
