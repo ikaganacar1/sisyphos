@@ -159,12 +159,13 @@ $ sisyphos-doctor sor                  # konuşma; her soruda yeniden ölçer ve
 | Yer | Ekleme |
 |---|---|
 | `POST /conversations/{id}/messages` | `server: true` (varsayılan `false`). Parmak izine yalnız `true` iken girer. |
-| Asistan mesajı | `checks: [string]`, `findings: [...]` (isteğe bağlı) |
+| Asistan mesajı, `GET /runs/{id}` | `health: {at, findings, unknown: [{name, reason}], checks: [string], error}` ya da `null`. `error` doluysa rapor alınamamıştır. |
+| `run.health` olayı | `{run_id, assistant_message_id, health}`; rapor alınınca, cevaptan önce, sonra her araçta yeniden. |
 | `run.status` | mevcut `reading` aşaması, `detail`: "Sunucu inceleniyor: ağ." |
-| `GET /api/v1/server/health` | §6.1 raporu, modelsiz |
-| Hata | `server_doctor_unavailable`: run düşmez, doktorsuz cevap verilir |
+| `GET /api/v1/server/health` | aynı `health` nesnesi, modelsiz; doktor yoksa 503 `server_doctor_unavailable` |
+| Doktor yokken `server: true` | run düşmez, doktorsuz cevap verilir, nedeni `health.error` içinde kalır |
 
-`ToolSpec` aracın nerede çalıştığını da taşır (`phone` · `server`). Sunucu aracı öneri ve onay gerektirmez, `tool_proposals`'a yazılmaz, model kapısını bırakmaz. Sayaçlar telefon araçlarıyla ortaktır. `findings` ve `checks` cevapla saklanır; ham sonuçlar run bitince silinir.
+`ToolSpec` aracın nerede çalıştığını da taşır (`phone` · `server`). Sunucu aracı öneri ve onay gerektirmez, `tool_proposals`'a yazılmaz, model kapısını bırakmaz. Sayaçlar telefon araçlarıyla ortaktır. `health` cevapla saklanır; ham sonuçlar run bitince silinir.
 
 ## 9. Teslim sırası
 
@@ -205,6 +206,8 @@ P4b telefon eşleşmesini bekler. D1–D3 ondan bağımsızdır.
 - **Rev 1, 2026-12-22:** ilk taslak ve kod/sunucu kontrolü.
 - **Rev 2, 2026-12-22:** araştırma (§3), ikinci prototip (§4), raporun günlük metni taşımaması, PSI, yeni eşikler, `level=all` sınırı, başarısız yüklemelerin ayrılması, D5 koşulları.
 - **Rev 3, 2026-12-22, bağımsız inceleme (Opus 5.6; Kağan seçti, Astra'nın modeli hesapta yok):** "düzeltmelerle kurulabilir". Kritik bulgu yok, 8 önemli ve 11 küçük bulgu; ayrıntılar ve ne yapıldığı planın sonunda.
+- **D2, 2026-12-22:** panel sayfası; `docs/superpowers/plans/2026-12-22-server-doctor-d2.md`.
+- **D3, 2026-12-22:** telefon; sözleşme §8'deki gibi, farklar ve gerekçeleri `docs/superpowers/plans/2026-12-22-server-doctor-d3.md` içinde.
 
 ## Kaynaklar
 
@@ -216,4 +219,3 @@ P4b telefon eşleşmesini bekler. D1–D3 ondan bağımsızdır.
 6. Linux PSI — <https://docs.kernel.org/accounting/psi.html>
 7. systemd.socket(5) — <https://www.freedesktop.org/software/systemd/man/254/systemd.socket.html>
 8. NVIDIA Xid kataloğu — <https://docs.nvidia.com/deploy/xid-errors/analyzing-xid-catalog.html>
-- **2026-12-22, D2 yazıldı:** plan ve sonuçlar `docs/superpowers/plans/2026-12-22-server-doctor-d2.md`.

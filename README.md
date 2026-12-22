@@ -83,6 +83,8 @@ sisyphos-doctor sor                               # devam soruları sorulabilen 
 
 Sorunları sabit kurallar bulur, model yalnızca açıklar. Model üç salt okunur araç çağırabilir (`server.check`, `server.service`, `server.logs`) ve komut yazamaz. Doktor kendi kullanıcısıyla, yazma, dış ağ ve Docker erişimi olmadan çalışır; konteyner listesini 5 dakikada bir root olarak çalışan, girdi almayan küçük bir görev dosyaya yazar. Komutu yalnızca deponun sahibi olan kullanıcı çalıştırabilir.
 
+Telefonda sohbetteki **Sunucu** düğmesi açıkken model aynı raporla ve aynı salt okunur araçlarla cevap verir. Bulgular cevabın üstünde, modelden bağımsız gösterilir; model ya da doktor yokken de ne olduğu yazılır. **Sunucu** ekranındaki "Neden?" düğmesi soruyu hazırlar.
+
 Aynı rapor panelin **Sağlık** sayfasındadır. Sayfa açılınca ve "Yenile" ile ölçer, arka planda yoklamaz. Panel parolasız olduğu için doktordan yalnız raporu ister; soru sormak ve günlük okumak terminalde kalır. Panelin servis dosyası bu yüzden `sisyphos-doctor` grubunu taşır; grubu kurulum betikleri açar.
 
 `install-gateway.sh` doktoru da kurar ve kurulan sürümle birlikte değiştirir. Doktor çalışmazsa betik bunu yazar, gateway etkilenmez. Doktoru olmayan bir sürüme dönülürse kapatılır. Korumalı alanı kurulu haliyle denemek için: `sudo deploy/check-doctor.sh`.

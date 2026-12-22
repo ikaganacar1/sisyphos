@@ -102,7 +102,7 @@ Açık bağlantı en geç 30 saniyede kapanır ve uygulama "Cihaz iptal edildi" 
 | `net/events` | WebSocket olay istemcisi: `hello`, `last_seq` ile tekrar oynatma, kapanış kodları, geri çekilme |
 | `data` | Room önbelleği, olayların veritabanına işlenmesi, delta birleştirme, depolar |
 | `service` | Ön plan servisi ve bildirimler |
-| `ui` | Compose ekranları: sohbetler, sohbet, modeller, sunucu, ayarlar, eşleştirme |
+| `ui` | Compose ekranları: sohbetler, sohbet, modeller, sunucu (yük, sağlık raporu), ayarlar, eşleştirme |
 
 Sohbet geçmişinin aslı sunucudadır. Telefondaki Room veritabanı yalnız önbellektir.
 

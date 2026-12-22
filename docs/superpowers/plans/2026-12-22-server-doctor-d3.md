@@ -38,3 +38,22 @@
 3. "Sunucu" ekranı: Sağlık bölümü (açılınca ve düğmeyle ölçer), uyarılarda ve bulgularda "Neden?".
 4. "Neden?" yeni sohbeti hazır soru ve açık düğmeyle açar; göndermek kullanıcıda kalır. Yanlış dokunuş model yüklemesin, soru değiştirilebilsin.
 5. Örnek veri, testler, emülatörde koyu/açık/büyük yazı.
+
+## Sonuçlar (2026-12-22)
+
+- **Yazıldı ve denendi; sunucuya henüz kurulmadı.** Testler: gateway 1103, panel 100, Android 597. Gateway dokuz ayrı yerden bilerek bozuldu, testler dokuzunu da yakaladı. Lint hatasız.
+- **Gerçek modellerle** (dal kodu, gerçek doktor, geçici veritabanı):
+
+| Soru | Model | Süre | Baktığı | Cevap |
+|---|---|---|---|---|
+| Wi-Fi neden çalışmıyor? | muse-fast | 84 sn (yükleme dahil) | ağ | doğru: kart kapalı, sürücü 73 hata, internet kablodan |
+| Bilgisayar neden kasıyor? | muse-fast | 21 sn | işlemci | doğru: `kwin_x11`, `plasmashell` |
+| 24 saatte yükleme hatası oldu mu? | muse-fast | 11 sn | modeller | doğru: 01:08'deki `muse-fast` hatası |
+| `ath12k_pci` bilinen bir sorun mu? (web ile) | muse-fast | 29 sn | ağ | web kaynağı ile kendi kaydını ayırdı |
+| Wi-Fi neden çalışmıyor? | qwen3.8-27b | 130 sn (yükleme dahil) | ağ, günlük | doğru |
+| Ekran kartlarında sorun var mı? | qwen3.8-27b | 24 sn | ekran kartı | kendi yükünü sorun saymadı |
+| Disk doluyor mu? (doktor kapalı) | muse-fast | 5 sn | — | "bilmiyorum" dedi |
+
+- **Emülatörde** örnek veriyle: koyu, açık, dar (320 dp) ve %200 yazı.
+- **Yan düzeltme:** cevaplarda paragraf araları açıldı.
+- **Kurulumdan sonra bakılacaklar:** gateway'in kendi kullanıcısıyla sokete erişmesi; emülatörü gerçek gateway'e eşleştirip uçtan uca bir soru.
