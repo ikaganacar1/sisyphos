@@ -734,9 +734,9 @@ class ChatViewModel(
             toolsNow.rows.map { it.toCard(backend.toolRegistry) },
         )
         val live = mapped.filterIsInstance<ChatItem.Assistant>().lastOrNull { it.live != null }
-        val sending = mapped.any {
-            it is ChatItem.User && (it.delivery == UserDelivery.SENDING || it.delivery == UserDelivery.WAITING)
-        }
+        val items0 = markWaitingAndRetry(mapped, busy = false)
+        // A message waiting for the connection is queued, not running: the owner can write the next one (or delete it).
+        val sending = items0.any { it is ChatItem.User && it.delivery == UserDelivery.SENDING }
         val busy = live != null || sending
         val items = markWaitingAndRetry(mapped, busy)
         return ChatUiState(

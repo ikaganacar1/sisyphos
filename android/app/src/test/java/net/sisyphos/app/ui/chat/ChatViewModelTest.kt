@@ -710,6 +710,22 @@ class ChatViewModelTest {
     }
 
     @Test
+    fun messagesWaitingForTheConnectionDoNotLockSend() {
+        val vm = vm()
+        backend.rows.value = listOf(
+            backend.message("k1", "user", LocalStatus.SEND_FAILED, "bir").copy(errorCode = "network"),
+            backend.message("k2", "user", LocalStatus.SENDING, "iki"),
+        )
+        vm.setDraft("üç")
+        assertFalse(vm.state.value.running)
+        assertTrue(vm.state.value.canSend)
+        // a message that is really on its way still does
+        backend.rows.value = listOf(backend.message("k3", "user", LocalStatus.SENDING, "yolda"))
+        assertTrue(vm.state.value.running)
+        assertFalse(vm.state.value.canSend)
+    }
+
+    @Test
     fun aRefusedMessageCanBeDeletedOrTakenBackIntoTheField() {
         val vm = vm()
         backend.rows.value = listOf(

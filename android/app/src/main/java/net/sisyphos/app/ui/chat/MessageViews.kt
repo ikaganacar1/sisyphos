@@ -30,6 +30,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
@@ -128,11 +129,20 @@ fun UserBubble(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            UserDelivery.WAITING -> Text(
-                stringResource(R.string.chat_waiting),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            UserDelivery.WAITING -> Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    stringResource(R.string.chat_waiting),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                // It is queued behind a message that did not go: the owner may take it out of the queue.
+                TextButton(onClick = { onDiscard(item.message.id) }, modifier = Modifier.heightIn(min = 44.dp)) {
+                    Text(stringResource(R.string.chat_discard))
+                }
+            }
             UserDelivery.FAILED -> FailedSend(item, onResend, onEdit, onDiscard)
             UserDelivery.SENT -> Unit
         }
