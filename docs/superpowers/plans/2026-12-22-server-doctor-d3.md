@@ -41,7 +41,7 @@
 
 ## Sonuçlar (2026-12-22)
 
-- **Yazıldı ve denendi; sunucuya henüz kurulmadı.** Testler: gateway 1103, panel 100, Android 597. Gateway dokuz ayrı yerden bilerek bozuldu, testler dokuzunu da yakaladı. Lint hatasız.
+- **2026-12-22 21:20'de sunucuya kuruldu** (`b8cfe44`, veritabanı şema 3). Testler: gateway 1103, panel 100, Android 598. Gateway dokuz ayrı yerden bilerek bozuldu, testler dokuzunu da yakaladı. Lint hatasız.
 - **Gerçek modellerle** (dal kodu, gerçek doktor, geçici veritabanı):
 
 | Soru | Model | Süre | Baktığı | Cevap |
@@ -56,4 +56,6 @@
 
 - **Emülatörde** örnek veriyle: koyu, açık, dar (320 dp) ve %200 yazı.
 - **Yan düzeltme:** cevaplarda paragraf araları açıldı.
-- **Kurulumdan sonra bakılacaklar:** gateway'in kendi kullanıcısıyla sokete erişmesi; emülatörü gerçek gateway'e eşleştirip uçtan uca bir soru.
+- **Kurulu halde uçtan uca:** emülatör gerçek sunucuya eşleştirildi, Sunucu ekranındaki "Neden?" ile Wi-Fi soruldu. Gateway kendi kullanıcısıyla doktora ulaştı, rapor cevaptan önce geldi, model yüklendi, ağa ve günlüğe baktı, doğru cevap verdi (yükleme dahil 65 sn). Onay kaydı oluşmadı, cevap `tainted` ve `sensitive_origin` işaretli. Sohbet silindi, cihaz iptal edildi.
+- **Bu denemede bulunan:** yük grafiğinin sol ucu, veri azken "3 dk önce" diyordu; sabit zaman (6 dk) yazıyor.
+- **Kalan:** gerçek telefonda deneme.

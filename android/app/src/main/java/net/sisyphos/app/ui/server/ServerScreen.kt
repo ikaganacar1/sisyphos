@@ -81,6 +81,7 @@ import net.sisyphos.app.ui.components.settings.CertificateWarning
 import net.sisyphos.app.ui.conversations.TimeLabels
 import net.sisyphos.app.ui.stone.ClimbingStone
 import net.sisyphos.app.ui.stone.LoadRidge
+import net.sisyphos.app.ui.stone.RIDGE_SAMPLES
 import net.sisyphos.app.ui.theme.MetricStyle
 import net.sisyphos.app.ui.theme.Motion
 import net.sisyphos.app.ui.theme.stone
@@ -216,9 +217,9 @@ private fun Load(gpus: List<GpuDto>, ui: ServerUiState) {
             description = stringResource(R.string.server_load_desc, parts.joinToString(" ")),
             modifier = Modifier.fillMaxWidth().height(176.dp),
         )
-        val span = ((ui.load.values.maxOfOrNull { it.size } ?: 1) - 1) * ui.sampleSeconds
-        if (span >= 60) Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 6.dp)) {
-            Text(stringResource(R.string.server_span, (span / 60).roundToInt()), Modifier.weight(1f), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.stone.muted)
+        // The left edge is a fixed time ago, also while only the last part of it has been measured.
+        if (ui.load.values.any { it.size > 1 }) Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 6.dp)) {
+            Text(stringResource(R.string.server_span, ridgeMinutes(ui.sampleSeconds)), Modifier.weight(1f), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.stone.muted)
             Text(stringResource(R.string.server_now), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.stone.muted)
         }
     }
@@ -324,6 +325,9 @@ private fun Facts(snapshot: MonitorSnapshot, quiet: Boolean, modifier: Modifier)
 }
 
 private const val HOT = 80
+
+/** How long ago the left edge of the load drawing is. */
+internal fun ridgeMinutes(sampleSeconds: Double): Int = ((RIDGE_SAMPLES - 1) * sampleSeconds / 60).roundToInt()
 
 internal fun gib(bytes: Long): String = String.format(Locale("tr"), "%,.0f", bytes / (1024.0 * 1024.0 * 1024.0))
 

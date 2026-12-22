@@ -9,6 +9,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import net.sisyphos.app.data.db.MessageEntity
 import net.sisyphos.app.net.api.FindingDto
+import net.sisyphos.app.net.api.GpuDto
 import net.sisyphos.app.net.api.HealthDto
 import net.sisyphos.app.net.api.UnseenDto
 import net.sisyphos.app.net.tls.CertificateExpiry
@@ -111,5 +112,13 @@ class HealthCardTest {
     fun anOlderGatewayShowsNoSection() {
         server(HealthUi(offered = false))
         rule.onNodeWithContentDescription("Yeniden ölç").assertDoesNotExist()
+    }
+
+    @Test
+    fun theLeftEdgeOfTheLoadIsAFixedTimeAgoAlsoWithFewSamples() {
+        val card = GpuDto(0, "RTX", 44.0, 1.0, 2.0, 3.0, 26.0)
+        val ui = ServerUiState(snapshot = MonitorSnapshot(gpus = listOf(card)), load = mapOf(0 to List(12) { 0.03f }), samples = 1, sampleSeconds = 10.0)
+        rule.setContent { SisyphosTheme { ServerContent(ui, 0L, CertificateExpiry(null, null, 0L)) } }
+        rule.onNodeWithText("6 dk önce").assertExists()
     }
 }
