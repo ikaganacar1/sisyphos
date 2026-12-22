@@ -1,9 +1,16 @@
 package net.sisyphos.app.ui.components.settings
 
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -11,8 +18,6 @@ import java.util.Locale
 import java.util.concurrent.TimeUnit
 import net.sisyphos.app.R
 import net.sisyphos.app.net.tls.CertificateExpiry
-import net.sisyphos.app.ui.theme.Amber
-import net.sisyphos.app.ui.theme.ErrorRed
 
 private val DATE = DateTimeFormatter.ofPattern("d MMMM yyyy", Locale("tr"))
 
@@ -27,7 +32,12 @@ fun CertificateWarning(expiry: CertificateExpiry, zone: ZoneId = ZoneId.systemDe
     val server = expiry.due(expiry.serverNotAfter)
     val expired = listOfNotNull(device, server).any { it <= expiry.now }
     fun date(ms: Long) = DATE.format(Instant.ofEpochMilli(ms).atZone(zone))
-    InfoCard(borderColor = (if (expired) ErrorRed else Amber).copy(alpha = 0.5f)) {
+    val scheme = MaterialTheme.colorScheme
+    Surface(
+        Modifier.fillMaxWidth(), MaterialTheme.shapes.large, if (expired) scheme.errorContainer else scheme.tertiaryContainer,
+        if (expired) scheme.onErrorContainer else scheme.onTertiaryContainer,
+    ) {
+        Column(Modifier.padding(16.dp), Arrangement.spacedBy(4.dp)) {
         Text(
             stringResource(if (expired) R.string.cert_warn_title_expired else R.string.cert_warn_title),
             style = MaterialTheme.typography.titleMedium,
@@ -49,6 +59,7 @@ fun CertificateWarning(expiry: CertificateExpiry, zone: ZoneId = ZoneId.systemDe
                 ),
                 style = MaterialTheme.typography.bodyMedium,
             )
+        }
         }
     }
 }

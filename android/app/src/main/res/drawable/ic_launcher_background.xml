@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The evening sky over the hill, as on the first screen of the app. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <path android:pathData="M0,0h108v108h-108z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:type="linear" android:startX="54" android:startY="14" android:endX="54" android:endY="78" android:startColor="#465069" android:endColor="#DBA184" />
+        </aapt:attr>
+    </path>
+    <path android:fillColor="#F9CEA3" android:pathData="M41,46m-7,0a7,7 0,1 1,14 0a7,7 0,1 1,-14 0" />
+    <path android:fillColor="#8D7887" android:pathData="M0,64L14,55L27,61L40,50L54,60L68,49L82,58L96,51L108,57V108H0Z" />
+    <path android:fillColor="#5A5264" android:pathData="M0,74L12,66L26,72L42,62L58,71L74,62L90,70L108,63V108H0Z" />
+</vector>

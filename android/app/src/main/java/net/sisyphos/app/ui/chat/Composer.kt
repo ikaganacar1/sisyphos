@@ -1,16 +1,23 @@
 package net.sisyphos.app.ui.chat
 
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -18,16 +25,17 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.Send
-import androidx.compose.material.icons.outlined.AttachFile
+import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Language
-import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -35,29 +43,33 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.remember
-import androidx.compose.ui.platform.Clipboard
-import androidx.compose.ui.platform.LocalClipboard
-import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.ClipEntry
+import androidx.compose.ui.platform.Clipboard
+import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import net.sisyphos.app.R
-import net.sisyphos.app.ui.components.MiniSpinner
-import net.sisyphos.app.ui.components.Tones
+import net.sisyphos.app.ui.components.sinks
+import net.sisyphos.app.ui.stone.ClimbingStone
+import net.sisyphos.app.ui.theme.Motion
+import net.sisyphos.app.ui.theme.stone
 
 /** An edit this soon after the clipboard was read is the paste. */
 private const val PASTE_WINDOW_NS = 1_500_000_000L
@@ -95,27 +107,21 @@ fun Composer(
     Column(
         Modifier
             .fillMaxWidth()
-            .background(MaterialTheme.colorScheme.surface)
+            .background(MaterialTheme.colorScheme.background)
             .navigationBarsPadding()
             .imePadding()
-            .padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+            .padding(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 12.dp)
+            .background(MaterialTheme.colorScheme.surfaceContainer, RoundedCornerShape(28.dp))
+            .animateContentSize(Motion.settle()),
     ) {
         if (state.attachments.isNotEmpty()) {
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(state.attachments, key = { it.localId }) { AttachmentChip(it, onRemoveAttachment) }
+            LazyRow(contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(state.attachments, key = { it.localId }) {
+                    AttachmentChip(it, onRemoveAttachment, Modifier.animateItem(placementSpec = Motion.slide))
+                }
             }
         }
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .heightIn(min = 48.dp)
-                .background(MaterialTheme.colorScheme.background, RoundedCornerShape(24.dp))
-                .border(1.dp, Tones.ChipBorder, RoundedCornerShape(24.dp))
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            contentAlignment = Alignment.CenterStart,
-        ) {
-            CompositionLocalProvider(LocalClipboard provides watched) {
+        CompositionLocalProvider(LocalClipboard provides watched) {
             BasicTextField(
                 value = text,
                 onValueChange = {
@@ -124,163 +130,120 @@ fun Composer(
                     lastRead[0] = 0L
                     onDraft(it, pasted)
                 },
-                modifier = Modifier.fillMaxWidth(),
-                textStyle = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp, color = Tones.BodyText),
+                modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 4.dp),
+                textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
                 cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                maxLines = 6,
+                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+                maxLines = 7,
                 decorationBox = { inner ->
                     if (text.isEmpty()) {
-                        Text(
-                            stringResource(R.string.chat_input_hint),
-                            style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                        Text(stringResource(R.string.chat_input_hint), style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.stone.muted)
                     }
                     inner()
                 },
             )
-            }
         }
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            IconButton(onClick = onAttach, modifier = Modifier.size(44.dp)) {
-                Icon(Icons.Outlined.AttachFile, stringResource(R.string.chat_attach), tint = Tones.SoftText)
+        Row(
+            Modifier.padding(start = 6.dp, end = 8.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            IconButton(onClick = onAttach, modifier = Modifier.size(48.dp)) {
+                Icon(Icons.Outlined.Add, stringResource(R.string.chat_attach), Modifier.size(24.dp), MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            WebToggle(state.web, onToggleWeb)
-            if (state.toolsAvailable) ToolsToggle(state.tools, onToggleTools)
+            Toggle(stringResource(R.string.chat_web), Icons.Outlined.Language, state.web, onToggleWeb)
+            if (state.toolsAvailable) Toggle(stringResource(R.string.composer_tools), Icons.Outlined.Build, state.tools, onToggleTools)
             Box(Modifier.weight(1f))
-            if (state.activeRunId != null) {
-                RoundButton(onClick = onStop, enabled = true, label = stringResource(R.string.chat_stop)) {
-                    Icon(Icons.Filled.Stop, null, modifier = Modifier.size(22.dp))
-                }
-            } else {
-                RoundButton(
-                    onClick = {
+            val haptics = LocalHapticFeedback.current
+            val stop = state.activeRunId != null
+            SendButton(
+                stop = stop,
+                enabled = stop || (text.isNotBlank() && !state.running && state.attachments.none { it.uploading }),
+                onClick = {
+                    if (stop) {
+                        onStop()
+                    } else {
+                        haptics.performHapticFeedback(HapticFeedbackType.ContextClick)
                         onDraft(text, false)
                         onSend()
-                    },
-                    enabled = text.isNotBlank() && !state.running && state.attachments.none { it.uploading },
-                    label = stringResource(R.string.chat_send),
-                ) {
-                    Icon(Icons.AutoMirrored.Outlined.Send, null, modifier = Modifier.size(20.dp))
-                }
-            }
+                    }
+                },
+            )
         }
     }
 }
 
+/** Sends; while an answer is being written the same place stops it. Its corners say which of the two it is. */
 @Composable
-private fun RoundButton(onClick: () -> Unit, enabled: Boolean, label: String, icon: @Composable () -> Unit) {
+private fun SendButton(stop: Boolean, enabled: Boolean, onClick: () -> Unit) {
+    val label = stringResource(if (stop) R.string.chat_stop else R.string.chat_send)
+    val source = remember { MutableInteractionSource() }
+    val scheme = MaterialTheme.colorScheme
+    val corner by animateDpAsState(if (stop) 14.dp else 24.dp, Motion.settle(), label = "corner")
+    val container by animateColorAsState(
+        if (!enabled) scheme.surfaceContainerHighest else if (stop) scheme.tertiary else scheme.primary, Motion.fade(), label = "send",
+    )
+    val content by animateColorAsState(
+        if (!enabled) MaterialTheme.stone.muted else if (stop) scheme.onTertiary else scheme.onPrimary, Motion.fade(), label = "send-icon",
+    )
     Surface(
         onClick = onClick,
+        modifier = Modifier.size(48.dp).sinks(source, 0.90f).semantics { contentDescription = label },
         enabled = enabled,
-        modifier = Modifier.size(48.dp).semantics { contentDescription = label },
-        shape = CircleShape,
-        color = if (enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
-        contentColor = if (enabled) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+        shape = RoundedCornerShape(corner),
+        color = container,
+        contentColor = content,
+        interactionSource = source,
     ) {
-        Box(contentAlignment = Alignment.Center) { icon() }
-    }
-}
-
-@Composable
-private fun WebToggle(on: Boolean, onToggle: () -> Unit) {
-    val label = stringResource(R.string.chat_web)
-    Box(
-        Modifier
-            .height(44.dp)
-            // One switch for the screen reader: its name is the label inside, its state on/off.
-            .toggleable(value = on, role = Role.Switch, onValueChange = { onToggle() }),
-        contentAlignment = Alignment.Center,
-    ) {
-        Surface(
-            modifier = Modifier.height(34.dp),
-            shape = RoundedCornerShape(17.dp),
-            color = if (on) Tones.AmberSurface else Color.Transparent,
-            border = BorderStroke(1.dp, if (on) Tones.AmberBorder else Tones.ChipBorder),
-        ) {
-            Row(
-                Modifier.padding(start = 10.dp, end = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Icon(
-                    Icons.Outlined.Language,
-                    null,
-                    tint = if (on) MaterialTheme.colorScheme.primary else Tones.SoftText,
-                    modifier = Modifier.size(17.dp),
-                )
-                Text(
-                    label,
-                    style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp),
-                    color = if (on) MaterialTheme.colorScheme.primary else Tones.SoftText,
-                    fontWeight = if (on) FontWeight.SemiBold else FontWeight.Medium,
-                )
+        AnimatedContent(
+            stop, contentAlignment = Alignment.Center, label = "send-or-stop",
+            transitionSpec = {
+                (scaleIn(Motion.quick(), 0.5f) + fadeIn(Motion.fade())) togetherWith (scaleOut(Motion.quick(), 0.5f) + fadeOut(Motion.fade()))
+            },
+        ) { stopping ->
+            Box(Modifier.size(48.dp), Alignment.Center) {
+                Icon(if (stopping) Icons.Filled.Stop else Icons.Filled.ArrowUpward, null, Modifier.size(24.dp))
             }
         }
     }
 }
 
+/** A mode of the next message. One switch for the screen reader: its name is the label inside, its state on or off. */
 @Composable
-private fun ToolsToggle(on: Boolean, onToggle: () -> Unit) {
-    val label = stringResource(R.string.composer_tools)
+private fun Toggle(label: String, icon: ImageVector, on: Boolean, onToggle: () -> Unit) {
+    val container by animateColorAsState(
+        if (on) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0f), Motion.fade(), label = "toggle",
+    )
+    val content by animateColorAsState(
+        if (on) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant, Motion.fade(), label = "toggle-text",
+    )
+    val source = remember { MutableInteractionSource() }
     Box(
-        Modifier
-            .height(44.dp)
-            // One switch for the screen reader: its name is the label inside, its state on/off.
-            .toggleable(value = on, role = Role.Switch, onValueChange = { onToggle() }),
+        Modifier.height(48.dp).toggleable(on, source, indication = null, role = Role.Switch) { onToggle() }.sinks(source, 0.95f),
         contentAlignment = Alignment.Center,
-    ) {
-        Surface(
-            modifier = Modifier.height(34.dp),
-            shape = RoundedCornerShape(17.dp),
-            color = if (on) Tones.AmberSurface else Color.Transparent,
-            border = BorderStroke(1.dp, if (on) Tones.AmberBorder else Tones.ChipBorder),
-        ) {
-            Row(
-                Modifier.padding(start = 10.dp, end = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Icon(
-                    Icons.Outlined.Build,
-                    null,
-                    tint = if (on) MaterialTheme.colorScheme.primary else Tones.SoftText,
-                    modifier = Modifier.size(17.dp),
-                )
-                Text(
-                    label,
-                    style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp),
-                    color = if (on) MaterialTheme.colorScheme.primary else Tones.SoftText,
-                    fontWeight = if (on) FontWeight.SemiBold else FontWeight.Medium,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun AttachmentChip(file: AttachmentUi, onRemove: (Long) -> Unit) {
-    Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.background,
-        border = BorderStroke(1.dp, Tones.CardBorder),
     ) {
         Row(
-            Modifier.height(40.dp).padding(start = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            Modifier.height(38.dp).background(container, MaterialTheme.shapes.medium).padding(start = 10.dp, end = 14.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp),
         ) {
-            if (file.uploading) MiniSpinner()
-            Text(
-                file.name.ifBlank { "…" },
-                style = MaterialTheme.typography.bodySmall,
-                color = Tones.SoftText,
-                maxLines = 1,
-                modifier = Modifier.widthIn(max = 160.dp),
-            )
-            IconButton(onClick = { onRemove(file.localId) }, modifier = Modifier.size(40.dp)) {
-                Icon(Icons.Outlined.Close, stringResource(R.string.chat_attach_remove), modifier = Modifier.size(16.dp))
-            }
+            Icon(icon, null, Modifier.size(19.dp), content)
+            Text(label, style = MaterialTheme.typography.labelMedium, color = content)
+        }
+    }
+}
+
+@Composable
+private fun AttachmentChip(file: AttachmentUi, onRemove: (Long) -> Unit, modifier: Modifier) {
+    Row(
+        modifier.background(MaterialTheme.colorScheme.surfaceContainerHigh, MaterialTheme.shapes.medium).padding(start = 14.dp),
+        Arrangement.spacedBy(8.dp), Alignment.CenterVertically,
+    ) {
+        if (file.uploading) ClimbingStone(height = 16.dp)
+        Text(
+            file.name.ifBlank { "…" }, Modifier.widthIn(max = 180.dp), style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis,
+        )
+        IconButton(onClick = { onRemove(file.localId) }) {
+            Icon(Icons.Outlined.Close, stringResource(R.string.chat_attach_remove), Modifier.size(18.dp), MaterialTheme.stone.muted)
         }
     }
 }

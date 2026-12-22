@@ -1,80 +1,109 @@
 package net.sisyphos.app.ui.chat
 
-import androidx.compose.foundation.BorderStroke
+import android.content.ClipData
+import android.content.Intent
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.DisableSelection
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.InsertDriveFile
-import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
-import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.ClipEntry
+import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLinkStyles
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.mikepenz.markdown.compose.components.markdownComponents
+import com.mikepenz.markdown.compose.elements.MarkdownCodeBlock
+import com.mikepenz.markdown.compose.elements.MarkdownCodeFence
 import com.mikepenz.markdown.m3.Markdown
-import com.mikepenz.markdown.model.markdownAnnotator
-import com.mikepenz.markdown.model.rememberMarkdownState
-import org.intellij.markdown.MarkdownTokenTypes
-import org.intellij.markdown.ast.getTextInNode
-import org.intellij.markdown.flavours.gfm.GFMFlavourDescriptor
-import org.intellij.markdown.parser.MarkdownParser
 import com.mikepenz.markdown.m3.markdownColor
 import com.mikepenz.markdown.m3.markdownTypography
+import com.mikepenz.markdown.model.markdownAnnotator
+import com.mikepenz.markdown.model.rememberMarkdownState
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import net.sisyphos.app.R
 import net.sisyphos.app.data.ChatRepository
 import net.sisyphos.app.net.api.ReadStatus
 import net.sisyphos.app.net.api.RunStage
 import net.sisyphos.app.net.api.SourceDto
-import net.sisyphos.app.ui.components.MiniSpinner
-import net.sisyphos.app.ui.components.Tones
-import net.sisyphos.app.ui.theme.TextMuted
+import net.sisyphos.app.ui.components.ButtonKind
+import net.sisyphos.app.ui.components.StoneButton
+import net.sisyphos.app.ui.components.sinks
+import net.sisyphos.app.ui.stone.ClimbingStone
+import net.sisyphos.app.ui.theme.Carved
+import net.sisyphos.app.ui.theme.LocalStill
+import net.sisyphos.app.ui.theme.Mono
+import net.sisyphos.app.ui.theme.Motion
+import net.sisyphos.app.ui.theme.stone
+import org.intellij.markdown.MarkdownTokenTypes
+import org.intellij.markdown.ast.getTextInNode
+import org.intellij.markdown.flavours.gfm.GFMFlavourDescriptor
+import org.intellij.markdown.parser.MarkdownParser
 
-private val UserShape = RoundedCornerShape(18.dp, 18.dp, 6.dp, 18.dp)
+private val UserShape = RoundedCornerShape(22.dp, 22.dp, 6.dp, 22.dp)
 
 @Composable
 fun UserBubble(
@@ -84,62 +113,52 @@ fun UserBubble(
     onDiscard: (String) -> Unit = {},
 ) {
     val failed = item.delivery == UserDelivery.FAILED
+    // A message the owner has just sent rises from the composer; one that was here before is simply here.
+    val still = LocalStill.current
+    val arrive = remember(item.key) { Animatable(if (item.delivery == UserDelivery.SENDING && !still) 0f else 1f) }
+    LaunchedEffect(item.key) { arrive.animateTo(1f, spring(dampingRatio = 0.82f, stiffness = 300f)) }
     Column(
-        Modifier.fillMaxWidth(),
+        Modifier.fillMaxWidth().graphicsLayer {
+            translationY = (1 - arrive.value) * 56.dp.toPx()
+            alpha = arrive.value.coerceIn(0f, 1f)
+        },
         horizontalAlignment = Alignment.End,
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         if (item.attachmentCount > 0) {
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, Tones.CardBorder),
+            Row(
+                Modifier
+                    .background(MaterialTheme.colorScheme.surfaceContainer, MaterialTheme.shapes.medium)
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                Arrangement.spacedBy(8.dp), Alignment.CenterVertically,
             ) {
-                Row(
-                    Modifier.height(44.dp).padding(horizontal = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Icon(Icons.Outlined.InsertDriveFile, null, tint = Tones.SoftText, modifier = Modifier.size(18.dp))
-                    Text(
-                        stringResource(R.string.chat_attachment_count, item.attachmentCount),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Tones.SoftText,
-                    )
-                }
+                Icon(Icons.Outlined.InsertDriveFile, null, Modifier.size(18.dp), MaterialTheme.stone.muted)
+                Text(
+                    stringResource(R.string.chat_attachment_count, item.attachmentCount), style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
         }
-        Box(
+        Text(
+            item.message.text,
             Modifier
-                .widthIn(max = 300.dp)
-                .alpha(if (item.delivery == UserDelivery.SENDING) 0.6f else 1f)
-                .background(MaterialTheme.colorScheme.surfaceVariant, UserShape)
-                .then(if (failed) Modifier.border(1.dp, Tones.RedBorder, UserShape) else Modifier)
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-        ) {
-            Text(
-                item.message.text,
-                style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp, lineHeight = 22.sp),
-                color = Tones.BodyText,
-            )
-        }
+                .widthIn(max = 316.dp)
+                .background(if (failed) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.surfaceContainerHigh, UserShape)
+                .padding(horizontal = 16.dp, vertical = 11.dp),
+            style = MaterialTheme.typography.bodyLarge,
+            color = if (failed) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurface,
+        )
         when (item.delivery) {
             UserDelivery.SENDING -> Text(
-                stringResource(R.string.chat_sending),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                stringResource(R.string.chat_sending), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.stone.muted,
             )
             UserDelivery.WAITING -> Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text(
-                    stringResource(R.string.chat_waiting),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                Text(stringResource(R.string.chat_waiting), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.stone.muted)
                 // It is queued behind a message that did not go: the owner may take it out of the queue.
-                TextButton(onClick = { onDiscard(item.message.id) }, modifier = Modifier.heightIn(min = 44.dp)) {
+                TextButton(onClick = { onDiscard(item.message.id) }, modifier = Modifier.heightIn(min = 48.dp)) {
                     Text(stringResource(R.string.chat_discard))
                 }
             }
@@ -167,47 +186,24 @@ private fun FailedSend(
     val refused = item.message.errorCode in FINAL_REFUSALS
     val reason = item.message.errorMessage?.takeIf { it.isNotBlank() }
         ?: stringResource(if (refused) R.string.chat_send_refused else R.string.chat_send_unreachable)
-    Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Icon(Icons.Outlined.ErrorOutline, null, tint = Tones.Red, modifier = Modifier.size(16.dp))
-            Text(stringResource(R.string.chat_send_failed), style = MaterialTheme.typography.bodySmall,
-                color = Tones.Red)
+    Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(horizontalAlignment = Alignment.End) {
+            Text(stringResource(R.string.chat_send_failed), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.error)
+            Text(
+                reason, Modifier.widthIn(max = 316.dp), style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.End,
+            )
         }
-        Text(
-            reason,
-            modifier = Modifier.widthIn(max = 300.dp),
-            style = MaterialTheme.typography.bodySmall,
-            color = Tones.SoftText,
-            textAlign = TextAlign.End,
-        )
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End), verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            StoneButton(stringResource(R.string.chat_discard), { onDiscard(item.message.id) }, kind = ButtonKind.QUIET)
+            if (item.attachmentCount == 0) {
+                StoneButton(stringResource(R.string.chat_edit), { onEdit(item.message.id) }, kind = ButtonKind.QUIET)
+            }
             // Only a final refusal comes back the same way; everything else (no network, a busy or restarting
             // server) can work the next time.
-            if (!refused) {
-                OutlinedButton(
-                    onClick = { onResend(item.message.id) },
-                    modifier = Modifier.heightIn(min = 44.dp),
-                    border = BorderStroke(1.dp, Tones.RedBorder),
-                ) {
-                    Icon(Icons.Outlined.Refresh, null, modifier = Modifier.size(16.dp))
-                    Text(stringResource(R.string.chat_resend), modifier = Modifier.padding(start = 6.dp))
-                }
-            }
-            if (item.attachmentCount == 0) {
-                OutlinedButton(
-                    onClick = { onEdit(item.message.id) },
-                    modifier = Modifier.heightIn(min = 44.dp),
-                    border = BorderStroke(1.dp, Tones.ChipBorder),
-                ) { Text(stringResource(R.string.chat_edit)) }
-            }
-            OutlinedButton(
-                onClick = { onDiscard(item.message.id) },
-                modifier = Modifier.heightIn(min = 44.dp),
-                border = BorderStroke(1.dp, Tones.ChipBorder),
-            ) { Text(stringResource(R.string.chat_discard)) }
+            if (!refused) StoneButton(stringResource(R.string.chat_resend), { onResend(item.message.id) }, icon = Icons.Outlined.Refresh)
         }
     }
 }
@@ -231,36 +227,36 @@ fun AssistantBlock(
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (item.sources.isNotEmpty()) SourcesSummary(item.sources)
         if (text.isNotBlank()) {
-            val shown = remember(text, item.sources, streaming) {
-                val linked = Citations.literalBlockHtml(Citations.linkify(text, item.sources))
-                if (streaming && !linked.hasOpenFence()) "$linked ▍" else linked
-            }
+            val shown = remember(text, item.sources) { Citations.literalBlockHtml(Citations.linkify(text, item.sources)) }
             // A finished answer is parsed in the first composition: its height is known when it enters the list. In
             // the background it would be 0 for a moment and then jump, pushing the text being read away.
-            AnswerMarkdown(
-                rememberThrottled(shown, active = streaming),
-                immediate = live == null && shown.length <= IMMEDIATE_MAX_CHARS,
-            )
-        }
-        if (live != null && (live.showsSpinner || text.isBlank())) {
-            Row(
-                Modifier.padding(top = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                MiniSpinner(size = 18.dp)
-                Text(
-                    live.text(labels),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onBackground,
+            val body = @Composable {
+                AnswerMarkdown(
+                    rememberThrottled(shown, active = streaming),
+                    immediate = live == null && shown.length <= IMMEDIATE_MAX_CHARS,
                 )
+            }
+            // Words can be picked out once they no longer change under the finger.
+            if (live == null) SelectionContainer(content = body) else body()
+        }
+        if (live != null) {
+            // The words say what is happening until the answer itself does; then only the stone goes on.
+            val words = live.showsSpinner || text.isBlank()
+            val status = live.text(labels)
+            Row(
+                Modifier.padding(top = 4.dp).semantics(mergeDescendants = true) { if (!words) contentDescription = status },
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                ClimbingStone(height = if (words) 26.dp else 18.dp)
+                if (words) Text(status, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.stone.working)
             }
         }
         if (item.truncated) {
             Text(
                 stringResource(R.string.chat_truncated),
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.primary,
+                color = MaterialTheme.stone.working,
             )
         }
         item.proposals.forEach { ProposalCardView(it, onAllow, onDeny) }
@@ -269,9 +265,10 @@ fun AssistantBlock(
             Text(
                 stringResource(R.string.chat_answer_cancelled),
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = MaterialTheme.stone.muted,
             )
         }
+        if (live == null && text.isNotBlank()) AnswerActions(text)
         if (item.sources.isNotEmpty()) SourceCards(item.sources, onOpenUrl, onShowSources)
     }
 }
@@ -305,12 +302,77 @@ internal val LiteralHtmlAnnotator = markdownAnnotator { content, child ->
     }
 }
 
-private fun String.hasOpenFence(): Boolean = Regex("```").findAll(this).count() % 2 == 1
+/** Copy and share, quiet under a finished answer. The text goes out as it was written, without the source links. */
+@Composable
+private fun AnswerActions(text: String) {
+    val context = LocalContext.current
+    Row(Modifier.offset(x = (-12).dp)) {
+        CopyButton(text, stringResource(R.string.chat_copy))
+        IconButton(onClick = {
+            val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text)
+            runCatching { context.startActivity(Intent.createChooser(send, null)) }
+        }) { Icon(Icons.Outlined.Share, stringResource(R.string.chat_share), Modifier.size(19.dp), MaterialTheme.stone.muted) }
+    }
+}
+
+/** Turns into a tick for a moment. Android 13 and later also show what was copied. */
+@Composable
+private fun CopyButton(text: String, label: String) {
+    val clipboard = LocalClipboard.current
+    val scope = rememberCoroutineScope()
+    var done by remember { mutableStateOf(false) }
+    LaunchedEffect(done) {
+        if (done) {
+            delay(1_600)
+            done = false
+        }
+    }
+    IconButton(onClick = {
+        scope.launch {
+            clipboard.setClipEntry(ClipEntry(ClipData.newPlainText(label, text)))
+            done = true
+        }
+    }) {
+        AnimatedContent(
+            done, label = "copied",
+            transitionSpec = { (scaleIn(Motion.quick(), 0.6f) + fadeIn(Motion.fade())) togetherWith fadeOut(Motion.fade()) },
+        ) { copied ->
+            Icon(
+                if (copied) Icons.Outlined.Check else Icons.Outlined.ContentCopy,
+                stringResource(if (copied) R.string.chat_copied else R.string.chat_copy).takeIf { copied } ?: label,
+                Modifier.size(19.dp), if (copied) MaterialTheme.colorScheme.primary else MaterialTheme.stone.muted,
+            )
+        }
+    }
+}
+
+/** A block of code: its language, a button that copies it, and lines that scroll sideways instead of wrapping. */
+@Composable
+private fun CodeBlock(code: String, language: String?, style: TextStyle) {
+    Column(
+        Modifier.fillMaxWidth().padding(vertical = 4.dp).clip(MaterialTheme.shapes.medium).background(MaterialTheme.stone.code),
+    ) {
+        Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            DisableSelection {
+                Text(
+                    language.orEmpty(), Modifier.weight(1f), style = MaterialTheme.typography.labelSmall.copy(fontFamily = Mono),
+                    color = MaterialTheme.stone.muted,
+                )
+                CopyButton(code, stringResource(R.string.chat_copy_code))
+            }
+        }
+        Text(
+            code, Modifier.horizontalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
+            style = style, softWrap = false,
+        )
+    }
+}
 
 @Composable
 internal fun AnswerMarkdown(text: String, immediate: Boolean = false) {
-    val body = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp, lineHeight = 22.sp, color = Tones.BodyText)
-    val mono = body.copy(fontFamily = FontFamily.Monospace, fontSize = 12.5.sp)
+    val body = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onBackground)
+    val title = body.copy(fontFamily = Carved, fontWeight = FontWeight.Medium)
+    val mono = body.copy(fontFamily = Mono, fontSize = 13.5.sp)
     val context = LocalContext.current
     val webOnly = remember(context) { WebOnlyUriHandler { openWebUrl(context, it) } }
     // retainState: while a longer text is parsed in the background the last rendered one stays, instead of an empty
@@ -323,23 +385,27 @@ internal fun AnswerMarkdown(text: String, immediate: Boolean = false) {
         markdownState = markdown,
         annotator = LiteralHtmlAnnotator,
         colors = markdownColor(
-            text = Tones.BodyText,
-            codeBackground = Tones.CodeBackground,
-            inlineCodeBackground = MaterialTheme.colorScheme.surfaceVariant,
-            dividerColor = Tones.CodeBorder,
+            text = MaterialTheme.colorScheme.onBackground,
+            codeBackground = MaterialTheme.stone.code,
+            inlineCodeBackground = MaterialTheme.colorScheme.surfaceContainerHigh,
+            dividerColor = MaterialTheme.stone.hairline,
         ),
         typography = markdownTypography(
-            h1 = body.copy(fontSize = 20.sp, lineHeight = 28.sp, fontWeight = FontWeight.SemiBold),
-            h2 = body.copy(fontSize = 18.sp, lineHeight = 26.sp, fontWeight = FontWeight.SemiBold),
-            h3 = body.copy(fontSize = 17.sp, lineHeight = 24.sp, fontWeight = FontWeight.SemiBold),
+            h1 = title.copy(fontSize = 24.sp, lineHeight = 31.sp),
+            h2 = title.copy(fontSize = 21.sp, lineHeight = 28.sp),
+            h3 = title.copy(fontSize = 18.sp, lineHeight = 25.sp),
             h4 = body.copy(fontWeight = FontWeight.SemiBold),
             text = body,
             paragraph = body,
-            code = mono.copy(color = Color(0xFFD6DAE3), lineHeight = 19.sp),
+            code = mono.copy(color = MaterialTheme.stone.codeText, lineHeight = 20.sp),
             inlineCode = mono,
             textLink = TextLinkStyles(
                 style = SpanStyle(color = MaterialTheme.colorScheme.primary, textDecoration = TextDecoration.None),
             ),
+        ),
+        components = markdownComponents(
+            codeFence = { model -> MarkdownCodeFence(model.content, model.node, model.typography.code) { code, language, style -> CodeBlock(code, language, style) } },
+            codeBlock = { model -> MarkdownCodeBlock(model.content, model.node, model.typography.code) { code, language, style -> CodeBlock(code, language, style) } },
         ),
         modifier = Modifier.fillMaxWidth(),
     )
@@ -351,78 +417,53 @@ private fun SourcesSummary(sources: List<SourceDto>) {
     // Only pages that were read count as read; a source the gateway has just a search snippet of is said apart.
     val snippets = sources.count { it.readStatusValue == ReadStatus.SNIPPET }
     val read = sources.size - snippets
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        Icon(Icons.Outlined.Language, null, tint = TextMuted, modifier = Modifier.size(14.dp))
-        Text(
-            when {
-                snippets == 0 -> stringResource(R.string.chat_sources_read, read)
-                read == 0 -> stringResource(R.string.chat_sources_snippets_only, snippets)
-                else -> stringResource(R.string.chat_sources_read_snippets, read, snippets)
-            },
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-    }
+    Text(
+        when {
+            snippets == 0 -> stringResource(R.string.chat_sources_read, read)
+            read == 0 -> stringResource(R.string.chat_sources_snippets_only, snippets)
+            else -> stringResource(R.string.chat_sources_read_snippets, read, snippets)
+        },
+        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.stone.muted,
+    )
 }
 
 @Composable
 private fun FailedAnswer(item: ChatItem.Assistant, onRetry: (String) -> Unit) {
     Column(
-        Modifier
-            .fillMaxWidth()
-            .padding(top = 4.dp)
-            .background(Tones.RedSurface, RoundedCornerShape(12.dp))
-            .border(1.dp, Tones.RedBorder, RoundedCornerShape(12.dp))
-            .padding(horizontal = 14.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+        Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.errorContainer, MaterialTheme.shapes.large).padding(16.dp),
+        Arrangement.spacedBy(14.dp),
     ) {
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Icon(Icons.Outlined.ErrorOutline, null, tint = Tones.Red,
-                modifier = Modifier.padding(top = 1.dp).size(20.dp))
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    stringResource(R.string.chat_answer_failed),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = Tones.Red,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                Text(
-                    item.message.errorMessage?.takeIf { it.isNotBlank() }
-                        ?: stringResource(R.string.chat_answer_failed_body),
-                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp, lineHeight = 19.sp),
-                    color = Tones.SoftText,
-                )
-            }
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                stringResource(R.string.chat_answer_failed), style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onErrorContainer,
+            )
+            Text(
+                item.message.errorMessage?.takeIf { it.isNotBlank() } ?: stringResource(R.string.chat_answer_failed_body),
+                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onErrorContainer,
+            )
         }
-        if (item.canRetry) OutlinedButton(
-            onClick = { onRetry(item.message.id) },
-            modifier = Modifier.heightIn(min = 44.dp),
-            shape = RoundedCornerShape(22.dp),
-            border = BorderStroke(1.dp, Color(0xFF323845)),
-            colors = androidx.compose.material3.ButtonDefaults.outlinedButtonColors(
-                containerColor = MaterialTheme.colorScheme.surfaceVariant,
-                contentColor = MaterialTheme.colorScheme.onBackground,
-            ),
-        ) {
-            Icon(Icons.Outlined.Refresh, null, modifier = Modifier.size(18.dp))
-            Text(stringResource(R.string.chat_retry), modifier = Modifier.padding(start = 8.dp),
-                fontWeight = FontWeight.SemiBold)
+        if (item.canRetry) {
+            StoneButton(stringResource(R.string.chat_retry), { onRetry(item.message.id) }, kind = ButtonKind.QUIET, icon = Icons.Outlined.Refresh)
         }
     }
 }
 
 @Composable
-private fun SourceCards(sources: List<SourceDto>, onOpenUrl: (String) -> Unit,
-    onShowSources: (List<SourceDto>) -> Unit) {
-    Column(Modifier.padding(top = 6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(
-            stringResource(R.string.chat_sources, sources.size),
-            modifier = Modifier.heightIn(min = 32.dp).clickable { onShowSources(sources) },
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+private fun SourceCards(sources: List<SourceDto>, onOpenUrl: (String) -> Unit, onShowSources: (List<SourceDto>) -> Unit) {
+    Column {
+        Row(
+            Modifier.heightIn(min = 48.dp).clip(MaterialTheme.shapes.small).clickable { onShowSources(sources) }.padding(end = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                stringResource(R.string.chat_sources, sources.size), style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, Modifier.size(20.dp), MaterialTheme.stone.muted)
+        }
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(sources, key = { it.n }) { SourceCard(it, Modifier.width(150.dp), onOpenUrl) }
+            items(sources, key = { it.n }) { SourceCard(it, Modifier.width(196.dp), onOpenUrl) }
         }
     }
 }
@@ -430,68 +471,30 @@ private fun SourceCards(sources: List<SourceDto>, onOpenUrl: (String) -> Unit,
 @Composable
 fun SourceCard(source: SourceDto, modifier: Modifier, onOpenUrl: (String) -> Unit) {
     val date = Citations.publishedLabel(source.published)
+    val press = remember { MutableInteractionSource() }
     Column(
         modifier
-            .heightIn(min = 88.dp)
-            .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(12.dp))
-            .border(1.dp, Tones.CardBorder, RoundedCornerShape(12.dp))
-            .clickable { onOpenUrl(source.url) }
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
+            .sinks(press)
+            .heightIn(min = 92.dp)
+            .clip(MaterialTheme.shapes.medium)
+            .background(MaterialTheme.colorScheme.surfaceContainer)
+            .clickable(press, ripple()) { onOpenUrl(source.url) }
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            NumberBadge(source.n)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            // The same number as in the text.
+            Text(source.n.toString(), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
             Text(
-                source.domain,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+                source.domain, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.stone.muted,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
         }
         Text(
-            source.title.ifBlank { source.url },
-            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp, lineHeight = 18.sp,
-                fontWeight = FontWeight.Medium),
-            color = Tones.BodyText,
-            maxLines = 3,
-            overflow = TextOverflow.Ellipsis,
+            source.title.ifBlank { source.url }, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.titleSmall,
+            color = MaterialTheme.colorScheme.onSurface, maxLines = 3, overflow = TextOverflow.Ellipsis,
         )
-        SourceMeta(source, date)
-    }
-}
-
-@Composable
-fun SourceMeta(source: SourceDto, date: String?) {
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        if (date != null) {
-            Text(date, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        if (source.readStatusValue == ReadStatus.SNIPPET) {
-            Text(
-                stringResource(R.string.chat_source_snippet),
-                modifier = Modifier
-                    .border(1.dp, Color(0xFF3A404D), RoundedCornerShape(4.dp))
-                    .padding(horizontal = 6.dp),
-                style = MaterialTheme.typography.labelSmall,
-                color = Tones.SoftText,
-            )
-        }
-    }
-}
-
-@Composable
-fun NumberBadge(n: Int) {
-    Box(
-        Modifier.heightIn(min = 18.dp).widthIn(min = 18.dp).background(Tones.Badge, RoundedCornerShape(5.dp)),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            n.toString(),
-            modifier = Modifier.padding(horizontal = 4.dp),
-            style = MaterialTheme.typography.labelSmall,
-            color = Tones.BodyText,
-            fontWeight = FontWeight.SemiBold,
-        )
+        val meta = listOfNotNull(date, if (source.readStatusValue == ReadStatus.SNIPPET) stringResource(R.string.chat_source_snippet) else null)
+        if (meta.isNotEmpty()) Text(meta.joinToString(", "), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.stone.muted)
     }
 }

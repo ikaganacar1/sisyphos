@@ -28,6 +28,10 @@ class Settings(private val store: DataStore<Preferences>) {
     /** True once the POST_NOTIFICATIONS prompt has been shown (it is asked once, on the first main screen). */
     val notificationPermissionAsked: Flow<Boolean> = store.data.map { it[NOTIFY_ASKED] ?: false }
 
+    /** "system", "light" or "dark"; null until the owner chooses (then the system decides). */
+    val theme: Flow<String?> = store.data.map { it[THEME] }
+
+    suspend fun setTheme(value: String) = put(THEME, value)
     suspend fun setLastEndpoint(value: String?) = put(LAST_ENDPOINT, value)
     suspend fun setKeepConnected(value: Boolean) {
         store.edit { it[KEEP_CONNECTED] = value }
@@ -78,6 +82,7 @@ class Settings(private val store: DataStore<Preferences>) {
         val SERVER_CERT_NOT_AFTER = longPreferencesKey("server_cert_not_after")
         val PUBLIC_ENDPOINT = stringPreferencesKey("public_endpoint")
         val LAN_ENDPOINT = stringPreferencesKey("lan_endpoint")
+        val THEME = stringPreferencesKey("theme")
         val NOTIFY_ASKED = booleanPreferencesKey("notify_permission_asked")
     }
 }

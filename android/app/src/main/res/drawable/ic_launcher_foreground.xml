@@ -1,14 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Placeholder mark: an amber boulder on a slope. -->
+<!-- The stone on its slope. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="108dp"
-    android:height="108dp"
-    android:viewportWidth="108"
-    android:viewportHeight="108">
-    <path
-        android:fillColor="#F1B65A"
-        android:pathData="M54,54m-16,0a16,16 0,1 1,32 0a16,16 0,1 1,-32 0" />
-    <path
-        android:fillColor="#F1B65A"
-        android:pathData="M30,78L78,78L78,72L30,72Z" />
+    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <path android:fillColor="#22221F" android:pathData="M0,92C26,88 48,76 70,66C84,60 96,58 108,57V108H0Z" />
+    <path android:fillColor="#9DA092" android:pathData="M58.5,39.2C65.6,37.6 72.8,42.6 74.3,49.6C75.8,57 71.4,64 64.2,65.6C57,67.2 49.6,63.4 47.8,56C46.1,48.9 51.2,40.8 58.5,39.2Z" />
+    <path android:fillColor="#C3C6B8" android:pathData="M56.6,42.4C61.2,40.4 66.4,42 68.6,45.8C66.2,50.4 61.4,53.2 55.6,53.4C52.4,51.6 51.8,45 56.6,42.4Z" />
 </vector>

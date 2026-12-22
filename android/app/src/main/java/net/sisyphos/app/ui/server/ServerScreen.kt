@@ -1,16 +1,24 @@
 package net.sisyphos.app.ui.server
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -21,6 +29,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -29,27 +41,32 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import java.util.Locale
+import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import net.sisyphos.app.AppContainer
 import net.sisyphos.app.R
 import net.sisyphos.app.data.ActiveAlert
 import net.sisyphos.app.debug.DebugSeed
 import net.sisyphos.app.net.api.AlertLevel
-import net.sisyphos.app.net.api.EndpointKind
 import net.sisyphos.app.net.api.GpuDto
 import net.sisyphos.app.net.api.MonitorSnapshot
 import net.sisyphos.app.net.events.ConnectionState
-import net.sisyphos.app.ui.components.settings.InfoCard
-import net.sisyphos.app.ui.components.settings.SectionLabel
-import net.sisyphos.app.ui.components.settings.StatusChip
 import net.sisyphos.app.net.tls.CertificateExpiry
+import net.sisyphos.app.ui.components.ConnectionLine
+import net.sisyphos.app.ui.components.Group
+import net.sisyphos.app.ui.components.LabelRow
+import net.sisyphos.app.ui.components.PageBar
+import net.sisyphos.app.ui.components.PageTitle
+import net.sisyphos.app.ui.components.RollingNumber
+import net.sisyphos.app.ui.components.StatusDot
+import net.sisyphos.app.ui.components.pastTitle
 import net.sisyphos.app.ui.components.settings.CertificateWarning
 import net.sisyphos.app.ui.conversations.TimeLabels
-import net.sisyphos.app.ui.theme.Amber
-import net.sisyphos.app.ui.theme.ErrorRed
+import net.sisyphos.app.ui.stone.LoadRidge
 import net.sisyphos.app.ui.theme.MetricStyle
-import java.util.Locale
-import kotlin.math.roundToInt
+import net.sisyphos.app.ui.theme.Motion
+import net.sisyphos.app.ui.theme.stone
 
 private class ServerVmFactory(private val container: AppContainer) : ViewModelProvider.Factory {
     @Suppress("UNCHECKED_CAST")
@@ -82,223 +99,178 @@ fun ServerTab(container: AppContainer) {
 
 @Composable
 internal fun ServerContent(ui: ServerUiState, nowMs: Long, expiry: CertificateExpiry) {
-    LazyColumn(
-        Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        item {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    stringResource(R.string.server_title),
-                    Modifier.weight(1f),
-                    style = MaterialTheme.typography.headlineMedium,
-                )
-                val age = sampleAgeSeconds(ui.snapshot?.sampledAt, nowMs)
-                Text(
-                    if (age != null) stringResource(R.string.server_sampled_ago, age)
-                    else stringResource(R.string.server_sampled_unknown),
-                    style = MetricStyle,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+    val list = rememberLazyListState()
+    val age = sampleAgeSeconds(ui.snapshot?.sampledAt, nowMs)
+    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+        LazyColumn(
+            Modifier.fillMaxSize(), list, contentPadding = PaddingValues(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(24.dp),
+        ) {
+            item(key = "title") {
+                PageTitle(stringResource(R.string.server_title), Modifier.statusBarsPadding().padding(top = 20.dp), line = {
+                    // While all is well the line says how fresh the numbers are; otherwise what is wrong with the connection.
+                    if (ui.connection is ConnectionState.Connected) {
+                        Text(
+                            if (age != null) stringResource(R.string.server_measured, age) else stringResource(R.string.server_measured_never),
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.stone.muted,
+                        )
+                    } else {
+                        ConnectionLine(ui.connection)
+                    }
+                })
+            }
+            val inset = Modifier.padding(horizontal = 16.dp)
+            if (expiry.expiresSoon) item(key = "certificate") { Column(inset) { CertificateWarning(expiry) } }
+            if (ui.unreachable) {
+                item(key = "unreachable") {
+                    Notice(MaterialTheme.colorScheme.errorContainer, inset.animateItem()) {
+                        Text(stringResource(R.string.server_unreachable), color = MaterialTheme.colorScheme.onErrorContainer)
+                    }
+                }
+            }
+            items(ui.alerts, key = { "alert-" + it.id }) { AlertNotice(it, inset.animateItem()) }
+            ui.snapshot?.let { snapshot ->
+                if (snapshot.gpus.isNotEmpty()) item(key = "load") { Load(snapshot.gpus, ui) }
+                val memory = snapshot.gpus.filter { it.memUsedMib != null && (it.memTotalMib ?: 0.0) > 0 }
+                if (memory.isNotEmpty()) {
+                    item(key = "memory") {
+                        Group(inset, stringResource(R.string.server_memory)) { memory.forEach { gpu -> row { MemoryRow(gpu) } } }
+                    }
+                }
+                item(key = "facts") { Facts(snapshot, ui.alerts.isEmpty(), inset) }
             }
         }
-        if (expiry.expiresSoon) item { CertificateWarning(expiry) }
-        item { ConnectionCard(ui.connection, nowMs) }
-        if (ui.unreachable) {
-            item { Text(stringResource(R.string.server_unreachable), color = ErrorRed) }
-        }
-        item { SectionLabel(stringResource(R.string.server_alerts)) }
-        if (ui.alerts.isEmpty()) {
-            item {
-                Text(
-                    stringResource(R.string.server_alerts_none),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-            }
-        } else {
-            items(ui.alerts, key = { it.id }) { AlertCard(it) }
-        }
-        ui.snapshot?.let { snapshot -> snapshotItems(snapshot) }
+        PageBar(list.pastTitle(), stringResource(R.string.server_title))
     }
 }
 
-private fun androidx.compose.foundation.lazy.LazyListScope.snapshotItems(snapshot: MonitorSnapshot) {
-    items(snapshot.gpus, key = { "gpu${it.index}" }) { GpuCard(it) }
-    item {
-        InfoCard {
-            Text(
-                stringResource(R.string.server_running, snapshot.running.size),
-                style = MaterialTheme.typography.titleMedium,
-            )
-            if (snapshot.running.isEmpty()) {
-                Text(
-                    stringResource(R.string.server_running_none),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-            }
-            snapshot.running.forEach {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text(it.model, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
-                    Text(runningStateLabel(it.state), style = MaterialTheme.typography.labelMedium, color = Amber)
+/** What the page is about: how hard the cards work now, and the last minutes as a mountain. */
+@Composable
+private fun Load(gpus: List<GpuDto>, ui: ServerUiState) {
+    Column {
+        Row(Modifier.padding(horizontal = 20.dp), Arrangement.spacedBy(24.dp)) {
+            gpus.take(2).forEachIndexed { index, gpu ->
+                val hot = (gpu.tempC ?: 0.0) >= HOT
+                Column(Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        // The same colour as this card's mountain.
+                        Spacer(Modifier.size(14.dp, 3.dp).background(if (index == 0) MaterialTheme.colorScheme.primary else MaterialTheme.stone.stone, MaterialTheme.shapes.small))
+                        Text(stringResource(R.string.server_card, gpu.index), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.stone.muted)
+                    }
+                    gpu.utilPct?.let {
+                        RollingNumber(it.roundToInt(), MaterialTheme.typography.displaySmall.copy(fontFeatureSettings = "tnum"), MaterialTheme.colorScheme.onBackground, prefix = "%")
+                    }
+                    val power = gpu.powerW?.roundToInt()
+                    gpu.tempC?.let { temp ->
+                        val degrees = stringResource(R.string.server_temp, temp.roundToInt())
+                        Text(
+                            if (power != null) stringResource(R.string.server_card_line, degrees, power) else degrees, style = MetricStyle,
+                            color = if (hot) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
             }
         }
-    }
-    item {
-        InfoCard {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    stringResource(R.string.server_gateway),
-                    Modifier.weight(1f),
-                    style = MaterialTheme.typography.titleMedium,
-                )
-                Text(stringResource(R.string.server_inflight, snapshot.gatewayInflight), style = MetricStyle)
-            }
-            if (!snapshot.routerOnline) {
-                Text(
-                    stringResource(R.string.server_router_offline),
-                    color = ErrorRed,
-                    style = MaterialTheme.typography.bodySmall,
-                )
-            }
-            snapshot.diskFreeBytes?.let { bytes ->
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        stringResource(R.string.server_disk),
-                        Modifier.weight(1f),
-                        style = MaterialTheme.typography.titleMedium,
-                    )
-                    Text(stringResource(R.string.server_disk_free, gib(bytes)), style = MetricStyle)
-                }
-            }
+        Spacer(Modifier.height(8.dp))
+        val parts = gpus.take(2).mapNotNull { gpu -> gpu.utilPct?.let { stringResource(R.string.server_load_part, gpu.index, it.roundToInt()) } }
+        LoadRidge(
+            front = ui.load[gpus[0].index].orEmpty(), back = gpus.getOrNull(1)?.let { ui.load[it.index] }.orEmpty(), serial = ui.samples,
+            description = stringResource(R.string.server_load_desc, parts.joinToString(" ")),
+            modifier = Modifier.fillMaxWidth().height(176.dp),
+        )
+        val span = ((ui.load.values.maxOfOrNull { it.size } ?: 1) - 1) * ui.sampleSeconds
+        if (span >= 60) Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 6.dp)) {
+            Text(stringResource(R.string.server_span, (span / 60).roundToInt()), Modifier.weight(1f), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.stone.muted)
+            Text(stringResource(R.string.server_now), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.stone.muted)
         }
     }
 }
+
+@Composable
+private fun MemoryRow(gpu: GpuDto) {
+    val used = gpu.memUsedMib ?: return
+    val total = gpu.memTotalMib ?: return
+    val part = (used / total).coerceIn(0.0, 1.0).toFloat()
+    val shown = animateFloatAsState(part, Motion.settle(), label = "memory")
+    val track = MaterialTheme.colorScheme.surfaceContainerHighest
+    val fill = MaterialTheme.stone.stone
+    Column(Modifier.padding(horizontal = 16.dp, vertical = 14.dp), Arrangement.spacedBy(10.dp)) {
+        Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+            Text(
+                gpu.name?.removePrefix("NVIDIA ")?.removePrefix("GeForce ")?.let { "$it (${gpu.index})" } ?: stringResource(R.string.server_card, gpu.index),
+                Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge,
+            )
+            Text(stringResource(R.string.server_memory_of, gb(used), gb(total)), style = MetricStyle, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Spacer(
+            Modifier.fillMaxWidth().height(6.dp).drawBehind {
+                val round = CornerRadius(size.height / 2)
+                drawRoundRect(track, cornerRadius = round)
+                drawRoundRect(fill, size = Size(size.width * shown.value.coerceIn(0f, 1f), size.height), cornerRadius = round)
+            },
+        )
+    }
+}
+
+@Composable
+private fun Facts(snapshot: MonitorSnapshot, quiet: Boolean, modifier: Modifier) {
+    val value = MetricStyle.copy(color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Group(modifier) {
+        if (quiet) row { LabelRow(stringResource(R.string.server_all_quiet)) { StatusDot(MaterialTheme.colorScheme.primary) } }
+        row {
+            if (snapshot.running.isEmpty()) {
+                LabelRow(stringResource(R.string.server_running_title)) { Text(stringResource(R.string.server_running_none), style = value) }
+            } else {
+                Column {
+                    snapshot.running.forEach {
+                        LabelRow(it.model, detail = stringResource(R.string.server_running_title)) { Text(runningStateLabel(it.state), style = value) }
+                    }
+                }
+            }
+        }
+        row {
+            LabelRow(
+                stringResource(R.string.server_requests),
+                detail = if (snapshot.routerOnline) null else stringResource(R.string.server_router_offline),
+            ) { Text(snapshot.gatewayInflight.toString(), style = value) }
+        }
+        snapshot.diskFreeBytes?.let { bytes ->
+            row { LabelRow(stringResource(R.string.server_disk)) { Text(stringResource(R.string.server_disk_free, gib(bytes)), style = value) } }
+        }
+    }
+}
+
+private const val HOT = 80
 
 internal fun gib(bytes: Long): String = String.format(Locale("tr"), "%,.0f", bytes / (1024.0 * 1024.0 * 1024.0))
 
-private fun mib(value: Double): String = String.format(Locale("tr"), "%,.0f", value)
+private fun gb(mib: Double): String = String.format(Locale("tr"), "%.1f", mib / 1024.0)
 
 @Composable
-private fun ConnectionCard(connection: ConnectionState, nowMs: Long) {
-    InfoCard {
-        Text(stringResource(R.string.server_conn_title), style = MaterialTheme.typography.titleMedium)
-        val (status, color) = when (connection) {
-            is ConnectionState.Connected ->
-                stringResource(R.string.server_conn_connected) to MaterialTheme.colorScheme.primary
-            ConnectionState.Connecting ->
-                stringResource(R.string.models_conn_connecting) to MaterialTheme.colorScheme.onSurfaceVariant
-            is ConnectionState.Offline ->
-                stringResource(R.string.models_conn_offline) to MaterialTheme.colorScheme.onSurfaceVariant
-            ConnectionState.NeedsPairing -> stringResource(R.string.models_conn_pairing) to ErrorRed
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            StatusChip(status, color, filled = true)
-            if (connection is ConnectionState.Connected) {
-                StatusChip(
-                    stringResource(
-                        if (connection.endpoint == EndpointKind.LAN) {
-                            R.string.server_conn_lan
-                        } else {
-                            R.string.server_conn_public
-                        },
-                    ),
-                    MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
-        if (connection is ConnectionState.Offline) {
-            val age = lastSeenAgeSeconds(connection.lastSeen, nowMs)
-            Text(
-                stringResource(R.string.server_conn_last_seen) + ": " +
-                    if (age == null) stringResource(R.string.server_conn_never)
-                    else stringResource(R.string.server_conn_seconds_ago, age),
-                style = MetricStyle,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
+private fun Notice(color: Color, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+    Surface(modifier.fillMaxWidth(), MaterialTheme.shapes.large, color) {
+        Column(Modifier.padding(16.dp), Arrangement.spacedBy(4.dp)) { content() }
     }
 }
 
 @Composable
-private fun AlertCard(alert: ActiveAlert) {
+private fun AlertNotice(alert: ActiveAlert, modifier: Modifier) {
     val critical = alert.level == AlertLevel.CRITICAL
-    val color = if (critical) ErrorRed else Amber
-    InfoCard(borderColor = color.copy(alpha = 0.5f)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            StatusChip(
-                stringResource(if (critical) R.string.server_alert_critical else R.string.server_alert_warning),
-                color,
-                filled = true,
+    val scheme = MaterialTheme.colorScheme
+    val text = if (critical) scheme.onErrorContainer else scheme.onTertiaryContainer
+    Notice(if (critical) scheme.errorContainer else scheme.tertiaryContainer, modifier) {
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(
+                stringResource(if (critical) R.string.server_alert_critical else R.string.server_alert_warning), Modifier.weight(1f),
+                style = MaterialTheme.typography.labelMedium, color = if (critical) scheme.error else scheme.tertiary,
             )
-            alert.openedAt?.let { TimeLabels.clock(it) }?.let { opened ->
-                Text(
-                    stringResource(R.string.server_alert_since, opened),
-                    style = MetricStyle,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+            alert.openedAt?.let { TimeLabels.clock(it) }?.let {
+                Text(stringResource(R.string.server_alert_since, it), style = MaterialTheme.typography.labelMedium, color = text)
             }
         }
-        Text(alert.title, style = MaterialTheme.typography.titleMedium)
-        if (alert.body.isNotBlank()) {
-            Text(
-                alert.body,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
+        Text(alert.title, style = MaterialTheme.typography.titleMedium, color = text)
+        if (alert.body.isNotBlank()) Text(alert.body, style = MaterialTheme.typography.bodyMedium, color = text)
     }
 }
-
-@Composable
-private fun GpuCard(gpu: GpuDto) {
-    val total = gpu.memTotalMib
-    val used = gpu.memUsedMib
-    val fraction = if (used != null && total != null && total > 0) (used / total).coerceIn(0.0, 1.0) else null
-    val hot = (gpu.tempC ?: 0.0) >= 80
-    InfoCard {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                gpu.name?.let { stringResource(R.string.server_gpu_title, gpu.index, it) }
-                    ?: stringResource(R.string.server_gpu_title_noname, gpu.index),
-                Modifier.weight(1f),
-                style = MaterialTheme.typography.titleMedium,
-            )
-            gpu.tempC?.let {
-                Text(
-                    stringResource(R.string.server_temp, it.roundToInt()),
-                    style = MetricStyle,
-                    color = if (hot) ErrorRed else MaterialTheme.colorScheme.onSurface,
-                )
-            }
-        }
-        if (fraction != null && used != null && total != null) {
-            LinearProgressIndicator(progress = { fraction.toFloat() }, Modifier.fillMaxWidth(), color = Amber)
-            Row(Modifier.fillMaxWidth()) {
-                Text(
-                    stringResource(R.string.server_vram, (fraction * 100).roundToInt()),
-                    Modifier.weight(1f),
-                    style = MetricStyle,
-                )
-                Text(
-                    stringResource(R.string.server_vram_values, mib(used), mib(total)),
-                    style = MetricStyle,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
-        Row(Modifier.fillMaxWidth()) {
-            gpu.utilPct?.let {
-                Text(stringResource(R.string.server_util, it.roundToInt()), Modifier.weight(1f), style = MetricStyle)
-            }
-            gpu.powerW?.let { Text(stringResource(R.string.server_power, it.roundToInt()), style = MetricStyle) }
-        }
-    }
-}
-
 
 /** The monitor passes the router's state word through; show it in Turkish (an unknown word is shown as is). */
 @Composable

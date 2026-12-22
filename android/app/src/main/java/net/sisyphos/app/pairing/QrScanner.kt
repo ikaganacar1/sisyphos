@@ -21,10 +21,10 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -37,8 +37,10 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
@@ -49,8 +51,9 @@ import com.google.mlkit.vision.barcode.BarcodeScannerOptions
 import com.google.mlkit.vision.barcode.BarcodeScanning
 import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.common.InputImage
-import net.sisyphos.app.R
 import java.util.concurrent.Executors
+import net.sisyphos.app.R
+import net.sisyphos.app.ui.components.StoneButton
 
 private tailrec fun Context.findActivity(): Activity? = when (this) {
     is Activity -> this
@@ -122,32 +125,20 @@ fun QrScanner(
     }
 }
 
+/** Lies where the picture will be, which is dark in both themes. */
 @Composable
 private fun Rationale(blocked: Boolean, onAllow: () -> Unit, modifier: Modifier) {
-    Column(
-        modifier = modifier.padding(24.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
+    Column(modifier.padding(24.dp), Arrangement.spacedBy(10.dp, Alignment.CenterVertically), Alignment.CenterHorizontally) {
         Text(
-            stringResource(R.string.pairing_camera_rationale_title),
-            style = MaterialTheme.typography.titleMedium,
-            color = MaterialTheme.colorScheme.onBackground,
+            stringResource(R.string.pairing_camera_rationale_title), style = MaterialTheme.typography.titleMedium, color = Color(0xFFECEBE3),
+            textAlign = TextAlign.Center,
         )
         Text(
-            stringResource(R.string.pairing_camera_rationale),
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            stringResource(R.string.pairing_camera_rationale), style = MaterialTheme.typography.bodyMedium, color = Color(0xFFB9BAAE),
+            textAlign = TextAlign.Center,
         )
-        Button(
-            onClick = onAllow,
-            colors = ButtonDefaults.buttonColors(
-                containerColor = MaterialTheme.colorScheme.primary,
-                contentColor = MaterialTheme.colorScheme.onPrimary,
-            ),
-        ) {
-            Text(stringResource(if (blocked) R.string.pairing_camera_settings else R.string.pairing_camera_allow))
-        }
+        Spacer(Modifier.height(6.dp))
+        StoneButton(stringResource(if (blocked) R.string.pairing_camera_settings else R.string.pairing_camera_allow), onAllow)
     }
 }
 

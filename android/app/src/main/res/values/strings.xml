@@ -14,7 +14,7 @@
     <string name="pairing_step_2">Adım 2 / 2</string>
     <string name="pairing_done_label">Tamamlandı</string>
     <string name="pairing_scan_title">Sunucuyla eşleştir</string>
-    <string name="pairing_scan_status">Kamera açık · QR aranıyor</string>
+    <string name="pairing_scan_status">QR aranıyor</string>
     <string name="pairing_scan_hint_before">Sunucuda</string>
     <string name="pairing_scan_command">sudo sisyphos-pair add --name &lt;cihaz&gt;</string>
     <string name="pairing_scan_hint_after">çalıştırın ve ev Wi-Fi\'sinden QR\'ı okutun.</string>
@@ -85,10 +85,10 @@
     <string name="notify_state_repair">Yeniden eşleştirme gerekli</string>
 
     <!-- Connection -->
-    <string name="conn_public">Bağlı · genel</string>
-    <string name="conn_lan">Bağlı · LAN</string>
+    <string name="conn_public">İnternet üzerinden bağlı</string>
+    <string name="conn_lan">Ev ağından bağlı</string>
     <string name="conn_offline">Bağlantı yok</string>
-    <string name="conn_offline_since">Bağlantı yok · son %1$s</string>
+    <string name="conn_offline_since">Bağlantı yok, son görülme %1$s</string>
     <string name="conn_connecting">Bağlanıyor…</string>
     <string name="conn_needs_pairing">Yeniden eşleştirme gerekli</string>
     <string name="conn_banner_hint">Mesajlar bağlanınca gönderilir.</string>
@@ -110,8 +110,8 @@
     <string name="chats_rename_title">Sohbet adı</string>
     <string name="chats_save">Kaydet</string>
     <string name="chats_cancel">Vazgeç</string>
-    <string name="chats_failed_answer">Cevap yarıda kaldı · yeniden dene</string>
-    <string name="chats_failed_send">Gönderilemedi · yeniden gönder</string>
+    <string name="chats_failed_answer">Cevap yarıda kaldı</string>
+    <string name="chats_failed_send">Mesaj gönderilemedi</string>
     <string name="chats_err_refresh">Liste yenilenemedi.</string>
     <string name="chats_err_rename">Ad değiştirilemedi.</string>
     <string name="chats_err_delete">Sohbet silinemedi.</string>
@@ -164,12 +164,12 @@
     <string name="chat_answer_failed_body">Yazılan kısım saklandı.</string>
     <string name="chat_answer_cancelled">Durduruldu</string>
     <string name="chat_retry">Yeniden dene</string>
-    <string name="chat_truncated">Cevap token sınırında kesildi</string>
-    <string name="chat_sources">Kaynaklar · %1$d</string>
+    <string name="chat_truncated">Cevap uzunluk sınırında kesildi</string>
+    <string name="chat_sources">%1$d kaynak</string>
     <string name="chat_sources_title">Kaynaklar</string>
     <string name="chat_sources_read">%1$d sayfa okundu</string>
-    <string name="chat_sources_read_snippets">%1$d sayfa okundu · %2$d kaynakta yalnız özet</string>
-    <string name="chat_sources_snippets_only">%1$d kaynakta yalnız özet</string>
+    <string name="chat_sources_read_snippets">%1$d sayfa okundu, %2$d kaynağın yalnız özeti görüldü</string>
+    <string name="chat_sources_snippets_only">%1$d kaynağın yalnız özeti görüldü</string>
     <string name="chat_source_snippet">özet</string>
     <string name="chat_source_open">Kaynağı aç</string>
     <string name="chat_menu_rename">Yeniden adlandır</string>

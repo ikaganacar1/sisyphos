@@ -236,7 +236,16 @@ data class MonitorSnapshot(
     val alerts: List<AlertDto> = emptyList(),
     /** Null before the first sampling: "not known yet". */
     @SerialName("sampled_at") val sampledAt: String? = null,
+    /** The last minutes; null from a gateway that does not send them yet. */
+    val load: LoadHistory? = null,
 )
+
+/** The load of the graphics cards in the last samples ([everyS] seconds apart), newest last. */
+@Serializable
+data class LoadHistory(@SerialName("every_s") val everyS: Double = 10.0, val gpus: List<CardLoad> = emptyList())
+
+@Serializable
+data class CardLoad(val index: Int = 0, @SerialName("util_pct") val utilPct: List<Double> = emptyList())
 
 // ---- Requests ----
 

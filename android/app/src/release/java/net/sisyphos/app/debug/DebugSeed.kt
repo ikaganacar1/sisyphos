@@ -15,6 +15,8 @@ object DebugSeed {
 
     fun monitor(): MonitorSnapshot? = null
 
+    val hour: Int? = null
+
     @Suppress("UNUSED_PARAMETER")
     fun requested(intent: Intent?): Boolean = false
 

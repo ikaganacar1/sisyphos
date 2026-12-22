@@ -5,6 +5,7 @@ import logging
 import math
 import shutil
 import time
+from collections import deque
 
 from .limits import DISK_LOW_BYTES, DISK_RESOLVE_BYTES, HOT_CELSIUS
 from .store import utcnow
@@ -13,6 +14,7 @@ from .upstream import UpstreamError
 LOG = logging.getLogger(__name__)
 HOLD_SECONDS = 60.0
 IDLE_STATES = {"unloaded", "stopped", "unknown"}
+LOAD_SAMPLES = 36  # what the phone draws: six minutes at the usual ten seconds
 
 
 def _number(value) -> float | None:
@@ -46,8 +48,9 @@ class Monitor:
         self._clock = clock
         self._disk_usage = disk_usage
         self._since: dict[tuple[str, str], float] = {}
+        self._load: dict[int, deque] = {}
         self.snapshot = {"gpus": [], "running": [], "gateway_inflight": 0, "router_online": False, "alerts": [],
-                         "disk_free_bytes": None, "sampled_at": None}
+                         "disk_free_bytes": None, "sampled_at": None, "load": self._load_view()}
 
     async def run(self) -> None:
         while True:
@@ -122,6 +125,7 @@ class Monitor:
             low = free < (DISK_RESOLVE_BYTES if was_open else DISK_LOW_BYTES)
             body = f"Model diskinde {free / 1024 ** 3:.0f} GiB boş alan kaldı."
         self._rule("disk_low", "models", low, now, False, "warning", "Disk dolmak üzere", body)
+        self._remember_load(gpus)
 
         self.snapshot = {
             "gpus": gpus,
@@ -131,7 +135,18 @@ class Monitor:
             "alerts": [alert_view(a) for a in self._store.open_alerts()],
             "disk_free_bytes": free,
             "sampled_at": utcnow(),
+            "load": self._load_view(),
         }
+
+    def _remember_load(self, gpus: list[dict]) -> None:
+        for gpu in gpus:
+            if gpu["util_pct"] is not None:
+                self._load.setdefault(gpu["index"], deque(maxlen=LOAD_SAMPLES)).append(round(gpu["util_pct"]))
+
+    def _load_view(self) -> dict:
+        """The load of each card in the last samples, newest last. Kept in memory only."""
+        return {"every_s": self._settings.monitor_interval,
+                "gpus": [{"index": index, "util_pct": list(values)} for index, values in sorted(self._load.items())]}
 
     def _rule(self, rule, subject, active, now, hold, level, title, body) -> None:
         key = (rule, subject)

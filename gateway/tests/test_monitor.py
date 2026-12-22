@@ -5,7 +5,7 @@ import pytest
 
 from sisyphos_gateway.config import Settings
 from sisyphos_gateway.events import EventBus
-from sisyphos_gateway.monitor import Monitor
+from sisyphos_gateway.monitor import LOAD_SAMPLES, Monitor
 from sisyphos_gateway.store import ALL_DEVICES, Store
 from sisyphos_gateway.upstream import Upstream
 from tests.fake_upstream import FakeUpstream
@@ -273,3 +273,15 @@ async def test_disk_low_resolves(rig):
     rig.clock.free = 500 * GIB
     await rig.monitor.tick()
     assert rules(rig.store) == []
+
+
+@pytest.mark.anyio
+async def test_the_last_loads_of_each_card_are_kept_newest_last_and_bounded(rig):
+    assert rig.monitor.snapshot["load"] == {"every_s": 10.0, "gpus": []}
+    for value in range(LOAD_SAMPLES + 3):
+        rig.fake.gpus = [{**rig.fake.gpus[0], "index": "0", "utilization": str(value)},
+                         {**rig.fake.gpus[0], "index": "1", "utilization": "[N/A]"}]
+        await rig.monitor.tick()
+    load = rig.monitor.snapshot["load"]
+    assert [gpu["index"] for gpu in load["gpus"]] == [0]  # a card that reports no load has no history, not zeros
+    assert load["gpus"][0]["util_pct"] == list(range(3, LOAD_SAMPLES + 3))

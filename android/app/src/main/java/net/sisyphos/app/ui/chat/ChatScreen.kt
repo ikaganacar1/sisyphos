@@ -1,16 +1,30 @@
-@file:OptIn(ExperimentalMaterial3Api::class)
+@file:OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 
 package net.sisyphos.app.ui.chat
 
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -19,34 +33,38 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.filled.ArrowDownward
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
-import androidx.compose.material3.LocalContentColor
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -57,44 +75,53 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
-import androidx.compose.runtime.snapshotFlow
-import androidx.compose.runtime.withFrameNanos
-import kotlinx.coroutines.flow.filter
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
-import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.layout.onSizeChanged
-import android.widget.Toast
-import androidx.lifecycle.compose.LifecycleResumeEffect
-import net.sisyphos.app.ui.components.MiniSpinner
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.LifecycleResumeEffect
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.launch
 import net.sisyphos.app.R
 import net.sisyphos.app.data.ModelInfo
 import net.sisyphos.app.net.api.ModelState
 import net.sisyphos.app.net.api.SourceDto
 import net.sisyphos.app.net.events.ConnectionState
+import net.sisyphos.app.ui.components.ButtonKind
 import net.sisyphos.app.ui.components.ConnectionBanner
-import net.sisyphos.app.ui.components.PillChip
-import net.sisyphos.app.ui.components.Tones
+import net.sisyphos.app.ui.components.News
+import net.sisyphos.app.ui.components.StatusDot
+import net.sisyphos.app.ui.components.StoneButton
+import net.sisyphos.app.ui.components.groupShape
+import net.sisyphos.app.ui.components.sinks
+import net.sisyphos.app.ui.conversations.RenameDialog
+import net.sisyphos.app.ui.nav.LocalHandover
+import net.sisyphos.app.ui.stone.ClimbingStone
+import net.sisyphos.app.ui.stone.Hillside
+import net.sisyphos.app.ui.theme.LocalStill
+import net.sisyphos.app.ui.theme.Motion
+import net.sisyphos.app.ui.theme.stone
 
 @Composable
 fun ChatScreen(
@@ -139,6 +166,9 @@ fun ChatScreen(
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri?.let { viewModel.attach(it.toString()) }
     }
+    val photos = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        uri?.let { viewModel.attach(it.toString()) }
+    }
     var modelSheet by remember { mutableStateOf(false) }
     var sources by remember { mutableStateOf<List<SourceDto>?>(null) }
     var renaming by remember { mutableStateOf(false) }
@@ -147,6 +177,7 @@ fun ChatScreen(
     CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onBackground) {
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         Header(
+            id = state.conversationId,
             title = state.title,
             model = state.model,
             modelState = state.modelState,
@@ -170,8 +201,11 @@ fun ChatScreen(
                 onDiscard = viewModel::discard,
                 onEdit = viewModel::edit,
                 onReload = viewModel::reload,
+                onPhoto = { photos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                onFile = { picker.launch(arrayOf("application/pdf", "text/*")) },
+                onWeb = viewModel::toggleWeb,
             )
-            SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp))
+            News(snackbar, Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp))
         }
         Composer(
             state = state,
@@ -246,6 +280,7 @@ private fun errorMessages(): (ChatError) -> String {
 
 @Composable
 private fun Header(
+    id: String?,
     title: String,
     model: String?,
     modelState: ModelState?,
@@ -258,37 +293,38 @@ private fun Header(
     var menu by remember { mutableStateOf(false) }
     Column(Modifier.statusBarsPadding()) {
         Row(
-            Modifier.fillMaxWidth().height(56.dp).padding(start = 6.dp, end = 4.dp),
+            Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(horizontal = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            IconButton(onClick = onBack, modifier = Modifier.size(44.dp)) {
+            IconButton(onClick = onBack) {
                 Icon(Icons.AutoMirrored.Outlined.ArrowBack, stringResource(R.string.chat_back))
             }
-            Text(
-                title.ifBlank { stringResource(R.string.chats_untitled) },
-                modifier = Modifier.weight(1f),
-                style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold),
-                color = MaterialTheme.colorScheme.onBackground,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            val stateText = modelStateText(modelState)
-            Box(
-                Modifier.heightIn(min = 44.dp).clickable(onClick = onModel),
-                contentAlignment = Alignment.Center,
-            ) {
-                PillChip(
-                    label = model ?: stringResource(R.string.chat_model_none),
-                    dot = modelDotColor(modelState),
-                    modifier = Modifier.semantics { contentDescription = "${model.orEmpty()}, $stateText" },
-                )
+            Column(Modifier.weight(1f)) {
+                Box(Modifier.padding(start = 4.dp)) {
+                    Text(
+                        title.ifBlank { stringResource(R.string.chats_untitled) },
+                        modifier = id?.let { LocalHandover.current?.title(it) } ?: Modifier,
+                        style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                val stateText = modelStateText(modelState)
+                Row(
+                    Modifier.clip(MaterialTheme.shapes.small).clickable(onClick = onModel).padding(horizontal = 4.dp, vertical = 5.dp),
+                    Arrangement.spacedBy(6.dp), Alignment.CenterVertically,
+                ) {
+                    StatusDot(modelDotColor(modelState), size = 7.dp)
+                    Text(
+                        if (model == null) stringResource(R.string.chat_model_none) else stringResource(R.string.chat_model_line, model, stateText),
+                        style = MaterialTheme.typography.labelSmall, color = MaterialTheme.stone.muted, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                    Icon(Icons.Filled.KeyboardArrowDown, stringResource(R.string.chat_model_pick), Modifier.size(16.dp), MaterialTheme.stone.muted)
+                }
             }
             Box {
-                IconButton(onClick = { menu = true }, modifier = Modifier.size(44.dp), enabled = canManage) {
+                IconButton(onClick = { menu = true }, enabled = canManage) {
                     Icon(Icons.Outlined.MoreVert, stringResource(R.string.chat_more))
                 }
-                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, shape = MaterialTheme.shapes.medium) {
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.chat_menu_rename)) },
                         leadingIcon = { Icon(Icons.Outlined.Edit, null) },
@@ -309,16 +345,15 @@ private fun Header(
                 }
             }
         }
-        HorizontalDivider(color = Tones.Divider)
     }
 }
 
 @Composable
 private fun modelDotColor(state: ModelState?): Color = when (state) {
-    ModelState.READY -> Tones.Green
-    ModelState.LOADING, ModelState.QUEUED -> MaterialTheme.colorScheme.primary
-    ModelState.FAILED -> Tones.Red
-    else -> MaterialTheme.colorScheme.onSurfaceVariant
+    ModelState.READY -> MaterialTheme.colorScheme.primary
+    ModelState.LOADING, ModelState.QUEUED -> MaterialTheme.stone.working
+    ModelState.FAILED -> MaterialTheme.colorScheme.error
+    else -> MaterialTheme.stone.muted
 }
 
 @Composable
@@ -342,6 +377,9 @@ private fun MessageList(
     onDiscard: (String) -> Unit,
     onEdit: (String) -> Unit,
     onReload: () -> Unit,
+    onPhoto: () -> Unit,
+    onFile: () -> Unit,
+    onWeb: () -> Unit,
 ) {
     val labels = StageLabels(
         stringResource(R.string.stage_queued),
@@ -362,7 +400,7 @@ private fun MessageList(
         when (state.load) {
             ChatLoad.LOADING -> LoadingChat()
             ChatLoad.FAILED -> LoadFailedChat(onReload)
-            ChatLoad.LOADED -> EmptyChat()
+            ChatLoad.LOADED -> EmptyChat(state, onPhoto, onFile, onWeb)
         }
         return
     }
@@ -452,11 +490,13 @@ private fun MessageList(
         lastSeen = last.key
         if (follow) list.scrollToEnd(lastIndex)
     }
+    val scope = rememberCoroutineScope()
+    Box(Modifier.fillMaxSize()) {
     LazyColumn(
         state = list,
         modifier = Modifier.fillMaxSize().nestedScroll(tracker).onSizeChanged { resized++ },
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(20.dp),
     ) {
         items(items, key = { it.key }) { item ->
             // The newest item grows as the answer streams in: while following, the end stays in view.
@@ -466,6 +506,40 @@ private fun MessageList(
                     is ChatItem.Assistant ->
                         AssistantBlock(item, labels, onRetry, onOpenUrl, onShowSources, onAllow, onDeny)
                 }
+            }
+        }
+    }
+    // Older text does not end at a hard edge under the header.
+    val ground = MaterialTheme.colorScheme.background
+    val above by remember { derivedStateOf { list.canScrollBackward } }
+    if (above) Spacer(Modifier.fillMaxWidth().height(20.dp).background(Brush.verticalGradient(listOf(ground, ground.copy(alpha = 0f)))))
+    ToEnd(
+        visible = !follow && list.canScrollForward, running = state.running,
+        onClick = {
+            follow = true
+            scope.launch { list.scrollToEnd(newestIndex) }
+        },
+        modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp),
+    )
+    }
+}
+
+/** Back to the newest text, for a reader who has scrolled away. The stone in it climbs while an answer is being written. */
+@Composable
+private fun ToEnd(visible: Boolean, running: Boolean, onClick: () -> Unit, modifier: Modifier) {
+    AnimatedVisibility(
+        visible, modifier, enter = scaleIn(Motion.quick(), 0.7f) + fadeIn(Motion.fade()), exit = scaleOut(Motion.quick(), 0.7f) + fadeOut(Motion.fade()),
+    ) {
+        val source = remember { MutableInteractionSource() }
+        Surface(
+            onClick, Modifier.heightIn(min = 48.dp).sinks(source, 0.94f), shape = MaterialTheme.shapes.large,
+            color = MaterialTheme.colorScheme.inverseSurface, contentColor = MaterialTheme.colorScheme.inverseOnSurface,
+            shadowElevation = 3.dp, interactionSource = source,
+        ) {
+            Row(Modifier.padding(start = 14.dp, end = 18.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+                if (running) ClimbingStone(height = 16.dp, color = MaterialTheme.colorScheme.inversePrimary)
+                else Icon(Icons.Filled.ArrowDownward, null, Modifier.size(18.dp))
+                Text(stringResource(R.string.chat_to_end), style = MaterialTheme.typography.labelMedium)
             }
         }
     }
@@ -480,114 +554,99 @@ private suspend fun LazyListState.scrollToEnd(lastIndex: Int) {
 
 @Composable
 private fun LoadingChat() {
-    Column(
-        Modifier.fillMaxSize().padding(32.dp),
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        MiniSpinner(size = 24.dp)
-        Text(
-            stringResource(R.string.chat_loading),
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(top = 12.dp),
-        )
+    Column(Modifier.fillMaxSize().padding(32.dp), Arrangement.spacedBy(16.dp, Alignment.CenterVertically), Alignment.CenterHorizontally) {
+        ClimbingStone(height = 40.dp)
+        Text(stringResource(R.string.chat_loading), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.stone.muted)
     }
 }
 
 @Composable
 private fun LoadFailedChat(onReload: () -> Unit) {
-    Column(
-        Modifier.fillMaxSize().padding(32.dp),
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
+    Column(Modifier.fillMaxSize().padding(32.dp), Arrangement.Center, Alignment.CenterHorizontally) {
+        Text(stringResource(R.string.chat_load_failed), style = MaterialTheme.typography.headlineSmall, textAlign = TextAlign.Center)
         Text(
-            stringResource(R.string.chat_load_failed),
-            style = MaterialTheme.typography.titleMedium,
-            color = MaterialTheme.colorScheme.onBackground,
+            stringResource(R.string.chat_load_failed_body), Modifier.padding(top = 8.dp, bottom = 20.dp),
+            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.stone.muted, textAlign = TextAlign.Center,
         )
-        Text(
-            stringResource(R.string.chat_load_failed_body),
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(top = 4.dp, bottom = 12.dp),
-        )
-        OutlinedButton(onClick = onReload, modifier = Modifier.heightIn(min = 44.dp)) {
-            Text(stringResource(R.string.chat_retry))
-        }
+        StoneButton(stringResource(R.string.chat_retry), onReload, kind = ButtonKind.QUIET)
     }
 }
 
+/** A new conversation: the stone waits at the foot of the hill, and three ways to begin besides typing. */
 @Composable
-private fun EmptyChat() {
-    Column(
-        Modifier.fillMaxSize().padding(32.dp),
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Text(
-            stringResource(R.string.chat_empty_title),
-            style = MaterialTheme.typography.titleMedium,
-            color = MaterialTheme.colorScheme.onBackground,
-        )
-        Text(
-            stringResource(R.string.chat_empty_body),
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(top = 4.dp),
-        )
+private fun EmptyChat(state: ChatUiState, onPhoto: () -> Unit, onFile: () -> Unit, onWeb: () -> Unit) {
+    val still = LocalStill.current
+    val climb = remember { Animatable(if (still) 0.16f else 0f) }
+    LaunchedEffect(Unit) { climb.animateTo(0.16f, spring(dampingRatio = 0.75f, stiffness = 60f)) }
+    // It moves on when the keyboard opens: there is less room, and the text field is what matters then.
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+        Hillside({ climb.value }, Modifier.fillMaxWidth().height(248.dp), fadeTop = true)
+        Column(Modifier.padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 20.dp), Arrangement.spacedBy(6.dp)) {
+            Text(stringResource(R.string.chat_empty_title), style = MaterialTheme.typography.headlineMedium)
+            val eyes = state.models.filter { it.vision }.singleOrNull()?.name?.takeIf { it != state.model }
+            val lines = listOfNotNull(
+                state.model?.let { stringResource(R.string.chat_empty_model, it) },
+                eyes?.let { stringResource(R.string.chat_empty_vision, it) },
+            )
+            Text(
+                lines.joinToString(" ").ifBlank { stringResource(R.string.chat_empty_body) },
+                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        FlowRow(
+            Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            StoneButton(stringResource(R.string.chat_start_photo), onPhoto, kind = ButtonKind.QUIET, icon = Icons.Outlined.Image)
+            StoneButton(stringResource(R.string.chat_start_file), onFile, kind = ButtonKind.QUIET, icon = Icons.Outlined.Description)
+            if (!state.web) StoneButton(stringResource(R.string.chat_start_web), onWeb, kind = ButtonKind.QUIET, icon = Icons.Outlined.Language)
+        }
+        Spacer(Modifier.height(16.dp))
     }
 }
 
 @Composable
 private fun ModelSheet(models: List<ModelInfo>, selected: String?, onPick: (String) -> Unit, onDismiss: () -> Unit) {
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheet,
-        containerColor = MaterialTheme.colorScheme.surface) {
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheet, containerColor = MaterialTheme.colorScheme.surfaceContainerLow) {
         Text(
-            stringResource(R.string.chat_model_pick),
-            style = MaterialTheme.typography.titleMedium,
-            modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+            stringResource(R.string.chat_model_pick), Modifier.padding(start = 24.dp, end = 24.dp, bottom = 16.dp),
+            style = MaterialTheme.typography.headlineSmall,
         )
         if (models.isEmpty()) {
             Text(
-                stringResource(R.string.chat_model_empty),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
+                stringResource(R.string.chat_model_empty), Modifier.padding(horizontal = 24.dp, vertical = 16.dp),
+                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.stone.muted,
             )
         }
-        LazyColumn(contentPadding = PaddingValues(bottom = 24.dp)) {
-            items(models, key = { it.name }) { model ->
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 56.dp)
-                        .clickable {
-                            onPick(model.name)
-                            onDismiss()
-                        }
-                        .padding(horizontal = 20.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+        LazyColumn(contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            itemsIndexed(models, key = { _, model -> model.name }) { index, model ->
+                val chosen = model.name == selected
+                Surface(
+                    Modifier.fillMaxWidth(), groupShape(index, models.size),
+                    if (chosen) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer,
+                    if (chosen) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
                 ) {
-                    net.sisyphos.app.ui.components.StatusDot(modelDotColor(model.state), 8.dp)
-                    Column(Modifier.weight(1f)) {
-                        Text(model.name, style = MaterialTheme.typography.bodyLarge,
-                            color = MaterialTheme.colorScheme.onSurface)
-                        Text(
-                            listOfNotNull(
-                                modelStateText(model.state),
-                                model.backend.ifBlank { null },
-                                if (model.vision) stringResource(R.string.chat_model_vision) else null,
-                            ).joinToString(" · "),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    if (model.name == selected) {
-                        Icon(Icons.Outlined.Check, null, tint = MaterialTheme.colorScheme.primary)
+                    Row(
+                        Modifier
+                            .selectable(chosen, role = Role.RadioButton) {
+                                onPick(model.name)
+                                onDismiss()
+                            }
+                            .heightIn(min = 64.dp).padding(horizontal = 16.dp, vertical = 10.dp),
+                        Arrangement.spacedBy(14.dp), Alignment.CenterVertically,
+                    ) {
+                        StatusDot(modelDotColor(model.state))
+                        Column(Modifier.weight(1f)) {
+                            Text(model.name, style = MaterialTheme.typography.bodyLarge)
+                            Text(
+                                listOfNotNull(
+                                    modelStateText(model.state),
+                                    if (model.vision) stringResource(R.string.models_kind_vision) else stringResource(R.string.models_kind_text),
+                                ).joinToString(", "),
+                                style = MaterialTheme.typography.bodySmall, color = LocalContentColor.current.copy(alpha = 0.75f),
+                            )
+                        }
+                        if (chosen) Icon(Icons.Outlined.Check, null)
                     }
                 }
             }
@@ -598,34 +657,13 @@ private fun ModelSheet(models: List<ModelInfo>, selected: String?, onPick: (Stri
 @Composable
 private fun SourcesSheet(sources: List<SourceDto>, onOpenUrl: (String) -> Unit, onDismiss: () -> Unit) {
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheet,
-        containerColor = MaterialTheme.colorScheme.surface) {
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheet, containerColor = MaterialTheme.colorScheme.surfaceContainerLow) {
         Text(
-            stringResource(R.string.chat_sources_title),
-            style = MaterialTheme.typography.titleMedium,
-            modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+            stringResource(R.string.chat_sources_title), Modifier.padding(start = 24.dp, end = 24.dp, bottom = 16.dp),
+            style = MaterialTheme.typography.headlineSmall,
         )
-        LazyColumn(
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
+        LazyColumn(contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(sources, key = { it.n }) { SourceCard(it, Modifier.fillMaxWidth(), onOpenUrl) }
         }
     }
-}
-
-@Composable
-private fun RenameDialog(initial: String, onDismiss: () -> Unit, onSave: (String) -> Unit) {
-    var text by rememberSaveable { mutableStateOf(initial) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.chats_rename_title)) },
-        text = { OutlinedTextField(value = text, onValueChange = { text = it }, singleLine = true,
-            modifier = Modifier.fillMaxWidth()) },
-        confirmButton = {
-            TextButton(onClick = { onSave(text) },
-                enabled = text.isNotBlank()) { Text(stringResource(R.string.chats_save)) }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.chats_cancel)) } },
-    )
 }

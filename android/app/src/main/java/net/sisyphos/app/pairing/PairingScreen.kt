@@ -2,9 +2,15 @@ package net.sisyphos.app.pairing
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,27 +23,16 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Check
-import androidx.compose.material.icons.outlined.CheckCircleOutline
-import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.FlashlightOn
-import androidx.compose.material.icons.outlined.RadioButtonUnchecked
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -48,44 +43,50 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import net.sisyphos.app.R
-import net.sisyphos.app.ui.theme.Amber
-import net.sisyphos.app.ui.theme.ErrorRed
-import net.sisyphos.app.ui.theme.MetricStyle
-import net.sisyphos.app.ui.theme.Outline
-import net.sisyphos.app.ui.theme.SurfaceHigh
-import net.sisyphos.app.ui.theme.SurfaceLow
 import java.text.DateFormat
 import java.util.Date
 import java.util.Locale
-
-private val Success = Color(0xFF6FD39A)
-private val SoftText = Color(0xFFC3C8D3)
-private val CardBorder = Color(0xFF262B35)
-private val Mono = FontFamily.Monospace
+import net.sisyphos.app.R
+import net.sisyphos.app.ui.components.ButtonKind
+import net.sisyphos.app.ui.components.Group
+import net.sisyphos.app.ui.components.LabelRow
+import net.sisyphos.app.ui.components.StoneButton
+import net.sisyphos.app.ui.stone.ClimbingStone
+import net.sisyphos.app.ui.stone.Hillside
+import net.sisyphos.app.ui.stone.SkyUnderStatusBar
+import net.sisyphos.app.ui.theme.LocalStill
+import net.sisyphos.app.ui.theme.MetricStyle
+import net.sisyphos.app.ui.theme.Mono
+import net.sisyphos.app.ui.theme.Motion
+import net.sisyphos.app.ui.theme.stone
 
 /**
  * The pairing flow screen. [debugQr] is the debug-only intent payload (A15): when present it replaces scanning.
  * [onFinished] runs when the owner leaves the success screen ("Sohbetlere geç").
+ *
+ * One hill stands above all steps. The stone on it is as far up as the pairing is; it reaches the top when the phone is
+ * paired and is back at the foot when it failed.
  */
 @Composable
 fun PairingScreen(viewModel: PairingViewModel, debugQr: String?, onFinished: () -> Unit) {
@@ -93,10 +94,35 @@ fun PairingScreen(viewModel: PairingViewModel, debugQr: String?, onFinished: () 
     LaunchedEffect(debugQr) { if (debugQr != null) viewModel.onScanned(debugQr) }
     BackHandler(enabled = state !is PairingState.Scanning && state !is PairingState.Done) { viewModel.cancel() }
 
-    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).statusBarsPadding()) {
+    val haptics = LocalHapticFeedback.current
+    val outcome = when (state) {
+        is PairingState.Done -> HapticFeedbackType.Confirm
+        is PairingState.Failed -> HapticFeedbackType.Reject
+        else -> null
+    }
+    LaunchedEffect(outcome) { outcome?.let(haptics::performHapticFeedback) }
+
+    val still = LocalStill.current
+    val (height, place) = when (state) {
+        is PairingState.Scanning -> 176.dp to 0.10f
+        is PairingState.Confirm -> 208.dp to 0.42f
+        is PairingState.Enrolling -> 208.dp to 0.72f
+        is PairingState.Done -> 340.dp to 1f
+        is PairingState.Failed -> 300.dp to 0f
+    }
+    val tall by animateDpAsState(height, if (still) snap() else spring(dampingRatio = 0.9f, stiffness = 160f), label = "hill")
+    val climb = animateFloatAsState(place, if (still) snap() else spring(dampingRatio = 0.86f, stiffness = 26f), label = "climb")
+    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).navigationBarsPadding()) {
+        SkyUnderStatusBar()
+        Hillside({ climb.value }, Modifier.fillMaxWidth().height(tall))
         // Each slot draws the state it was made for (not the live one), so the outgoing slot of a change never
         // shows the incoming page too (two scanners on one camera); the key keeps a same-page change from animating.
-        AnimatedContent(targetState = state, contentKey = { it::class }, label = "pairing") { s ->
+        AnimatedContent(
+            targetState = state, contentKey = { it::class }, label = "pairing", modifier = Modifier.weight(1f),
+            transitionSpec = {
+                (slideInVertically(Motion.slide) { if (still) 0 else it / 14 } + fadeIn(Motion.slowFade())) togetherWith fadeOut(Motion.fade())
+            },
+        ) { s ->
             when (s) {
                 is PairingState.Scanning -> ScanContent(s.notice, viewModel::onScanned)
                 is PairingState.Confirm -> ConfirmContent(s.payload, s.keySummary, enrolling = false, viewModel)
@@ -108,19 +134,16 @@ fun PairingScreen(viewModel: PairingViewModel, debugQr: String?, onFinished: () 
     }
 }
 
+/** A page: its title stands on the slope, its actions at the bottom within reach of the thumb. */
 @Composable
-private fun Header(right: String) {
-    Row(
-        Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-        Text(
-            stringResource(R.string.app_name),
-            style = MaterialTheme.typography.titleMedium,
-            color = MaterialTheme.colorScheme.onBackground,
-        )
-        Text(right, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+private fun Page(step: String?, title: String, actions: @Composable () -> Unit = {}, content: @Composable () -> Unit) {
+    Column(Modifier.fillMaxSize()) {
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp)) {
+            if (step != null) Text(step, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.stone.muted)
+            Text(title, style = MaterialTheme.typography.headlineLarge, color = MaterialTheme.colorScheme.onBackground)
+            content()
+        }
+        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 16.dp), Arrangement.spacedBy(8.dp)) { actions() }
     }
 }
 
@@ -130,37 +153,20 @@ private fun Header(right: String) {
 private fun ScanContent(notice: String?, onQr: (String) -> Unit) {
     var torch by remember { mutableStateOf(false) }
     var cameraError by remember { mutableStateOf<String?>(null) }
-    Column(Modifier.fillMaxSize().navigationBarsPadding()) {
-        Header(stringResource(R.string.pairing_step_1))
-        Column(Modifier.weight(1f).padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 24.dp)) {
-            Text(
-                stringResource(R.string.pairing_scan_title),
-                style = MaterialTheme.typography.headlineMedium.copy(fontSize = 24.sp),
-                color = MaterialTheme.colorScheme.onBackground,
-                modifier = Modifier.padding(horizontal = 4.dp),
-            )
-            Spacer(Modifier.height(16.dp))
-            Viewfinder(
-                torch = torch, onTorch = { torch = !torch }, onQr = onQr, onError = { cameraError = it },
-                status = notice ?: cameraError ?: stringResource(R.string.pairing_scan_status),
-                isProblem = notice != null || cameraError != null,
-                modifier = Modifier.weight(1f).fillMaxWidth(),
-            )
-            Spacer(Modifier.height(16.dp))
-            Text(
-                scanHint(),
-                style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.onBackground,
-                modifier = Modifier.padding(horizontal = 4.dp),
-            )
-            Spacer(Modifier.height(10.dp))
-            Text(
-                stringResource(R.string.pairing_scan_window),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 4.dp),
-            )
-        }
+    Column(Modifier.fillMaxSize().padding(start = 20.dp, end = 20.dp, bottom = 16.dp)) {
+        Text(stringResource(R.string.pairing_step_1), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.stone.muted)
+        Text(stringResource(R.string.pairing_scan_title), style = MaterialTheme.typography.headlineLarge, color = MaterialTheme.colorScheme.onBackground)
+        Spacer(Modifier.height(8.dp))
+        Text(scanHint(), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(Modifier.height(16.dp))
+        Viewfinder(
+            torch = torch, onTorch = { torch = !torch }, onQr = onQr, onError = { cameraError = it },
+            status = notice ?: cameraError ?: stringResource(R.string.pairing_scan_status),
+            isProblem = notice != null || cameraError != null,
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+        )
+        Spacer(Modifier.height(12.dp))
+        Text(stringResource(R.string.pairing_scan_window), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.stone.muted)
     }
 }
 
@@ -173,7 +179,7 @@ private fun scanHint(): AnnotatedString {
         append("$before ")
         withStyle(
             SpanStyle(
-                fontFamily = Mono, fontSize = 13.sp, background = SurfaceHigh,
+                fontFamily = Mono, fontSize = 14.sp, background = MaterialTheme.colorScheme.surfaceContainerHigh,
                 color = MaterialTheme.colorScheme.onBackground,
             ),
         ) { append(" $command ") }
@@ -191,176 +197,92 @@ private fun Viewfinder(
     isProblem: Boolean,
     modifier: Modifier,
 ) {
-    val shape = RoundedCornerShape(20.dp)
     val torchState = stringResource(if (torch) R.string.state_on else R.string.state_off)
-    Box(modifier.clip(shape).background(Color(0xFF07080B)).border(1.dp, Color(0xFF232833), shape)) {
+    val scheme = MaterialTheme.colorScheme
+    // The camera's place is dark in both themes, as a camera is.
+    Box(modifier.clip(MaterialTheme.shapes.extraLarge).background(Color(0xFF121311))) {
         QrScanner(torch = torch, onQr = onQr, onError = onError, modifier = Modifier.fillMaxSize()) {
-            // Corner brackets around the target square, as in the mockup.
-            Box(
-                Modifier.align(Alignment.Center).size(220.dp).drawBehind {
-                    val len = 36.dp.toPx()
-                    val stroke = Stroke(width = 3.5.dp.toPx(), cap = StrokeCap.Round)
-                    val w = size.width
-                    val h = size.height
-                    listOf(
-                        Offset(0f, 0f) to Offset(1f, 1f), Offset(w, 0f) to Offset(-1f, 1f),
-                        Offset(0f, h) to Offset(1f, -1f), Offset(w, h) to Offset(-1f, -1f),
-                    ).forEach { (corner, dir) ->
-                        drawLine(Amber, corner, Offset(corner.x + dir.x * len, corner.y), stroke.width, StrokeCap.Round)
-                        drawLine(Amber, corner, Offset(corner.x, corner.y + dir.y * len), stroke.width, StrokeCap.Round)
-                    }
-                },
-            )
+            Box(Modifier.align(Alignment.Center).size(212.dp).drawBehind { corners(Color(0xFFECEBE3)) })
             IconButton(
                 onClick = onTorch,
-                modifier = Modifier.align(Alignment.TopEnd).padding(12.dp).size(44.dp)
-                    .border(1.dp, Outline, CircleShape)
-                    .semantics { stateDescription = torchState },
+                modifier = Modifier.align(Alignment.TopEnd).padding(12.dp).size(48.dp).semantics { stateDescription = torchState },
                 colors = IconButtonDefaults.iconButtonColors(
-                    containerColor = if (torch) Amber else SurfaceLow,
-                    contentColor = if (torch) {
-                        MaterialTheme.colorScheme.onPrimary
-                    } else {
-                        MaterialTheme.colorScheme.onBackground
-                    },
+                    containerColor = if (torch) scheme.primary else Color(0xCC242622),
+                    contentColor = if (torch) scheme.onPrimary else Color(0xFFECEBE3),
                 ),
             ) { Icon(Icons.Outlined.FlashlightOn, contentDescription = stringResource(R.string.pairing_torch)) }
             Row(
-                Modifier.align(Alignment.BottomCenter).padding(bottom = 16.dp, start = 16.dp, end = 16.dp)
-                    .clip(RoundedCornerShape(999.dp)).background(SurfaceLow)
-                    .border(1.dp, if (isProblem) ErrorRed else Outline, RoundedCornerShape(999.dp))
-                    .padding(horizontal = 14.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                Modifier.align(Alignment.BottomCenter).padding(16.dp)
+                    .background(if (isProblem) scheme.errorContainer else Color(0xE6242622), MaterialTheme.shapes.medium)
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                Arrangement.spacedBy(10.dp), Alignment.CenterVertically,
             ) {
-                if (!isProblem) Spinner(16)
-                Text(
-                    status,
-                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
-                    color = MaterialTheme.colorScheme.onBackground,
-                )
+                if (!isProblem) ClimbingStone(height = 16.dp, color = Color(0xFFE2AE5C))
+                Text(status, style = MaterialTheme.typography.bodySmall, color = if (isProblem) scheme.onErrorContainer else Color(0xFFECEBE3))
             }
         }
     }
 }
 
-@Composable
-private fun Spinner(size: Int) =
-    CircularProgressIndicator(
-        modifier = Modifier.size(size.dp), strokeWidth = 2.dp, color = Amber, trackColor = Amber.copy(alpha = 0.25f),
-    )
+/** The four rounded corners of the square to aim with. */
+private fun androidx.compose.ui.graphics.drawscope.DrawScope.corners(color: Color) {
+    val length = 34.dp.toPx()
+    val round = 20.dp.toPx()
+    val stroke = Stroke(4.dp.toPx(), cap = StrokeCap.Round)
+    listOf(Offset.Zero to Offset(1f, 1f), Offset(size.width, 0f) to Offset(-1f, 1f), Offset(0f, size.height) to Offset(1f, -1f), Offset(size.width, size.height) to Offset(-1f, -1f))
+        .forEach { (corner, way) ->
+            val path = Path().apply {
+                moveTo(corner.x, corner.y + way.y * (round + length))
+                lineTo(corner.x, corner.y + way.y * round)
+                quadraticTo(corner.x, corner.y, corner.x + way.x * round, corner.y)
+                lineTo(corner.x + way.x * (round + length), corner.y)
+            }
+            drawPath(path, color, style = stroke)
+        }
+}
 
 // --- Confirm / enrolling -----------------------------------------------------------------------------------
 
 @Composable
 private fun ConfirmContent(payload: QrPayload, summary: String, enrolling: Boolean, vm: PairingViewModel) {
-    Column(Modifier.fillMaxSize().navigationBarsPadding()) {
-        Row(
-            Modifier.fillMaxWidth().height(56.dp).padding(start = 6.dp, end = 16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            IconButton(onClick = vm::cancel, enabled = !enrolling) {
-                Icon(
-                    Icons.AutoMirrored.Outlined.ArrowBack,
-                    contentDescription = stringResource(R.string.pairing_back),
-                    tint = MaterialTheme.colorScheme.onBackground,
-                )
-            }
-            Text(
-                stringResource(R.string.pairing_title),
-                style = MaterialTheme.typography.titleLarge.copy(fontSize = 18.sp),
-                color = MaterialTheme.colorScheme.onBackground,
-                modifier = Modifier.weight(1f),
-            )
-            Text(
-                stringResource(R.string.pairing_step_2),
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        Column(
-            Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
-            Card {
-                Label(stringResource(R.string.pairing_device_name))
-                Text(
-                    payload.name,
-                    style = MaterialTheme.typography.titleMedium.copy(
-                        fontSize = 17.sp, fontWeight = FontWeight.SemiBold,
-                    ),
-                    color = MaterialTheme.colorScheme.onBackground,
-                )
-                Text(
-                    payload.enroll,
-                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 6.dp),
-                )
-            }
-            SummaryCard(payload.name, summary)
-            if (enrolling) Progress()
-        }
-        Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 24.dp, top = 8.dp)) {
+    Page(
+        stringResource(R.string.pairing_step_2), stringResource(R.string.pairing_same_question),
+        actions = {
             if (enrolling) {
-                OutlinedButton(
-                    onClick = vm::cancel,
-                    modifier = Modifier.fillMaxWidth().height(48.dp),
-                    border = BorderStroke(1.dp, Color(0xFF323845)),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.onBackground),
-                ) { Text(stringResource(R.string.pairing_cancel), style = MaterialTheme.typography.titleMedium) }
+                StoneButton(stringResource(R.string.pairing_cancel), vm::cancel, Modifier.fillMaxWidth(), ButtonKind.QUIET)
             } else {
-                PrimaryButton(stringResource(R.string.pairing_confirm_button), vm::confirm)
+                StoneButton(stringResource(R.string.pairing_confirm_button), vm::confirm, Modifier.fillMaxWidth())
+                StoneButton(stringResource(R.string.pairing_back), vm::cancel, Modifier.fillMaxWidth(), ButtonKind.QUIET)
             }
-        }
-    }
-}
-
-@Composable
-private fun Card(content: @Composable () -> Unit) {
-    val shape = RoundedCornerShape(16.dp)
-    Column(
-        Modifier.fillMaxWidth().clip(shape).background(SurfaceLow).border(1.dp, CardBorder, shape).padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
-    ) { content() }
-}
-
-@Composable
-private fun Label(text: String) =
-    Text(text, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-
-@Composable
-private fun SummaryCard(name: String, summary: String) {
-    val shape = RoundedCornerShape(16.dp)
-    Column(
-        Modifier.fillMaxWidth().clip(shape).background(SurfaceLow).border(1.dp, Color(0xFF5A4A2C), shape)
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+        },
     ) {
-        Label(stringResource(R.string.pairing_key_summary))
-        Text(
-            summary,
-            style = MetricStyle.copy(fontFamily = Mono, fontSize = 24.sp, letterSpacing = 0.5.sp),
-            color = MaterialTheme.colorScheme.onBackground,
-        )
-        Text(
-            stringResource(R.string.pairing_same_question),
-            style = MaterialTheme.typography.titleMedium.copy(
-                        fontSize = 17.sp, fontWeight = FontWeight.SemiBold,
-                    ),
-            color = MaterialTheme.colorScheme.onBackground,
-            modifier = Modifier.padding(top = 8.dp),
-        )
-        Text(sameBody(), style = MaterialTheme.typography.bodyMedium, color = SoftText)
-        Text(
-            stringResource(R.string.pairing_terminal_line, name, summary),
-            style = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono, lineHeight = 18.sp),
-            color = SoftText,
-            modifier = Modifier.padding(top = 6.dp).fillMaxWidth().clip(RoundedCornerShape(10.dp))
-                .background(Color(0xFF0B0D10)).border(1.dp, Color(0xFF232833), RoundedCornerShape(10.dp))
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-        )
+        Spacer(Modifier.height(16.dp))
+        // The summary is what the owner has to compare: the biggest thing on the page, in four parts as in the terminal.
+        Column(
+            Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.primaryContainer, MaterialTheme.shapes.large).padding(20.dp),
+            Arrangement.spacedBy(6.dp),
+        ) {
+            Text(stringResource(R.string.pairing_key_summary), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onPrimaryContainer)
+            Text(
+                summary, style = MetricStyle.copy(fontFamily = Mono, fontSize = 25.sp, lineHeight = 34.sp),
+                color = MaterialTheme.colorScheme.onPrimaryContainer,
+            )
+        }
+        Spacer(Modifier.height(16.dp))
+        if (enrolling) {
+            Progress()
+        } else {
+            Text(sameBody(), style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Spacer(Modifier.height(16.dp))
+            Text(
+                stringResource(R.string.pairing_terminal_line, payload.name, summary),
+                Modifier.fillMaxWidth().background(MaterialTheme.stone.code, MaterialTheme.shapes.medium).padding(16.dp),
+                style = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono), color = MaterialTheme.stone.codeText,
+            )
+            Spacer(Modifier.height(16.dp))
+            Group { row { LabelRow(payload.name, detail = payload.enroll) } }
+        }
+        Spacer(Modifier.height(16.dp))
     }
 }
 
@@ -381,17 +303,9 @@ private fun sameBody(): AnnotatedString {
 
 @Composable
 private fun Progress() {
-    Column(Modifier.padding(horizontal = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(
-            stringResource(R.string.pairing_progress),
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Step(stringResource(R.string.pairing_progress_qr), StepState.Done)
-        Step(
-            stringResource(R.string.pairing_progress_key), StepState.Done,
-            stringResource(R.string.pairing_progress_keystore),
-        )
+        Step(stringResource(R.string.pairing_progress_key), StepState.Done, stringResource(R.string.pairing_progress_keystore))
         Step(stringResource(R.string.pairing_progress_waiting), StepState.Active)
         Step(stringResource(R.string.pairing_progress_saving), StepState.Pending)
     }
@@ -402,47 +316,27 @@ private enum class StepState { Done, Active, Pending }
 @Composable
 private fun Step(label: String, state: StepState, trailing: String? = null) {
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 40.dp),
+        Modifier.fillMaxWidth().heightIn(min = 44.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        when (state) {
-            StepState.Done -> Icon(Icons.Outlined.CheckCircleOutline, null, Modifier.size(20.dp), tint = Success)
-            StepState.Active -> Spinner(20)
-            StepState.Pending ->
-                Icon(Icons.Outlined.RadioButtonUnchecked, null, Modifier.size(20.dp), tint = Color(0xFF4A5060))
+        val quiet = MaterialTheme.stone.muted
+        Box(Modifier.width(34.dp), Alignment.Center) {
+            when (state) {
+                StepState.Done -> Icon(Icons.Outlined.Check, null, Modifier.size(22.dp), MaterialTheme.colorScheme.primary)
+                StepState.Active -> ClimbingStone(height = 20.dp)
+                StepState.Pending -> Spacer(
+                    Modifier.size(12.dp).drawBehind { drawRoundRect(quiet, size = Size(size.width, size.height), cornerRadius = CornerRadius(size.width), style = Stroke(1.5.dp.toPx())) },
+                )
+            }
         }
         Text(
-            label,
-            modifier = Modifier.weight(1f),
-            style = MaterialTheme.typography.bodyMedium.copy(
-                fontWeight = if (state == StepState.Active) FontWeight.Medium else FontWeight.Normal,
-            ),
-            color = when (state) {
-                StepState.Done -> SoftText
-                StepState.Active -> MaterialTheme.colorScheme.onBackground
-                StepState.Pending -> MaterialTheme.colorScheme.onSurfaceVariant
-            },
+            label, Modifier.weight(1f), style = if (state == StepState.Active) MaterialTheme.typography.titleMedium else MaterialTheme.typography.bodyLarge,
+            color = if (state == StepState.Pending) quiet else MaterialTheme.colorScheme.onBackground,
         )
-        if (trailing != null) {
-            Text(
-                trailing,
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
+        if (trailing != null) Text(trailing, style = MaterialTheme.typography.labelSmall, color = quiet)
     }
 }
-
-@Composable
-private fun PrimaryButton(text: String, onClick: () -> Unit) =
-    Button(
-        onClick = onClick,
-        modifier = Modifier.fillMaxWidth().height(52.dp),
-        colors = ButtonDefaults.buttonColors(
-            containerColor = MaterialTheme.colorScheme.primary, contentColor = MaterialTheme.colorScheme.onPrimary,
-        ),
-    ) { Text(text, style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)) }
 
 // --- Done / failed -----------------------------------------------------------------------------------------
 
@@ -450,102 +344,38 @@ private fun PrimaryButton(text: String, onClick: () -> Unit) =
 private fun DoneContent(done: PairingState.Done, onFinished: () -> Unit) {
     val format = DateFormat.getDateInstance(DateFormat.LONG, Locale.forLanguageTag("tr-TR"))
     val date = format.format(Date(done.validUntilMillis))
-    Column(Modifier.fillMaxSize().navigationBarsPadding()) {
-        Header(stringResource(R.string.pairing_done_label))
-        Column(
-            Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, top = 36.dp),
-            verticalArrangement = Arrangement.spacedBy(24.dp),
-        ) {
-            Column(Modifier.padding(horizontal = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Box(
-                    Modifier.padding(bottom = 10.dp).size(56.dp).clip(CircleShape).background(Color(0xFF1B2A23)),
-                    contentAlignment = Alignment.Center,
-                ) { Icon(Icons.Outlined.Check, null, Modifier.size(28.dp), tint = Success) }
-                Text(
-                    stringResource(R.string.pairing_success_title),
-                    style = MaterialTheme.typography.headlineMedium.copy(fontSize = 28.sp),
-                    color = MaterialTheme.colorScheme.onBackground,
-                )
-                Text(
-                    stringResource(R.string.pairing_success_body, done.deviceName),
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = SoftText,
-                )
-            }
-            val shape = RoundedCornerShape(16.dp)
-            Column(
-                Modifier.fillMaxWidth().clip(shape).background(SurfaceLow).border(1.dp, CardBorder, shape)
-                    .padding(horizontal = 16.dp, vertical = 4.dp),
-            ) {
-                Row2(stringResource(R.string.pairing_row_device), done.deviceName)
-                Row2(stringResource(R.string.pairing_key_summary), done.keySummary, mono = true)
-                Row2(stringResource(R.string.pairing_row_cert), stringResource(R.string.pairing_row_cert_value, date))
-                Row2(stringResource(R.string.pairing_row_public), done.publicEndpoint, mono = true)
-                Row2(stringResource(R.string.pairing_row_lan), done.lanEndpoint, mono = true, last = true)
-            }
+    Page(
+        null, stringResource(R.string.pairing_success_title),
+        actions = { StoneButton(stringResource(R.string.pairing_to_chats), onFinished, Modifier.fillMaxWidth()) },
+    ) {
+        Spacer(Modifier.height(8.dp))
+        Text(
+            stringResource(R.string.pairing_success_body, done.deviceName), style = MaterialTheme.typography.bodyLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(20.dp))
+        Group {
+            row { Fact(stringResource(R.string.pairing_row_cert), stringResource(R.string.pairing_row_cert_value, date)) }
+            row { Fact(stringResource(R.string.pairing_row_lan), done.lanEndpoint) }
+            row { Fact(stringResource(R.string.pairing_row_public), done.publicEndpoint) }
+            row { Fact(stringResource(R.string.pairing_key_summary), done.keySummary) }
         }
-        Column(
-            Modifier.padding(start = 16.dp, end = 16.dp, bottom = 24.dp, top = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            PrimaryButton(stringResource(R.string.pairing_to_chats), onFinished)
-            Text(
-                stringResource(R.string.pairing_settings_note),
-                style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp, lineHeight = 19.sp),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.fillMaxWidth(),
-                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-            )
-        }
+        Spacer(Modifier.height(12.dp))
+        Text(stringResource(R.string.pairing_settings_note), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.stone.muted)
+        Spacer(Modifier.height(12.dp))
     }
 }
 
 @Composable
-private fun Row2(label: String, value: String, mono: Boolean = false, last: Boolean = false) {
-    Column {
-        Row(
-            Modifier.fillMaxWidth().heightIn(min = 46.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text(
-                label,
-                style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Text(
-                value,
-                style = if (mono) MaterialTheme.typography.bodySmall.copy(fontFamily = Mono, fontSize = 13.sp)
-                else MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                color = MaterialTheme.colorScheme.onBackground,
-                modifier = Modifier.padding(start = 12.dp),
-            )
-        }
-        if (!last) HorizontalDivider(color = Color(0xFF232833))
-    }
-}
+private fun Fact(label: String, value: String) = LabelRow(value, detail = label)
 
 @Composable
 private fun FailedContent(message: String, onRetry: () -> Unit) {
-    Column(Modifier.fillMaxSize().navigationBarsPadding()) {
-        Header("")
-        Column(
-            Modifier.weight(1f).padding(start = 20.dp, end = 20.dp, top = 36.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Box(
-                Modifier.padding(bottom = 10.dp).size(56.dp).clip(CircleShape).background(Color(0xFF2B1B1B)),
-                contentAlignment = Alignment.Center,
-            ) { Icon(Icons.Outlined.ErrorOutline, null, Modifier.size(28.dp), tint = ErrorRed) }
-            Text(
-                stringResource(R.string.pairing_failed_title),
-                style = MaterialTheme.typography.headlineMedium.copy(fontSize = 28.sp),
-                color = MaterialTheme.colorScheme.onBackground,
-            )
-            Text(message, style = MaterialTheme.typography.bodyLarge, color = SoftText)
-        }
-        Box(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 24.dp)) {
-            PrimaryButton(stringResource(R.string.pairing_rescan), onRetry)
-        }
+    Page(
+        null, stringResource(R.string.pairing_failed_title),
+        actions = { StoneButton(stringResource(R.string.pairing_rescan), onRetry, Modifier.fillMaxWidth()) },
+    ) {
+        Spacer(Modifier.height(8.dp))
+        Text(message, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }

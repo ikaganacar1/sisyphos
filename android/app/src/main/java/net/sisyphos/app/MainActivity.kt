@@ -17,6 +17,11 @@ import androidx.activity.enableEdgeToEdge
 import net.sisyphos.app.pairing.DebugPayload
 import net.sisyphos.app.ui.nav.SisyphosNavHost
 import net.sisyphos.app.ui.theme.SisyphosTheme
+import net.sisyphos.app.ui.theme.ThemeChoice
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 
 class MainActivity : ComponentActivity() {
     private val container get() = (application as SisyphosApp).container
@@ -24,14 +29,17 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
-            navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+            statusBarStyle = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT),
         )
         // Only the launching intent counts: after a recreation (rotation, process death) the old extras are stale.
         if (savedInstanceState == null) handleIntent(intent)
         val debugQr = DebugPayload.fromIntent(intent) // always null in release builds
+        // Read before the first frame, so that the app never flashes in the other theme. A small local file.
+        val saved = runBlocking { runCatching { container.settings.theme.first() }.getOrNull() }
         setContent {
-            SisyphosTheme {
+            val theme by container.settings.theme.collectAsState(saved)
+            SisyphosTheme(ThemeChoice.parse(theme)) {
                 SisyphosNavHost(container, debugQr)
             }
         }

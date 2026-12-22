@@ -16,8 +16,10 @@ import net.sisyphos.app.data.db.LocalStatus
 import net.sisyphos.app.data.db.MessageEntity
 import net.sisyphos.app.data.db.RunEntity
 import net.sisyphos.app.data.encodeSources
+import net.sisyphos.app.net.api.CardLoad
 import net.sisyphos.app.net.api.EndpointKind
 import net.sisyphos.app.net.api.GpuDto
+import net.sisyphos.app.net.api.LoadHistory
 import net.sisyphos.app.net.api.ModelCapabilities
 import net.sisyphos.app.net.api.ModelDto
 import net.sisyphos.app.net.api.ModelLoading
@@ -43,10 +45,16 @@ object DebugSeed {
 
     fun requested(intent: Intent?): Boolean = (intent?.extras?.get("seed")?.toString() == "1").also {
         if (it) active = true
+        hour = intent?.getIntExtra("hour", -1)?.takeIf { value -> value in 0..23 }
         if (it && intent?.getStringExtra("link") == "off") {
             connected.value = ConnectionState.Offline(System.currentTimeMillis() - 540_000)
         }
     }
+
+    /** The hour whose light the hill is drawn in (`--ei hour 6`); null: the clock's. */
+    @Volatile
+    var hour: Int? = null
+        private set
 
     private var step = 0
 
@@ -54,8 +62,9 @@ object DebugSeed {
     fun monitor(): MonitorSnapshot? {
         if (!active) return null
         step++
-        fun wave(phase: Double, low: Double, high: Double) =
-            low + (high - low) * (0.5 + 0.5 * sin(step * 0.55 + phase) * cos(step * 0.21 + phase * 2))
+        fun wave(phase: Double, low: Double, high: Double, at: Int = step) =
+            low + (high - low) * (0.5 + 0.5 * sin(at * 0.55 + phase) * cos(at * 0.21 + phase * 2))
+        fun past(phase: Double, low: Double, high: Double) = (step - 35..step).map { wave(phase, low, high, it).roundToInt().toDouble() }
         return MonitorSnapshot(
             gpus = listOf(
                 GpuDto(0, "NVIDIA GeForce RTX 3090", wave(0.4, 58.0, 71.0).roundToInt().toDouble(), 21_840.0, 24_576.0,
@@ -68,6 +77,7 @@ object DebugSeed {
             routerOnline = true,
             diskFreeBytes = 795_000_000_000,
             sampledAt = Instant.now().toString(),
+            load = LoadHistory(10.0, listOf(CardLoad(0, past(0.0, 34.0, 97.0)), CardLoad(1, past(1.7, 18.0, 82.0)))),
         )
     }
 

@@ -17,6 +17,7 @@ import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import net.sisyphos.app.debug.DebugSeed
 import net.sisyphos.app.data.ConversationsRepository
 import net.sisyphos.app.data.db.ConversationEntity
 import net.sisyphos.app.data.db.LastMessage
@@ -49,7 +50,9 @@ class RepositoryConversationsBackend(
     override fun conversations() = repository.observe()
     override fun lastMessages() = db.messages().observeLastMessages()
     override fun activeRuns() = db.runs().observeActive()
-    override suspend fun refresh() = repository.refresh()
+    override suspend fun refresh() {
+        if (!DebugSeed.active) repository.refresh()
+    }
     override suspend fun loadMore() = repository.loadMore()
     override val nextCursor: Flow<String?> = repository.nextCursor
     override suspend fun rename(id: String, title: String) = repository.rename(id, title)

@@ -1,23 +1,19 @@
 package net.sisyphos.app.ui.chat
 
 import androidx.annotation.StringRes
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -26,8 +22,9 @@ import net.sisyphos.app.data.db.JournalEntity
 import net.sisyphos.app.tools.ProposalCoordinator
 import net.sisyphos.app.tools.Risk
 import net.sisyphos.app.tools.ToolRegistry
-import net.sisyphos.app.ui.components.Tones
-import net.sisyphos.app.ui.components.settings.StatusChip
+import net.sisyphos.app.ui.components.ButtonKind
+import net.sisyphos.app.ui.components.StoneButton
+import net.sisyphos.app.ui.theme.Mono
 
 /** What an approval card shows (spec §5 "Onay kartı"). */
 data class ProposalCard(
@@ -71,53 +68,36 @@ private fun riskLabel(risk: Risk): Int = when (risk) {
 /** The inline approval card under an answer. It disappears when the journal row leaves `received`. */
 @Composable
 fun ProposalCardView(card: ProposalCard, onAllow: (String) -> Unit, onDeny: (String) -> Unit) {
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(14.dp),
-        color = Tones.AmberSurface,
-        border = BorderStroke(1.dp, Tones.AmberBorder),
-    ) {
-        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    card.titleRes?.let { stringResource(it) } ?: card.tool,
-                    modifier = Modifier.weight(1f),
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = Tones.BodyText,
-                )
+    val haptics = LocalHapticFeedback.current
+    val text = MaterialTheme.colorScheme.onTertiaryContainer
+    Surface(Modifier.fillMaxWidth(), MaterialTheme.shapes.large, MaterialTheme.colorScheme.tertiaryContainer, text) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 card.risk?.let {
-                    StatusChip(
-                        stringResource(riskLabel(it)),
-                        if (it == Risk.CRITICAL) Tones.Red else MaterialTheme.colorScheme.primary,
+                    Text(
+                        stringResource(riskLabel(it)), style = MaterialTheme.typography.labelMedium,
+                        color = if (it == Risk.CRITICAL) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.tertiary,
                     )
                 }
+                Text(card.titleRes?.let { stringResource(it) } ?: card.tool, style = MaterialTheme.typography.titleMedium)
             }
             if (card.reason.isNotBlank()) {
-                Text(
-                    stringResource(R.string.card_reason),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Text(card.reason, style = MaterialTheme.typography.bodyMedium, color = Tones.SoftText)
-            }
-            card.argsLines.forEach {
-                Text(it, style = MaterialTheme.typography.bodySmall, color = Tones.SoftText)
-            }
-            if (card.forced) {
-                Text(
-                    stringResource(R.string.card_forced),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.primary,
-                )
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Button(onClick = { onAllow(card.proposalId) }, modifier = Modifier.heightIn(min = 44.dp)) {
-                    Text(stringResource(R.string.card_allow))
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(stringResource(R.string.card_reason), style = MaterialTheme.typography.labelMedium, color = text.copy(alpha = 0.8f))
+                    Text(card.reason, style = MaterialTheme.typography.bodyMedium)
                 }
-                OutlinedButton(onClick = { onDeny(card.proposalId) }, modifier = Modifier.heightIn(min = 44.dp)) {
-                    Text(stringResource(R.string.card_deny))
-                }
+            }
+            card.argsLines.forEach { Text(it, style = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono)) }
+            if (card.forced) Text(stringResource(R.string.card_forced), style = MaterialTheme.typography.bodySmall)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                StoneButton(stringResource(R.string.card_deny), {
+                    haptics.performHapticFeedback(HapticFeedbackType.Reject)
+                    onDeny(card.proposalId)
+                }, Modifier.weight(1f), ButtonKind.QUIET)
+                StoneButton(stringResource(R.string.card_allow), {
+                    haptics.performHapticFeedback(HapticFeedbackType.Confirm)
+                    onAllow(card.proposalId)
+                }, Modifier.weight(1f))
             }
         }
     }

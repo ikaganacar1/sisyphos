@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="server_card">Kart %1$d</string>
+    <string name="server_card_line">%1$s, %2$d W</string>
+    <string name="server_load_desc">Ekran kartlarının yükü. %1$s</string>
+    <string name="server_load_part">Kart %1$d yüzde %2$d.</string>
+    <string name="server_measured">%1$d sn önce ölçüldü</string>
+    <string name="server_measured_never">Henüz ölçülmedi</string>
+    <string name="server_span">%1$d dk önce</string>
+    <string name="server_now">şimdi</string>
+    <string name="server_memory">Kart belleği</string>
+    <string name="server_memory_of">%1$s / %2$s GB</string>
+    <string name="server_running_title">Yüklü model</string>
+    <string name="server_requests">Süren istek</string>
+    <string name="server_all_quiet">Açık uyarı yok</string>
+    <string name="models_line">%1$s, %2$s</string>
+    <string name="models_kind_text">metin</string>
+    <string name="models_kind_vision">metin ve görsel</string>
+    <string name="models_ready_title">Hazır</string>
+    <string name="models_loading_title">Yükleniyor</string>
+    <string name="models_available_title">Yüklenebilir</string>
+    <string name="models_role_text">Sohbetlerde varsayılan</string>
+    <string name="models_role_vision">Fotoğraflarda varsayılan</string>
+    <string name="models_note_verified">Görsel okuması denendi</string>
+    <string name="models_note_tuning">Tuning etkin</string>
+    <string name="models_none_ready">Şu an yüklü model yok. Bir soru sorduğunuzda gereken model kendiliğinden yüklenir.</string>
+    <string name="settings_theme">Görünüm</string>
+    <string name="settings_theme_system">Sistem</string>
+    <string name="settings_theme_light">Açık</string>
+    <string name="settings_theme_dark">Koyu</string>
+    <string name="settings_link">Bağlantı</string>
+    <string name="chat_copy">Kopyala</string>
+    <string name="chat_copied">Kopyalandı</string>
+    <string name="chat_share">Paylaş</string>
+    <string name="chat_copy_code">Kodu kopyala</string>
+    <string name="chat_to_end">En sona git</string>
+    <string name="chat_model_line">%1$s, %2$s</string>
+    <string name="chat_empty_model">%1$s cevaplayacak.</string>
+    <string name="chat_empty_vision">Fotoğraf eklerseniz %1$s devreye girer.</string>
+    <string name="chat_start_photo">Fotoğraf sor</string>
+    <string name="chat_start_file">Dosya özetle</string>
+    <string name="chat_start_web">Web\'de ara</string>
+    <string name="chat_elapsed">%1$s, %2$d sn</string>
+</resources>
