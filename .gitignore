@@ -44,3 +44,6 @@ android/.idea/
 
 # Python packaging
 *.egg-info/
+
+# Local logs of the model tests of 2026-12-19; the scripts were removed from the repository (last commit with them: e2dc6d4).
+/download-2026-12-19/
