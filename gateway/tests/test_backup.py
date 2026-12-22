@@ -109,6 +109,13 @@ def test_a_link_never_brings_another_file_in(machine):
     assert take(machine, NOW + timedelta(seconds=1))[1]["missing"] == ["/etc/llama-swap"]
 
 
+def test_a_file_that_turns_into_a_link_before_it_is_opened_is_not_followed(tmp_path):
+    write(tmp_path / "secret", b"x")
+    (tmp_path / "photo").symlink_to(tmp_path / "secret")
+    with pytest.raises(OSError):
+        backup._read(str(tmp_path / "photo"))
+
+
 def test_what_is_missing_is_named_and_the_rest_is_kept(machine):
     (machine[0] / "home/owner/.config/sisyphos-android/release.jks").unlink()
     (machine[0] / "home/owner/.config/sisyphos-android").rmdir()
@@ -160,12 +167,14 @@ def test_old_backups_are_thinned_out_and_other_files_are_left_alone(machine):
 
 
 def test_a_failed_backup_deletes_nothing(machine, monkeypatch):
-    old = machine[1] / f"sisyphos-{NOW - timedelta(days=900):%Y%m%dT%H%M%S}.tar.gz"
-    old.touch()
+    for day in range(1, 60):
+        (machine[1] / f"sisyphos-{NOW - timedelta(days=day):%Y%m%dT%H%M%S}.tar.gz").touch()
+    before = backup.archives(machine[1])
+    assert backup.surplus(before, NOW)  # some would go after a good backup
     monkeypatch.setattr(backup, "check", lambda path: (_ for _ in ()).throw(BackupError("bozuk")))
     with pytest.raises(BackupError):
         take(machine)
-    assert old.exists()
+    assert backup.archives(machine[1]) == before
 
 
 def test_the_disk_must_be_there_private_and_have_room(machine, monkeypatch, tmp_path):

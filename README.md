@@ -89,6 +89,21 @@ Aynı rapor panelin **Sağlık** sayfasındadır. Sayfa açılınca ve "Yenile" 
 
 `install-gateway.sh` doktoru da kurar ve kurulan sürümle birlikte değiştirir. Doktor çalışmazsa betik bunu yazar, gateway etkilenmez. Doktoru olmayan bir sürüme dönülürse kapatılır. Korumalı alanı kurulu haliyle denemek için: `sudo deploy/check-doctor.sh`.
 
+Doktor kendiliğinden de haber verir: gateway saatte bir raporu okur, ciddi ve bir dakika sonra da süren bulguları (disk arızası, çöken servis, alınamayan yedek gibi) telefona uyarı olarak gönderir. Meşgul süreç gibi rahatsızlıklar yalnız raporda kalır.
+
+## Yedek
+
+```bash
+sudo sisyphos-backup now                          # şimdi al (kendiliğinden her gece 04:30)
+sudo sisyphos-backup list
+sudo sisyphos-backup check                        # en yenisini baştan sona oku
+sudo sisyphos-backup restore <yedek> <bölüm>      # gateway, panel, router ya da phone-key
+```
+
+Sohbetler, ekler, sertifikalar, panel ve router ayarları ve Android imza anahtarı tek dosyada `/mnt/2tb_ssd/sisyphos-backup` altına gider; içinde özel anahtarlar olduğu için yalnız root okuyabilir. Bir yedek ancak yeniden okunup doğrulanınca "alındı" sayılır. 14 günlük, 8 haftalık ve 12 aylık yedek saklanır. Modeller yedeklenmez, yeniden indirilir.
+
+`restore` önce yedeği doğrular ve onay ister. Bugünkü dosyaları silmez, `/var/backups/sisyphos-restore/` altına taşır; yarıda kalırsa geri koyar. Yeni bir makinede önce router, panel ve gateway kurulur, sonra bölümler geri yüklenir. İki disk aynı makinede olduğundan yangın ya da hırsızlığa karşı arada bir dosyayı başka bir yere de kopyalayın.
+
 ## Testler
 
 | Takım | Komut | Not |

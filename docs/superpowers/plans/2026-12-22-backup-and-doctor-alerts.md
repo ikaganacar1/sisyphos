@@ -39,3 +39,12 @@ Modeller, sanal ortamlar ve kod girmez: hepsi yeniden indirilir ya da depodadır
 - Aynı şey bir kez bildirilir (mevcut uyarı tablosu). Bulgu kaybolunca kapanır; o yere **bakılamadıysa** açık kalır.
 - Gateway'in kendi uyarılarıyla çakışanlar (GPU ısısı, panel, model diski) atlanır.
 - Telefonda yeni bir şey gerekmez: bildirim, "Sunucu" ekranı ve "Neden?" bu uyarılarla çalışır.
+
+## Sonuçlar (2026-12-22)
+
+- **Yazıldı ve test edildi; sunucuya henüz kurulmadı.** Testler: gateway 1147, panel 100.
+- Testlerin bulduğu gerçek hatalar: bozuk sıkıştırma hatası yakalanmıyordu (bozuk yedek sessiz çökerdi); arşivin son baytları okunmuyordu.
+- Router'ın kullanımdaki veritabanı (WAL) salt okunur bir dosya sisteminden kopyalandı: 15.271 kayıt, bütünlük tamam, yanına dosya yazılmadı.
+- Kod on yerden bilerek bozuldu; ikisi önce kaçtı, testler sağlamlaştırıldı.
+- **Kurulumda görülecek:** ilk yedek kurulum sırasında alınır; betik sonucu yazar. Ardından bir bölümün geri yüklemesi gerçek arşivle geçici bir klasöre denenir.
+
