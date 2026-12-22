@@ -38,6 +38,7 @@ MANIFEST = "manifest.json"
 MAX_FILE = 256 * 1024 * 1024  # a plain file is read whole, so that it cannot change half way
 SPARE = 5 * 1024 ** 3
 DAYS, WEEKS, MONTHS = 14, 8, 12
+TRIES = 40  # ten seconds for a database that somebody opens and closes all the time
 
 
 class BackupError(Exception):
@@ -125,11 +126,42 @@ class _Archive:
 
 
 def _copy_database(path: Path, copy: Path) -> None:
-    """SQLite's own online copy: consistent while the service goes on writing, and nothing is written beside the
-    original (a journal file owned by root would stop the service)."""
-    with contextlib.closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=30)) as live, \
-            contextlib.closing(sqlite3.connect(copy)) as new:
-        live.backup(new)
+    """A consistent copy while the service goes on, and nothing is written beside the original (a journal file owned by
+    root would stop the service). SQLite's own online copy does it, except for a WAL database that nobody has open: its
+    -shm file is gone and cannot be made in a folder we may only read."""
+    for _ in range(TRIES):
+        copy.unlink(missing_ok=True)
+        try:
+            with contextlib.closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=30)) as live, \
+                    contextlib.closing(sqlite3.connect(copy)) as new:
+                live.backup(new)
+            return
+        except sqlite3.OperationalError as exc:
+            reason = exc
+            copy.unlink(missing_ok=True)
+            if _copy_at_rest(path, copy):
+                return
+        time.sleep(0.25)  # somebody opened or closed it just now
+    raise BackupError(f"{path} kopyalanamadı: {reason}") from reason
+
+
+def _copy_at_rest(path: Path, copy: Path) -> bool:
+    """Copy the file itself, which is only right while nobody uses the database. A writer first makes a -wal or -journal
+    file and changes this one while that exists; one that came and went meanwhile leaves a new time on it."""
+    def signs() -> tuple | None:
+        if any(path.with_name(path.name + end).exists() for end in ("-wal", "-journal")):
+            return None
+        info = path.stat()
+        # File times advance in steps of a few milliseconds: a change just now could still get the same one again.
+        return None if time.time() - info.st_mtime < 0.2 else (info.st_ino, info.st_size, info.st_mtime_ns)
+
+    before = signs()
+    if before is None:
+        return False
+    handle = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    with os.fdopen(handle, "rb") as source, copy.open("wb") as target:
+        shutil.copyfileobj(source, target)
+    return signs() == before
 
 
 def _under(root: Path, path: str) -> Path:

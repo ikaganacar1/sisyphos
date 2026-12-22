@@ -95,6 +95,55 @@ def test_a_database_in_use_is_copied_whole_and_nothing_is_written_beside_it(mach
     assert rows(copy) == [("router",)] and sorted(p.name for p in live.parent.iterdir()) == before
 
 
+@pytest.fixture
+def resting(tmp_path):
+    """The panel's kind of database: WAL, and nobody has it open, so its -wal and -shm files are gone. In a folder that
+    cannot be written (the service's sandbox) SQLite then cannot open it at all."""
+    folder = tmp_path / "resting"
+    path = folder / "observations.sqlite"
+    database(path, [("panel", None)], wal=True).close()
+    assert [p.name for p in folder.iterdir()] == ["observations.sqlite"]
+    os.utime(path, (1, 1))
+    folder.chmod(0o555)
+    yield path
+    folder.chmod(0o755)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root may write everywhere")
+def test_a_database_that_nobody_has_open_is_copied_from_a_folder_that_cannot_be_written(resting, tmp_path):
+    with pytest.raises(sqlite3.OperationalError):
+        sqlite3.connect(f"file:{resting}?mode=ro", uri=True).execute("SELECT * FROM devices")
+    backup._copy_database(resting, tmp_path / "copy.sqlite")
+    assert rows(tmp_path / "copy.sqlite") == [("panel",)]
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root may write everywhere")
+def test_a_resting_database_that_changes_under_the_copy_is_copied_again(resting, tmp_path, monkeypatch):
+    real, copies = backup.shutil.copyfileobj, []
+
+    def disturbed(source, target, *rest):
+        real(source, target, *rest)
+        copies.append(1)
+        if len(copies) == 1:
+            os.utime(resting, (2, 2))  # somebody opened, wrote and closed it meanwhile
+        elif len(copies) == 2:
+            resting.parent.chmod(0o755)
+            (resting.parent / "observations.sqlite-wal").touch()  # somebody has it open now
+    monkeypatch.setattr(backup.shutil, "copyfileobj", disturbed)
+    monkeypatch.setattr(backup.time, "sleep", lambda s: ((resting.parent / "observations.sqlite-wal").unlink(missing_ok=True),
+                                                         resting.parent.chmod(0o555)))
+    backup._copy_database(resting, tmp_path / "copy.sqlite")
+    assert len(copies) == 3 and rows(tmp_path / "copy.sqlite") == [("panel",)]
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root may write everywhere")
+def test_a_database_that_never_holds_still_is_an_error_not_a_guess(resting, tmp_path, monkeypatch):
+    monkeypatch.setattr(backup.time, "sleep", lambda s: None)
+    monkeypatch.setattr(backup, "_copy_at_rest", lambda *a: False)
+    with pytest.raises(BackupError, match="observations.sqlite"):
+        backup._copy_database(resting, tmp_path / "copy.sqlite")
+
+
 def test_a_link_never_brings_another_file_in(machine):
     root, _ = machine
     write(root / "etc/shadow", b"SECRET-HASH")
