@@ -10,7 +10,7 @@ import java.util.Locale
 /** `[n]` citations of an answer (spec §7.1 step 4) and the helpers around the source cards. */
 object Citations {
     private val MARKER = Regex("""\[(\d{1,3})](?!\()""")
-    private val FENCE = Regex("""(?s)```.*?(?:```|\z)|`[^`\n]*`""")
+    internal val FENCE = Regex("""(?s)```.*?(?:```|\z)|`[^`\n]*`""")
 
     /** The source numbers the text cites, in order of first use, only those that exist in [sources]. */
     fun cited(text: String, sources: List<SourceDto>): List<Int> {
@@ -39,8 +39,28 @@ object Citations {
 
     private fun replace(part: String, urls: Map<Int, String>): String = MARKER.replace(part) { m ->
         val url = urls[m.groupValues[1].toInt()]
-        if (url == null) m.value else "[\\[${m.groupValues[1]}\\]](${url.replace(")", "%29").replace(" ", "%20")})"
+        if (url == null) m.value else "[\\[${m.groupValues[1]}\\]](${url.replace("(", "%28").replace(")", "%29").replace(" ", "%20")})"
     }
+
+    private val BLOCK_HTML = Regex("""(?m)^( {0,3})<(?=[A-Za-z/!?])(?!(?:https?|mailto|ftp):)""")
+
+    /**
+     * A line that starts with a tag (`<div>`, `<br>`) is a Markdown HTML block, which the renderer drops whole; an
+     * answer is text, so outside code such a `<` is escaped and shows as written. Autolinks (`<https://...>`) stay.
+     */
+    fun literalBlockHtml(text: String): String {
+        if (!text.contains('<')) return text
+        val out = StringBuilder()
+        var last = 0
+        for (code in FENCE.findAll(text)) {
+            out.append(BLOCK_HTML.replace(text.substring(last, code.range.first), ::escapeBlockStart)).append(code.value)
+            last = code.range.last + 1
+        }
+        out.append(BLOCK_HTML.replace(text.substring(last), ::escapeBlockStart))
+        return out.toString()
+    }
+
+    private fun escapeBlockStart(m: MatchResult): String = m.groupValues[1] + "\\<"
 
     private fun plainParts(text: String): List<String> {
         val parts = mutableListOf<String>()

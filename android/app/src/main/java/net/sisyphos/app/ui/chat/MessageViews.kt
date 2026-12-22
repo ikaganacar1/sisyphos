@@ -32,7 +32,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -47,6 +53,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mikepenz.markdown.m3.Markdown
+import com.mikepenz.markdown.model.markdownAnnotator
+import com.mikepenz.markdown.model.rememberMarkdownState
+import org.intellij.markdown.MarkdownTokenTypes
+import org.intellij.markdown.ast.getTextInNode
+import org.intellij.markdown.flavours.gfm.GFMFlavourDescriptor
+import org.intellij.markdown.parser.MarkdownParser
 import com.mikepenz.markdown.m3.markdownColor
 import com.mikepenz.markdown.m3.markdownTypography
 import net.sisyphos.app.R
@@ -145,10 +157,10 @@ fun AssistantBlock(
         if (item.sources.isNotEmpty()) SourcesSummary(item.sources)
         if (text.isNotBlank()) {
             val shown = remember(text, item.sources, streaming) {
-                val linked = Citations.linkify(text, item.sources)
+                val linked = Citations.literalBlockHtml(Citations.linkify(text, item.sources))
                 if (streaming && !linked.hasOpenFence()) "$linked ▍" else linked
             }
-            AnswerMarkdown(shown)
+            AnswerMarkdown(rememberThrottled(shown, active = streaming))
         }
         if (live != null && (live.showsSpinner || text.isBlank())) {
             Row(
@@ -184,17 +196,52 @@ fun AssistantBlock(
     }
 }
 
+/**
+ * [value], but while [active] it is taken over only every [windowMs]: a long answer is parsed again for every new
+ * text, and the gateway sends about ten deltas a second. The newest value arrives at the next tick, and at once
+ * when [active] ends (or begins).
+ */
+@Composable
+internal fun rememberThrottled(value: String, active: Boolean, windowMs: Long = 250L): String {
+    val latest by rememberUpdatedState(value)
+    var shown by remember { mutableStateOf(value) }
+    LaunchedEffect(active) {
+        shown = latest
+        while (active) {
+            delay(windowMs)
+            shown = latest
+        }
+    }
+    return if (active) shown else value
+}
+
+/** The renderer drops inline HTML (`List<String>`, `a<br>b`); an answer is text, so it shows as written. */
+internal val LiteralHtmlAnnotator = markdownAnnotator { content, child ->
+    if (child.type == MarkdownTokenTypes.HTML_TAG) {
+        append(child.getTextInNode(content).toString())
+        true
+    } else {
+        false
+    }
+}
+
 private fun String.hasOpenFence(): Boolean = Regex("```").findAll(this).count() % 2 == 1
 
 @Composable
-private fun AnswerMarkdown(text: String) {
+internal fun AnswerMarkdown(text: String) {
     val body = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp, lineHeight = 22.sp, color = Tones.BodyText)
     val mono = body.copy(fontFamily = FontFamily.Monospace, fontSize = 12.5.sp)
     val context = LocalContext.current
     val webOnly = remember(context) { WebOnlyUriHandler { openWebUrl(context, it) } }
+    // retainState: while a longer text is parsed in the background the last rendered one stays, instead of an empty
+    // box (which blanked the answer at every delta and threw a reader scrolled up to the end).
+    val flavour = remember { GFMFlavourDescriptor() }
+    val parser = remember(flavour) { MarkdownParser(flavour) }
+    val markdown = rememberMarkdownState(content = text, retainState = true, flavour = flavour, parser = parser)
     CompositionLocalProvider(LocalUriHandler provides webOnly) {
     Markdown(
-        content = text,
+        markdownState = markdown,
+        annotator = LiteralHtmlAnnotator,
         colors = markdownColor(
             text = Tones.BodyText,
             codeBackground = Tones.CodeBackground,
