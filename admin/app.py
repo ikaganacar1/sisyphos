@@ -36,6 +36,14 @@ PANEL_HOSTS = {"localhost", "127.0.0.1", "::1"} | {
     host.strip().lower().rstrip(".")
     for host in os.getenv("LLAMA_ADMIN_PANEL_HOSTS", "").split(",") if host.strip()
 }
+
+
+def parse_origins(text):
+    return {origin.strip().lower().rstrip("/") for origin in text.split(",") if origin.strip()}
+
+
+# Browser origins that may call the inference paths besides the panel's own hosts.
+ALLOWED_ORIGINS = parse_origins(os.getenv("LLAMA_ADMIN_ALLOWED_ORIGINS", ""))
 PANEL_NETWORKS = (ip_network("100.64.0.0/10"), ip_network("fd7a:115c:a1e0::/48")) + tuple(
     ip_network(network.strip())
     for network in os.getenv("LLAMA_ADMIN_LAN_NETWORKS", "").split(",") if network.strip()
@@ -143,9 +151,34 @@ def mutation(request: Request):
             raise HTTPException(403, "İstek panelin kendi adresinden gelmeli.")
 
 
+def origin_allowed(origin):
+    if origin.strip().lower().rstrip("/") in ALLOWED_ORIGINS:
+        return True
+    try:
+        parsed = urlsplit(origin)
+        host = parsed.hostname
+    except ValueError:
+        return False
+    return parsed.scheme in ("http", "https") and bool(host) and host.rstrip(".") in PANEL_HOSTS
+
+
+def foreign_browser_request(request):
+    """True for a browser request from a page that is not the panel or a listed origin.
+
+    Clients that send neither Origin nor Sec-Fetch-Site (AURA, curl, SDKs) pass.
+    """
+    origin = request.headers.get("Origin")
+    if origin is not None:
+        return not origin_allowed(origin)
+    return request.headers.get("Sec-Fetch-Site", "").strip().lower() == "cross-site"
+
+
 @app.middleware("http")
 async def security_headers(request, call_next):
     panel_request = request.url.path.lstrip("/") not in INFERENCE_PATHS
+    if not panel_request and foreign_browser_request(request):
+        return JSONResponse({"error": {"message": "Bu adresten gelen tarayıcı istekleri kabul edilmiyor."}},
+                            status_code=403)
     if panel_request:
         try:
             peer = ip_address(request.client.host if request.client else "")
@@ -159,6 +192,10 @@ async def security_headers(request, call_next):
         if request.url.hostname is None or request.url.hostname.lower().rstrip(".") not in PANEL_HOSTS:
             return JSONResponse({"detail": "Yönetim panelinin adresi tanınmıyor."}, status_code=403)
     response = await call_next(request)
+    if not panel_request and (origin := request.headers.get("Origin")):
+        # An accepted browser origin gets exactly itself back, never "*".
+        response.headers["Access-Control-Allow-Origin"] = origin
+        response.headers.append("Vary", "Origin")
     response.headers["X-Content-Type-Options"] = "nosniff"
     if panel_request:
         response.headers["Cache-Control"] = "no-store"
