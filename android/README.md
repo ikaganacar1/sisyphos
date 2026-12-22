@@ -2,6 +2,10 @@
 
 Sisyphos sunucusunun yerel Android uygulaması: sohbet (akışlı yanıt, web araması, fotoğraf ve dosya), modeller, sunucu durumu ve uyarılar. Kotlin ve Jetpack Compose ile yazıldı. Android 13 ve üstünde çalışır (minSdk 33, hedef 36). Yalnız sunucunun yerel modellerini kullanır.
 
+![Sohbetler, sohbet, sunucu ve modeller ekranları, koyu ve açık temada](docs/ekranlar.webp)
+
+Görüntüler örnek veriyle çekildi.
+
 Sunucuya, gateway'in önündeki mTLS ucu üzerinden bağlanır (`:25565`). İstemci anahtarı telefondaki Android Keystore'da üretilir ve telefondan çıkmaz. Uygulama yalnız sunucunun kendi CA'sına güvenir ve yalnız TLS 1.3 konuşur.
 
 ## Gereksinimler
@@ -17,7 +21,13 @@ cd android
 ./gradlew testDebugUnitTest assembleDebug
 ```
 
-Debug APK `app/build/outputs/apk/debug/app-debug.apk` yoluna yazılır. Debug derlemesi emülatör testleri içindir. İçinde eşleştirme QR'ını kamerasız vermeye yarayan `qr` ve yerel veritabanını örnek veriyle dolduran `seed` intent alanları vardır. Bunlar `src/debug/` altında durur ve release derlemesinde yoktur.
+Debug APK `app/build/outputs/apk/debug/app-debug.apk` yoluna yazılır. Debug derlemesi emülatör testleri içindir. İçinde eşleştirme QR'ını kamerasız vermeye yarayan `qr` ve yerel veritabanını örnek veriyle dolduran `seed` intent alanları vardır. Arayüze sunucusuz bakmak için:
+
+```bash
+adb shell am start -n net.sisyphos.app/.MainActivity --ei seed 1
+```
+
+Ek alanlar: `--es open seed-c2` o sohbeti açar, `--es link off` bağlantıyı kopuk gösterir, `--es more 1` iki uyarı ve bir araç onayı ekler, `--ei hour 6` manzaranın saatini seçer. Bunlar `src/debug/` altında durur ve release derlemesinde yoktur.
 
 ### Release (telefon için)
 
@@ -68,7 +78,7 @@ Debug ile release farklı anahtarlarla imzalanır. Birinden diğerine geçerken 
 
 ## Arka planda bağlı kalmak
 
-Ayarlar → Arka plan → **Sürekli bağlı**:
+Ayarlar → Bağlantı → **Sürekli bağlı**:
 
 - **Açık:** uygulama kapalıyken de bağlantı sürer. "Sisyphos bağlı" bildirimi kalıcı görünür. Sunucu uyarıları ve "Yanıt hazır" bildirimleri gelir.
 - **Kapalı:** bağlantı yalnız uygulama ön plandayken açıktır. Uygulama kapalıyken bildirim gelmez. Uygulama açılınca kaçırılan olaylar sunucudan yeniden oynatılır.
@@ -95,5 +105,14 @@ Açık bağlantı en geç 30 saniyede kapanır ve uygulama "Cihaz iptal edildi" 
 | `ui` | Compose ekranları: sohbetler, sohbet, modeller, sunucu, ayarlar, eşleştirme |
 
 Sohbet geçmişinin aslı sunucudadır. Telefondaki Room veritabanı yalnız önbellektir.
+
+## Arayüz
+
+Yönün adı "Yokuş"; kuralları `docs/superpowers/specs/2026-12-22-mobile-ui-yokus-design.md` içindedir. Kısaca:
+
+- Taş (`ui/stone/`) uygulamanın tek imzasıdır: seçili sekmenin altında yuvarlanır, beklerken yokuşu tırmanır, sunucu yükünün çizildiği dağda "şimdi"nin üstünde durur. Tepedeki manzaranın ışığı saate göre değişir.
+- Üç rengin üç anlamı vardır: yeşil hazır ya da seçili, sarı sürüyor ya da dikkat, kırmızı hata.
+- Tema Ayarlar → Görünüm'den seçilir: sistem, açık, koyu. Android'in "animasyonları kaldır" ayarına uyulur.
+- Yazı tipleri SIL Open Font License ile dağıtılır: Proza Libre, Schibsted Grotesk, JetBrains Mono. Lisans metinleri `android/docs/licenses/` altındadır.
 
 Tasarım ve kararlar: `docs/superpowers/specs/2026-12-21-sisyphos-mobile-v1-design.md` (§10) ve `docs/superpowers/plans/2026-12-22-p3-android-v1.md`.

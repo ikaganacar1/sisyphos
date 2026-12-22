@@ -12,7 +12,7 @@ Tek kullanıcılı, kendi sunucunuzda çalışan bir yapay zekâ sunucusu. Yedi 
 | Doktor | Sunucunun sağlık raporu ve yerel modelle teşhis; yalnızca okur | unix soketi, `sisyphos-doctor` komutu | `gateway/sisyphos_gateway/doctor/` |
 | Android uygulaması | Telefondaki istemci | telefon | `android/` ([android/README.md](android/README.md)) |
 
-Tasarım belgeleri: [mobil v1 tasarımı](docs/superpowers/specs/2026-12-21-sisyphos-mobile-v1-design.md), [P4 telefon araçları tasarımı](docs/superpowers/specs/2026-12-22-p4-phone-tools-design.md). Uygulama planları `docs/superpowers/plans/` altındadır. Uzun vadeli kararlar [Sisyphos-Deep-Research.md](Sisyphos-Deep-Research.md) ve [Sisyphos-Mobile-Voice-Agents.md](Sisyphos-Mobile-Voice-Agents.md) dosyalarında.
+Tasarım belgeleri: [mobil v1 tasarımı](docs/superpowers/specs/2026-12-21-sisyphos-mobile-v1-design.md), [P4 telefon araçları tasarımı](docs/superpowers/specs/2026-12-22-p4-phone-tools-design.md), [mobil arayüz tasarımı](docs/superpowers/specs/2026-12-22-mobile-ui-yokus-design.md). Uygulama planları `docs/superpowers/plans/` altındadır. Uzun vadeli kararlar [Sisyphos-Deep-Research.md](Sisyphos-Deep-Research.md) ve [Sisyphos-Mobile-Voice-Agents.md](Sisyphos-Mobile-Voice-Agents.md) dosyalarında.
 
 Bu depo herkese açıktır. Gerçek IP adresleri, anahtarlar, sertifikalar, `deploy/host.env`, `local.properties` ve imza anahtarı depoya girmez. Belgelerdeki `203.0.113.x` ve `192.0.2.x` adresleri örnektir; yerel ağ örnekleri `10.10.10.10` kullanır.
 

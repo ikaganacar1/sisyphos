@@ -93,7 +93,9 @@ fun Hillside(climb: () -> Float, modifier: Modifier = Modifier, hour: Int? = nul
     Spacer(
         modifier.drawWithCache {
             fun tone(color: Color) = if (colors.dark && light != Light.NIGHT) light.dimmed(color) else color
-            val sky = Brush.verticalGradient(listOf(tone(light.high), tone(light.low)), endY = size.height * 0.72f)
+            // Out of light paper the sky begins with its lower colour: the high one would turn grey in the fog.
+            val high = if (fadeTop && !colors.dark) light.low else tone(light.high)
+            val sky = Brush.verticalGradient(listOf(high, tone(light.low)), endY = size.height * 0.72f)
             val fog = Brush.verticalGradient(listOf(ground, ground.copy(alpha = 0f)), endY = size.height * 0.42f)
             val disc = Offset(size.width * 0.38f, size.height * light.discHeight)
             val far = ridge(size, 0.70f, 0.26f, seed = 3)
