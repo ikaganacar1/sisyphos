@@ -279,6 +279,7 @@ docker() {
     *) echo "fake docker: unknown command $cmd" >&2; return 99 ;;
     esac
 }
+sleep() { if [[ ${INTERRUPT:-} ]]; then kill -"$INTERRUPT" "$BASHPID"; fi; }  # a signal in the middle of the health check
 run_main() { set +e; (set -e; main); local rc=$?; set -e; return $rc; }
 '''
 
@@ -287,12 +288,12 @@ SECRET_A = "a" * 64
 SECRET_B = "b" * 64
 
 
-def drive(tmp_path: Path, body: str, curl_ok: str = "all", run_fail: bool = False):
+def drive(tmp_path: Path, body: str, curl_ok: str = "all", run_fail: bool = False, interrupt: str = ""):
     """Source the real script, define the fakes, run `body`; returns (result, containers, settings, prev exists)."""
     state, conf = tmp_path / "state", tmp_path / "conf"
     conf.mkdir()
     env = {**os.environ, "FAKE_STATE": str(state), "FAKE_DIR": str(conf), "CURL_OK": curl_ok,
-           "RUN_FAIL": "1" if run_fail else "0"}
+           "RUN_FAIL": "1" if run_fail else "0", "INTERRUPT": interrupt}
     program = f"source {shlex.quote(str(SEARXNG))}; {FAKES}\n{body}"
     result = subprocess.run(["bash", "-c", program], capture_output=True, text=True, env=env, cwd="/", timeout=60)
     containers = {}
@@ -583,3 +584,43 @@ def test_the_script_accepts_rollback_as_its_only_option():
     assert '$1 == --rollback' in script and "--rollback" in script[:script.index("set -euo")]
     result = subprocess.run(["bash", str(SCRIPT), "--rollback"], capture_output=True, text=True, cwd="/")
     assert result.returncode != 0 and "sudo" in result.stderr
+
+
+def test_searxng_a_leftover_new_container_that_is_not_healthy_never_replaces_the_old_one(tmp_path):
+    # an interrupted run: the new container is running, the old one is stopped beside it, the new one is bad
+    old = OLD_SETTINGS % SECRET_A
+    bad = OLD_SETTINGS % SECRET_B
+    body = (seed(bad, "sisyphos-searxng:running:bad", "sisyphos-searxng-prev:stopped:old")
+            + f'printf %b {shlex.quote(old)} > "$DIR/settings.yml.prev"\nrun_main')
+    result, containers, settings, prev = drive(tmp_path, body, curl_ok="old")
+    assert result.returncode != 0
+    assert containers == {"sisyphos-searxng": ("running", "old")}
+    assert settings == old.replace("\\n", "\n") and not prev
+
+
+def test_searxng_a_leftover_new_container_that_is_healthy_replaces_the_old_one(tmp_path):
+    cur = OLD_SETTINGS % SECRET_A
+    body = (seed(cur, "sisyphos-searxng:running:cur", "sisyphos-searxng-prev:stopped:old")
+            + 'echo junk > "$DIR/settings.yml.prev"\nrun_main')
+    result, containers, settings, prev = drive(tmp_path, body, curl_ok="all")
+    assert result.returncode == 0, result.stderr
+    assert list(containers) == ["sisyphos-searxng"] and containers["sisyphos-searxng"][1] != "old" and not prev
+
+
+def test_searxng_a_signal_during_the_health_check_puts_the_old_container_back(tmp_path):
+    old = OLD_SETTINGS % SECRET_A
+    body = seed(old, "sisyphos-searxng:running:old") + "run_main"
+    for signal, code in (("INT", 130), ("TERM", 143)):
+        sub = tmp_path / signal
+        sub.mkdir()
+        result, containers, settings, prev = drive(sub, body, curl_ok="none", interrupt=signal)
+        assert result.returncode == code, (signal, result.returncode, result.stderr)
+        assert containers == {"sisyphos-searxng": ("running", "old")}, signal
+        assert settings == old.replace("\\n", "\n") and not prev
+
+
+def test_searxng_a_signal_while_the_configuration_is_unchanged_leaves_the_container_alone(tmp_path):
+    body = "run_main\nINTERRUPT=INT\nCURL_OK=none\nrun_main"
+    result, containers, settings, prev = drive(tmp_path, body)
+    assert result.returncode == 130
+    assert list(containers) == ["sisyphos-searxng"] and containers["sisyphos-searxng"][0] == "running"
