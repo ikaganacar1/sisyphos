@@ -172,3 +172,10 @@ def test_a_name_or_an_id_over_its_cap_fails_the_call_and_stops_growing():
     ok = ToolCallAssembler()
     ok.add(0, [{"index": 0, "id": "i" * 128, "function": {"name": "n" * 64, "arguments": "{}"}}])
     assert ok.calls("tool_calls")[0].error is None
+
+
+def test_arguments_that_are_not_valid_unicode_are_broken():
+    """`"\\ud83d"` is valid JSON, but the value can neither be stored nor sent back to the model."""
+    assembler = ToolCallAssembler()
+    assembler.add(0, [{"index": 0, "id": "a", "function": {"name": "f", "arguments": '{"x": "\\ud83d"}'}}])
+    assert assembler.calls("tool_calls")[0].error == "invalid_json"
