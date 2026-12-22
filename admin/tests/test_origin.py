@@ -26,11 +26,54 @@ def test_foreign_preflight_is_refused(panel):
 
 
 def test_no_origin_is_forwarded_as_before(panel):
-    response = panel.post(PATH, json=BODY)
+    # A chat request like AURA's: physical model name, odd spacing, no Origin.
+    body = b'{"model":  "alpha", "messages": [{"role":"user","content":"h\xc3\xa9llo  "}],\n "temperature":0.70,"stream":false}'
+    sent = {"Authorization": "Bearer token-1", "Content-Type": "application/json", "Accept": "text/event-stream"}
+    response = panel.post(PATH, content=body, headers={**sent, "Cookie": "a=b"})
     assert response.status_code == 200
-    # Byte for byte as today: the upstream header is passed through.
+    # The upstream answer's header is passed through untouched.
     assert response.headers["access-control-allow-origin"] == "*"
-    assert len(upstream_hits(panel.fake)) == 1
+    (hit,) = upstream_hits(panel.fake)
+    _, _, received, received_body = hit
+    assert received_body == body
+    for name, value in sent.items():
+        assert received[name.lower()] == value
+    assert "origin" not in received and "cookie" not in received and "sec-fetch-site" not in received
+
+
+def test_options_without_origin_goes_upstream(panel):
+    response = panel.options(PATH, headers={"Access-Control-Request-Method": "POST"})
+    assert response.status_code == 200
+    assert [row[0] for row in panel.fake.requests] == ["OPTIONS"]
+
+
+def test_allowed_origin_preflight_is_answered_by_the_panel(panel):
+    request = {"Origin": "http://panel.test:11435", "Access-Control-Request-Method": "POST",
+               "Access-Control-Request-Headers": "content-type, authorization, x-custom"}
+    response = panel.options(PATH, headers=request)
+    assert response.status_code == 204
+    assert not panel.fake.requests
+    headers = response.headers
+    assert headers["access-control-allow-origin"] == "http://panel.test:11435"
+    assert "POST" in headers["access-control-allow-methods"]
+    assert headers["access-control-allow-headers"] == "content-type, authorization, x-custom"
+    assert int(headers["access-control-max-age"]) > 0
+    assert "origin" in headers["vary"].lower()
+
+
+def test_preflight_of_a_listed_origin_and_of_a_foreign_one(panel, monkeypatch):
+    monkeypatch.setattr(panel.module, "ALLOWED_ORIGINS", {"https://tools.example"})
+    ask = {"Access-Control-Request-Method": "POST", "Access-Control-Request-Headers": "content-type"}
+    ok = panel.options(PATH, headers={**ask, "Origin": "https://tools.example"})
+    assert ok.status_code == 204 and ok.headers["access-control-allow-origin"] == "https://tools.example"
+    assert panel.options(PATH, headers={**ask, "Origin": "https://evil.example"}).status_code == 403
+    assert not panel.fake.requests
+
+
+def test_preflight_does_not_echo_junk_headers(panel):
+    response = panel.options(PATH, headers={"Origin": "http://panel.test:11435", "Access-Control-Request-Method": "POST",
+                                            "Access-Control-Request-Headers": "ok, bad header{, x-y"})
+    assert response.headers["access-control-allow-headers"] == "ok, x-y"
 
 
 @pytest.mark.parametrize("origin", ["http://panel.test:11435", "http://localhost:11435", "http://127.0.0.1:3000",
