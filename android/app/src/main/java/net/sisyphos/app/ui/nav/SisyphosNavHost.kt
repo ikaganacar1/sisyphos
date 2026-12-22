@@ -15,6 +15,7 @@ import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.key
 import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
@@ -181,7 +182,11 @@ fun SisyphosNavHost(container: AppContainer, debugQr: String?) {
                     }
                 }
             }
-            ChatScreen(vm, connection) { nav.popBackStack() }
+            // The entry is reused when a notification opens another chat (launchSingleTop), and with it everything
+            // rememberSaveable holds: keyed by the conversation, one chat's draft and dialogs can never show in another.
+            key(id, shareSerial) {
+                ChatScreen(vm, connection) { nav.popBackStack() }
+            }
         }
     }
 }
