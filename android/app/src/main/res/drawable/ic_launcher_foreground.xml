@@ -1,8 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- The stone on its slope. -->
+<!-- The stone on its slope: the faces of ui/stone/Stone.kt, turned by 20 degrees. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
-    <path android:fillColor="#22221F" android:pathData="M0,92C26,88 48,76 70,66C84,60 96,58 108,57V108H0Z" />
-    <path android:fillColor="#9DA092" android:pathData="M58.5,39.2C65.6,37.6 72.8,42.6 74.3,49.6C75.8,57 71.4,64 64.2,65.6C57,67.2 49.6,63.4 47.8,56C46.1,48.9 51.2,40.8 58.5,39.2Z" />
-    <path android:fillColor="#C3C6B8" android:pathData="M56.6,42.4C61.2,40.4 66.4,42 68.6,45.8C66.2,50.4 61.4,53.2 55.6,53.4C52.4,51.6 51.8,45 56.6,42.4Z" />
+    <path android:fillColor="#1B1B19" android:pathData="M0,92C26,88 48,76 70,66C84,60 96,58 108,57V108H0Z" />
+    <path android:fillColor="#9DA094" android:pathData="M50.68,45.41L52.27,45.15L53.75,45.26L55.12,45.73L56.39,46.55L61.65,50.93L62.74,51.99L63.55,53.18L64.10,54.49L64.38,55.91L65.02,62.33L65.01,63.74L64.70,64.99L64.09,66.10L63.17,67.06L58.54,70.88L57.42,71.65L56.19,72.21L54.85,72.56L53.41,72.70L46.93,72.81L45.51,72.67L44.24,72.20L43.11,71.39L42.13,70.25L38.19,64.59L37.45,63.24L37.06,61.80L37.01,60.27L37.31,58.66L39.36,51.50L39.98,49.99L40.89,48.80L42.09,47.90L43.58,47.31Z" />
+    <path android:fillColor="#B6B9AC" android:pathData="M53.75,45.26L55.12,45.73L56.39,46.55L61.65,50.93L62.74,51.99L63.55,53.18L54.52,54.99Z" />
+    <path android:fillColor="#888A80" android:pathData="M63.55,53.18L64.10,54.49L64.38,55.91L65.02,62.33L65.01,63.74L64.70,64.99L56.96,64.25L54.52,54.99Z" />
+    <path android:fillColor="#686A62" android:pathData="M64.70,64.99L64.09,66.10L63.17,67.06L58.54,70.88L57.42,71.65L56.19,72.21L54.85,72.56L53.41,72.70L46.93,72.81L45.51,72.67L44.24,72.20L46.72,63.95L56.96,64.25Z" />
+    <path android:fillColor="#95988D" android:pathData="M44.24,72.20L43.11,71.39L42.13,70.25L38.19,64.59L37.45,63.24L37.06,61.80L45.49,54.48L46.72,63.95Z" />
+    <path android:fillColor="#C4C7B9" android:pathData="M37.06,61.80L37.01,60.27L37.31,58.66L39.36,51.50L39.98,49.99L40.89,48.80L45.49,54.48Z" />
+    <path android:fillColor="#D2D5C7" android:pathData="M40.89,48.80L42.09,47.90L43.58,47.31L50.68,45.41L52.27,45.15L53.75,45.26L54.52,54.99L45.49,54.48Z" />
+    <path android:fillColor="#ADB0A4" android:pathData="M54.52,54.99L56.96,64.25L46.72,63.95L45.49,54.48Z" />
 </vector>

@@ -2,7 +2,6 @@ package net.sisyphos.app.ui.conversations
 
 import java.time.Duration
 import java.time.Instant
-import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -37,7 +36,7 @@ object TimeLabels {
 
     fun isToday(updatedAt: String, now: Instant, zone: ZoneId): Boolean {
         val then = parse(updatedAt) ?: return false
-        return then.atZone(zone).toLocalDate() == LocalDate.ofInstant(now, zone)
+        return then.atZone(zone).toLocalDate() == now.atZone(zone).toLocalDate()
     }
 
     fun clock(epochMs: Long, zone: ZoneId = ZoneId.systemDefault()): String =

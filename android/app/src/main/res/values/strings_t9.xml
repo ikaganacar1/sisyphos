@@ -36,8 +36,8 @@
     <string name="settings_device_cert">Sertifika</string>
     <string name="settings_device_ca">Sunucu CA özeti</string>
     <string name="settings_device_paired">Eşleştirme: %1$s</string>
-    <string name="settings_endpoint_public">Genel</string>
-    <string name="settings_endpoint_lan">LAN</string>
+    <string name="settings_endpoint_public">İnternet</string>
+    <string name="settings_endpoint_lan">Ev ağı</string>
     <string name="settings_endpoint_active">Etkin</string>
     <string name="settings_endpoint_standby">Yedek</string>
     <string name="settings_endpoint_unset">ayarlı değil</string>
@@ -48,7 +48,7 @@
     <string name="settings_battery_not_exempt">Muaf değil; bağlantı kopabilir</string>
     <string name="settings_battery_action">Muaf tut</string>
     <string name="settings_local_network">Yerel ağ erişimi</string>
-    <string name="settings_local_network_desc">Android 17, evdeki sunucuya LAN üzerinden bağlanmak için izin ister.</string>
+    <string name="settings_local_network_desc">Android 17, evdeki sunucuya ev ağından bağlanmak için izin ister.</string>
     <string name="settings_local_network_granted">İzin verildi</string>
     <string name="settings_local_network_action">İzin ver</string>
     <string name="settings_notifications">Bildirimler</string>

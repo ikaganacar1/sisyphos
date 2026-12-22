@@ -11,9 +11,13 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import net.sisyphos.app.data.ActiveAlert
 import net.sisyphos.app.net.api.AlertLevel
+import net.sisyphos.app.net.api.CardLoad
 import net.sisyphos.app.net.api.EndpointKind
+import net.sisyphos.app.net.api.GpuDto
+import net.sisyphos.app.net.api.LoadHistory
 import net.sisyphos.app.net.api.MonitorSnapshot
 import net.sisyphos.app.net.events.ConnectionState
+import net.sisyphos.app.ui.stone.RIDGE_SAMPLES
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -110,5 +114,39 @@ class ServerViewModelTest {
         assertNull(sampleAgeSeconds("garbage", now))
         assertEquals(4L, lastSeenAgeSeconds(now - 4_500, now))
         assertNull(lastSeenAgeSeconds(null, now))
+    }
+
+    private fun loads(vararg values: MonitorSnapshot): ServerViewModel {
+        val queue = ArrayDeque(values.toList())
+        return ServerViewModel(fetch = { queue.removeFirst() }, alerts = alerts, connection = connection)
+    }
+
+    @Test
+    fun theGatewaysHistoryIsShownAsItCame() = runTest(dispatcher) {
+        val sent = LoadHistory(10.0, listOf(CardLoad(0, List(50) { it.toDouble() }), CardLoad(1, emptyList())))
+        val vm = loads(MonitorSnapshot(sampledAt = "t", gpus = listOf(GpuDto(0, utilPct = 90.0)), load = sent))
+        val collector = launch { vm.state.collect { } }
+        vm.pollOnce()
+        val ui = vm.state.value
+        assertEquals(setOf(0), ui.load.keys) // a card without samples has no mountain
+        assertEquals(RIDGE_SAMPLES, ui.load.getValue(0).size)
+        assertEquals(0.49f, ui.load.getValue(0).last(), 0.001f)
+        assertEquals(10.0, ui.sampleSeconds, 0.0)
+        collector.cancel()
+    }
+
+    @Test
+    fun withoutAHistoryTheScreenRemembersWhatItSaw() = runTest(dispatcher) {
+        val vm = loads(
+            MonitorSnapshot(sampledAt = "t1", gpus = listOf(GpuDto(0, utilPct = 20.0))),
+            MonitorSnapshot(sampledAt = "t2", gpus = listOf(GpuDto(0, utilPct = 140.0))),
+        )
+        val collector = launch { vm.state.collect { } }
+        vm.pollOnce()
+        vm.pollOnce()
+        assertEquals(listOf(0.2f, 1f), vm.state.value.load[0])
+        assertEquals(5.0, vm.state.value.sampleSeconds, 0.0)
+        assertEquals(2, vm.state.value.samples)
+        collector.cancel()
     }
 }

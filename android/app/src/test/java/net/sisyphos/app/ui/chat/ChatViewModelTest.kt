@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
@@ -283,6 +284,13 @@ class ChatViewModelTest {
 
     private fun vm(id: String? = "c1") = ChatViewModel(backend, id) { uri -> PreparedFile(ByteArray(3), "f-$uri.jpg",
         "image/jpeg") }
+
+    @Test
+    fun aConversationBeingOpenedIsLoadingNotEmpty() {
+        Dispatchers.setMain(StandardTestDispatcher()) // nothing has run yet: this is what the first frame shows
+        assertEquals(ChatLoad.LOADING, vm("c1").state.value.load)
+        assertEquals(ChatLoad.LOADED, vm(null).state.value.load)
+    }
 
     @Test
     fun openingLoadsTheConversationAndOnlyAResumedScreenMarksItOpen() {

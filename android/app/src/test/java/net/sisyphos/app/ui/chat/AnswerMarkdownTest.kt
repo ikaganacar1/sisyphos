@@ -1,11 +1,15 @@
 package net.sisyphos.app.ui.chat
 
 import android.app.Application
+import android.content.ClipboardManager
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.performClick
+import androidx.test.core.app.ApplicationProvider
 import net.sisyphos.app.ui.theme.SisyphosTheme
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
@@ -99,5 +103,17 @@ class AnswerMarkdownTest {
         rule.mainClock.autoAdvance = true
         rule.waitForIdle()
         assertEquals(seen.toString(), "end", seen.last()) // no waiting once the answer is complete
+    }
+
+    @Test
+    fun aCodeBlockIsCopiedAsItWasWritten() {
+        rule.setContent { SisyphosTheme { AnswerMarkdown("Şunu çalıştırın:\n\n```bash\nserve \\\n  --size 2\n```\n", immediate = true) } }
+        rule.waitUntil(10_000) { shown("--size 2") > 0 }
+        assertEquals("the language is named", 1, shown("bash"))
+        rule.onNodeWithContentDescription("Kodu kopyala").performClick()
+        rule.waitForIdle()
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val clip = app.getSystemService(ClipboardManager::class.java).primaryClip!!
+        assertEquals("serve \\\n  --size 2", clip.getItemAt(0).text.toString().trimEnd())
     }
 }

@@ -46,8 +46,8 @@
     <string name="pairing_success_body">%1$s artık bu sunucuya bağlanabilir. Anahtar telefondan dışarı çıkmaz.</string>
     <string name="pairing_row_cert">Sertifika</string>
     <string name="pairing_row_cert_value">%1$s tarihine kadar</string>
-    <string name="pairing_row_public">Genel uç</string>
-    <string name="pairing_row_lan">LAN ucu</string>
+    <string name="pairing_row_public">İnternet adresi</string>
+    <string name="pairing_row_lan">Ev ağı adresi</string>
     <string name="pairing_to_chats">Sohbetlere geç</string>
     <string name="pairing_settings_note">Sürekli bağlı kalma ve bildirimler Ayarlar\'dadır.</string>
 

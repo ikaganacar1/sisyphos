@@ -19,6 +19,7 @@ import androidx.compose.runtime.Composable
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
+import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.LaunchedEffect
@@ -55,7 +56,6 @@ import net.sisyphos.app.SharedContent
 import net.sisyphos.app.pairing.EnrollClient
 import net.sisyphos.app.pairing.PairingScreen
 import net.sisyphos.app.pairing.PairingViewModel
-import android.app.Activity
 import androidx.navigation.NavType
 import androidx.navigation.navArgument
 import net.sisyphos.app.debug.DebugSeed
@@ -76,7 +76,7 @@ import net.sisyphos.app.ui.tools.ToolsViewModel
 fun SisyphosNavHost(container: AppContainer, debugQr: String?) {
     val nav = rememberNavController()
     // Decided once: unpairing later sends the user back through this graph's own navigation.
-    val intent = (LocalContext.current as? Activity)?.intent
+    val intent = LocalActivity.current?.intent
     val seeded = remember { DebugSeed.requested(intent) } // always false in release builds
     val start = remember { if (seeded) Routes.MAIN else startRoute(container.isPaired) }
     val connection by container.connectionState.collectAsState()

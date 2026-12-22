@@ -1,5 +1,6 @@
 package net.sisyphos.app.service
 
+import android.annotation.SuppressLint
 import android.app.Notification
 import android.app.Service
 import android.content.Context
@@ -27,6 +28,7 @@ open class SisyphosConnectionService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    @SuppressLint("MissingPermission") // without the permission the notification is not shown; nothing else depends on it
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val container = (application as SisyphosApp).container
         val events = container.events

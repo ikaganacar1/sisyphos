@@ -142,6 +142,7 @@ private fun Rationale(blocked: Boolean, onAllow: () -> Unit, modifier: Modifier)
     }
 }
 
+@androidx.annotation.OptIn(androidx.camera.core.ExperimentalGetImage::class)
 @Composable
 private fun CameraPreview(torch: Boolean, onQr: (String) -> Unit, onError: (String) -> Unit, modifier: Modifier) {
     val context = LocalContext.current

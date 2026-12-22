@@ -125,7 +125,7 @@ private const val PERIOD_MS = 2600
 internal fun climbAt(time: Float): Float = when {
     time < 0.70f -> (time / 0.70f).let { 0.94f * (1 - (1 - it) * (1 - it)) } // slower the higher it gets
     time < 0.76f -> 0.94f
-    else -> ((time - 0.76f) / 0.24f).let { 0.94f * (1 - it * it) } // it slips, and falls faster and faster
+    else -> ((time - 0.76f) / 0.24f).coerceAtMost(1f).let { 0.94f * (1 - it * it) } // it slips, and falls faster and faster
 }
 
 /** "Something is happening": a stone on its way up a small slope. Always next to words that say what. */
