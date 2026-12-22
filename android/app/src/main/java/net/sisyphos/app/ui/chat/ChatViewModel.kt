@@ -459,11 +459,16 @@ class ChatViewModel(
 
     // ---- intents ----
 
-    fun setDraft(text: String) {
+    /**
+     * The field's new text. [pasted]: the clipboard was read for this edit (any length). Without it, one edit that
+     * inserts [PASTE_CHARS] or more characters counts as a paste too (a keyboard's clipboard chip, dictation): what
+     * was inserted is what differs from the old text after the common start and end, so replacing a selection counts
+     * even when the text got shorter.
+     */
+    fun setDraft(text: String, pasted: Boolean = false) {
         draft.update {
-            // One edit that adds this much is a paste (typing and suggestions add a few characters).
-            val pasted = text.length - it.text.length >= PASTE_CHARS
-            it.copy(text = text, external = text.isNotEmpty() && (it.external || pasted))
+            val marked = pasted || insertedChars(it.text, text) >= PASTE_CHARS
+            it.copy(text = text, external = text.isNotEmpty() && (it.external || marked))
         }
         schedulePersist()
     }
@@ -844,7 +849,17 @@ class ChatViewModel(
         const val MAX_ATTACHMENTS = 4
 
         /** One edit that adds this many characters or more is taken for a paste. */
-        const val PASTE_CHARS = 80
+        const val PASTE_CHARS = 40
+
+        /** How many characters of [new] were inserted into [old]: the middle part that is neither start nor end. */
+        internal fun insertedChars(old: String, new: String): Int {
+            val limit = minOf(old.length, new.length)
+            var start = 0
+            while (start < limit && old[start] == new[start]) start++
+            var end = 0
+            while (end < limit - start && old[old.length - 1 - end] == new[new.length - 1 - end]) end++
+            return new.length - start - end
+        }
 
         /** The field is written to the store this long after the last change. */
         const val PERSIST_DEBOUNCE_MS = 500L

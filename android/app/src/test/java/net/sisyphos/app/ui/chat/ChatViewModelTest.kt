@@ -799,8 +799,8 @@ class ChatViewModelTest {
     @Test
     fun sharedTextAndALargePasteMarkTheSendAsExternalUntilTheDraftIsEmptied() {
         val vm = vm()
-        vm.setDraft("a".repeat(79))
-        vm.setDraft("a".repeat(79 + 79)) // two edits of 79: typing
+        vm.setDraft("a".repeat(39))
+        vm.setDraft("a".repeat(39 + 39)) // two edits of 39: typing
         vm.send()
         assertEquals(listOf(false), backend.sentExternal)
         backend.rows.value = emptyList()
@@ -817,6 +817,36 @@ class ChatViewModelTest {
         vm.appendDraft("paylaşılan")
         vm.send()
         assertEquals(true, backend.sentExternal.last())
+    }
+
+    @Test
+    fun whatWasInsertedInOneEditCountsNotTheNetGrowth() {
+        val vm = vm()
+        vm.setDraft("x".repeat(100))
+        vm.setDraft("y".repeat(45)) // a long selection replaced by 45 other characters: shorter, but pasted
+        vm.send()
+        assertEquals(listOf(true), backend.sentExternal)
+        backend.rows.value = emptyList()
+        vm.setDraft("")
+        vm.setDraft("k".repeat(39)) // below the limit
+        vm.setDraft("k".repeat(39) + "z") // one more typed character
+        vm.send()
+        assertEquals(false, backend.sentExternal.last())
+        backend.rows.value = emptyList()
+        vm.setDraft("")
+        vm.setDraft("ab")
+        vm.setDraft("ab" + "c".repeat(40)) // exactly 40 added at the end
+        vm.send()
+        assertEquals(true, backend.sentExternal.last())
+    }
+
+    @Test
+    fun aClipboardPasteOfAnyLengthMarksTheMessageExternal() {
+        val vm = vm()
+        vm.setDraft("merhaba ")
+        vm.setDraft("merhaba kısa", pasted = true)
+        vm.send()
+        assertEquals(listOf(true), backend.sentExternal)
     }
 
     @Test

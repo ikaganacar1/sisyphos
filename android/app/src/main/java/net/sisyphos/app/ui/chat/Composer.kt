@@ -34,6 +34,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.Clipboard
+import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -54,11 +59,14 @@ import net.sisyphos.app.R
 import net.sisyphos.app.ui.components.MiniSpinner
 import net.sisyphos.app.ui.components.Tones
 
+/** An edit this soon after the clipboard was read is the paste. */
+private const val PASTE_WINDOW_NS = 1_500_000_000L
+
 /** The message composer (mockups 3 and 4): text field, then attach, web toggle and send or stop. */
 @Composable
 fun Composer(
     state: ChatUiState,
-    onDraft: (String) -> Unit,
+    onDraft: (String, Boolean) -> Unit,
     onSend: () -> Unit,
     onStop: () -> Unit,
     onToggleWeb: () -> Unit,
@@ -69,6 +77,18 @@ fun Composer(
     // The field keeps its own text so typing never waits for the ViewModel. A draft the ViewModel replaced
     // (cleared on send, restored after a failed send, text shared from another app) bumps draftVersion.
     var text by rememberSaveable { mutableStateOf(state.draft) }
+    // Whatever the field reads from the clipboard is a paste, of any length: the clipboard it uses reports the read, and
+    // the edit that follows within a moment is marked. (The toolbar also reads it to decide whether to offer "Yapıştır";
+    // marking a character typed right after that is the safe side.)
+    val clipboard = LocalClipboard.current
+    val lastRead = remember { longArrayOf(0L) }
+    val watched = remember(clipboard) {
+        object : Clipboard {
+            override val nativeClipboard get() = clipboard.nativeClipboard
+            override suspend fun getClipEntry(): ClipEntry? = clipboard.getClipEntry().also { lastRead[0] = System.nanoTime() }
+            override suspend fun setClipEntry(clipEntry: ClipEntry?) = clipboard.setClipEntry(clipEntry)
+        }
+    }
     LaunchedEffect(state.draftVersion) {
         if (state.draftVersion > 0) text = state.draft
     }
@@ -95,11 +115,14 @@ fun Composer(
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             contentAlignment = Alignment.CenterStart,
         ) {
+            CompositionLocalProvider(LocalClipboard provides watched) {
             BasicTextField(
                 value = text,
                 onValueChange = {
                     text = it
-                    onDraft(it)
+                    val pasted = lastRead[0] != 0L && System.nanoTime() - lastRead[0] < PASTE_WINDOW_NS
+                    lastRead[0] = 0L
+                    onDraft(it, pasted)
                 },
                 modifier = Modifier.fillMaxWidth(),
                 textStyle = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp, color = Tones.BodyText),
@@ -116,6 +139,7 @@ fun Composer(
                     inner()
                 },
             )
+            }
         }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             IconButton(onClick = onAttach, modifier = Modifier.size(44.dp)) {
@@ -131,7 +155,7 @@ fun Composer(
             } else {
                 RoundButton(
                     onClick = {
-                        onDraft(text)
+                        onDraft(text, false)
                         onSend()
                     },
                     enabled = text.isNotBlank() && !state.running && state.attachments.none { it.uploading },
