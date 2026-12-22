@@ -6,14 +6,12 @@ import math
 import shutil
 import time
 
+from .limits import DISK_LOW_BYTES, DISK_RESOLVE_BYTES, HOT_CELSIUS
 from .store import utcnow
 from .upstream import UpstreamError
 
 LOG = logging.getLogger(__name__)
-HOT_CELSIUS = 85.0
 HOLD_SECONDS = 60.0
-DISK_LOW_BYTES = 20 * 1024 ** 3
-DISK_RESOLVE_BYTES = 22 * 1024 ** 3
 IDLE_STATES = {"unloaded", "stopped", "unknown"}
 
 
