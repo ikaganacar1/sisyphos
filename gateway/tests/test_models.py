@@ -62,6 +62,13 @@ def test_choose_switches_to_vision_model_for_images():
     assert catalog.choose("qwen3.8-27b", True) == ("qwen3.8-27b", False)
 
 
+def test_choose_for_a_photo_of_an_earlier_turn():
+    caps = Capabilities(default_text="t", default_vision="v", vision={"v": True})
+    assert ModelCatalog(None, caps).choose("t", False, history_image=True) == ("v", True)
+    blind = Capabilities(default_text="t", default_vision=None, vision={})
+    assert ModelCatalog(None, blind).choose("t", False, history_image=True) == ("t", False)  # never blocks a new text
+
+
 def test_choose_without_vision_model_fails():
     catalog = ModelCatalog(None, Capabilities(default_text="muse-fast", default_vision=None, vision={}))
     with pytest.raises(ApiError) as error:

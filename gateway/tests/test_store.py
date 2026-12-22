@@ -469,6 +469,7 @@ def test_purge_deleted_conversations_blanks_text_and_drops_run_events_after_the_
     for message in (user, answer):
         row = store.get_message(message["id"])
         assert row["text"] == "" and row["sources"] == []
+    assert store._one("SELECT title FROM conversations WHERE id = ?", (gone["id"],))["title"] == ""
     kept = store.get_message(user["id"])  # the row stays: a replayed client_msg_id still finds its ids
     assert kept["client_msg_id"] == "cid-gone-0001" and kept["request_hash"] == "h"
     assert store.run_for_user_message(user["id"])["id"] == run["id"]
@@ -480,6 +481,18 @@ def test_purge_deleted_conversations_blanks_text_and_drops_run_events_after_the_
         assert store.get_message(message["id"])["text"] == text
     assert store.get_message(fresh_answer["id"])["sources"] and store.get_message(live_answer["id"])["sources"]
     assert event_types(store).count("run.delta") == 2 and event_types(store).count("conversation.updated") == 3
+
+
+def test_purge_does_not_scan_the_event_log_when_nothing_is_due(store):
+    """It runs on the event loop every hour; a scan per deleted conversation froze the gateway for a minute."""
+    gone, *_ = seed_conversation(store, "gone")
+    store.delete_conversation(gone["id"])
+    store.purge_deleted_conversations("9999-01-01T00:00:00.000Z")
+    statements = []
+    store._conn.set_trace_callback(statements.append)
+    assert store.purge_deleted_conversations("9999-01-01T00:00:00.000Z") == 0
+    store._conn.set_trace_callback(None)
+    assert not any("events" in statement for statement in statements)
 
 
 def test_purge_never_touches_a_conversation_that_is_not_deleted(store):

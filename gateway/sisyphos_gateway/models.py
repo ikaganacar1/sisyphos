@@ -134,11 +134,14 @@ class ModelCatalog:
     async def exists(self, name: str) -> bool:
         return any(m["name"] == name and not m["embeddings"] for m in await self._upstream.config_models())
 
-    def choose(self, requested: str | None, has_image: bool) -> tuple[str, bool]:
-        """Model for a message, and whether it was switched to see an attached photo."""
+    def choose(self, requested: str | None, has_image: bool, history_image: bool = False) -> tuple[str, bool]:
+        """Model for a message, and whether it was switched to see a photo: one attached to the message, or one of the
+        last turns (`history_image`). Without a vision model only an attached photo is refused; an old one is dropped."""
         model = requested or self.capabilities.default_text
-        if has_image and model not in self.capabilities.vision:
+        if (has_image or history_image) and model not in self.capabilities.vision:
             if not self.capabilities.default_vision:
+                if not has_image:
+                    return model, False
                 raise ApiError(422, "no_vision_model", "Fotoğrafları anlayabilen bir model tanımlı değil.")
             return self.capabilities.default_vision, True
         return model, False

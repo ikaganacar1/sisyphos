@@ -228,17 +228,17 @@ class Clock:
 
 def test_the_soft_limit_stops_between_pages_and_marks_truncated():
     clock = Clock()
-    reader_ = SimpleNamespace(pages=[FakePage(f"sayfa {n}", clock, cost=8.0) for n in range(10)])
+    reader_ = SimpleNamespace(pages=[FakePage(f"sayfa {n}", clock, cost=6.0) for n in range(10)])
     result = extract_module.read_upload_pdf(reader_, clock)
     assert result["pages"] == 10 and result["truncated"] is True and result["no_text"] is False
-    assert result["text"] == "sayfa 0\n\nsayfa 1\n\nsayfa 2"  # 8 s a page: the 20 s deadline passes after page 3
+    assert result["text"] == "sayfa 0\n\nsayfa 1\n\nsayfa 2"  # 6 s a page: the 15 s deadline passes after page 3
     fast = extract_module.read_upload_pdf(SimpleNamespace(pages=[FakePage("a"), FakePage("b")]), clock)
     assert fast == {"title": None, "published": None, "pages": 2, "text": "a\n\nb", "truncated": False,
                     "no_text": False}
 
 
 def test_the_child_gets_a_longer_cpu_limit_for_uploads_only():
-    assert extract_module.cpu_limit(extract_module.KIND_UPLOAD_PDF) == 30
+    assert extract_module.cpu_limit(extract_module.KIND_UPLOAD_PDF) == 22
     for kind in ("pdf", "html", "text", "selftest-sleep"):
         assert extract_module.cpu_limit(kind) == 10
     calls = []
@@ -252,7 +252,7 @@ def test_the_child_gets_a_longer_cpu_limit_for_uploads_only():
         extract_module.main([extract_module.KIND_UPLOAD_PDF, ""])
     finally:
         monkeypatched.undo()
-    assert (resource.RLIMIT_CPU, (30, 30)) in calls
+    assert (resource.RLIMIT_CPU, (22, 22)) in calls
 
 
 def test_pdf_children_run_at_most_two_at_once_and_may_return_a_big_result(monkeypatch):

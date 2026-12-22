@@ -107,7 +107,7 @@ class RunManager:
         seen = answered_turns(self._store.list_messages(conversation["id"], limit=HISTORY_LIMIT))
         chosen, switched = self._catalog.choose(
             model or conversation["model"],
-            any(u["kind"] == "image" for u in uploads) or bool(self._image_turns(seen)))
+            any(u["kind"] == "image" for u in uploads), bool(self._image_turns(seen)))
         title = title_from(text) if conversation["title"] == DEFAULT_TITLE else None
         try:
             with self._store.transaction():

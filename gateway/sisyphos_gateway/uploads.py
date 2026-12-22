@@ -16,7 +16,9 @@ MAX_TEXT_CHARS = 40_000
 MAX_IMAGE_EDGE = 2048
 MAX_IMAGE_PIXELS = 40_000_000
 PDF_KIND = KIND_UPLOAD_PDF
-PDF_TIMEOUT_SECONDS = 30.0  # the child checks its own 20 s between pages; this is the kill for a page that never ends
+# The child checks its own 15 s between pages; this is the kill for a page that never ends. The phone gives up after 30 s
+# without an answer, so both stay below that.
+PDF_TIMEOUT_SECONDS = 22.0
 PDF_MAX_OUTPUT = MAX_TEXT_CHARS * 12 + 4096  # `ensure_ascii` JSON: a surrogate pair takes 12 bytes
 PDF_SLOTS = 2  # children at once
 TEXT_EXTENSIONS = (".txt", ".md", ".markdown", ".csv", ".log", ".json")
