@@ -455,6 +455,53 @@ class ProposalCoordinatorTest {
     }
 
     @Test
+    fun anAutoApprovalDoesNotSurviveAPolicyChangeToAsk() = runTest {
+        seed("P1", "device.status", "approved", run = "R1")
+        daos.journal.rows.value = daos.journal.rows.value + ("P1" to row().copy(decision = "auto"))
+        settings = settings + ("device.status" to ToolSetting(true, Policy.ASK))
+        coordinator().resume()
+        advanceUntilIdle()
+        assertEquals(0, probe.reads)
+        assertEquals(JournalState.DENIED.wire, row().state)
+        assertEquals("denied", api.posted.single().second.status)
+    }
+
+    @Test
+    fun anAutoApprovalDoesNotSurviveNewTaint() = runTest {
+        seed("P1", "device.status", "approved", run = "R1")
+        daos.journal.rows.value = daos.journal.rows.value + ("P1" to row().copy(decision = "auto"))
+        tainted = true
+        coordinator().resume()
+        advanceUntilIdle()
+        assertEquals(0, probe.reads)
+        assertEquals(JournalState.DENIED.wire, row().state)
+    }
+
+    @Test
+    fun anExecutingAutoRowWhosePolicyBecameAskIsUncertain() = runTest {
+        seed("P1", "device.status", "executing", run = "R1")
+        daos.journal.rows.value = daos.journal.rows.value + ("P1" to row().copy(decision = "auto"))
+        settings = settings + ("device.status" to ToolSetting(true, Policy.ASK))
+        coordinator().resume()
+        advanceUntilIdle()
+        assertEquals(0, probe.reads)
+        assertEquals(JournalState.UNCERTAIN.wire, row().state)
+    }
+
+    @Test
+    fun anOwnerApprovedRowStillRunsWhenThePolicyIsAsk() = runTest {
+        settings = settings + ("device.status" to ToolSetting(true, Policy.ASK))
+        val c = coordinator()
+        c.receive(proposal())
+        advanceUntilIdle()
+        tainted = true // an ask row was settled by the owner; taint alone does not undo that
+        c.approve("P1")
+        advanceUntilIdle()
+        assertEquals(JournalState.REPORTED.wire, row().state)
+        assertEquals(1, probe.reads)
+    }
+
+    @Test
     fun anExecutingReadOnlyToolTheGatewayNoLongerWaitsForIsUncertain() = runTest {
         seed("P1", "device.status", "executing", run = "R1")
         api.notPending += "P1"

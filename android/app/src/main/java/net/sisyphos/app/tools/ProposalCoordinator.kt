@@ -214,11 +214,23 @@ class ProposalCoordinator(
         }
     }
 
-    /** The policy as it is now: only a `Deny` matters here, the owner's own approval already settled "ask". */
-    private suspend fun recheckPolicy(row: JournalEntity, spec: ToolSpec): Decision.Deny? =
-        PolicyEngine.decide(
-            spec = spec, setting = settings()[row.tool], hasPermissions = permitted(spec), tainted = false,
-        ) as? Decision.Deny
+    /**
+     * The policy as it is now, as the status to refuse with, or null when the row may still run. A row the owner
+     * approved on a card only has to be "not Deny"; a row that was approved automatically also has to be still Auto
+     * (the owner may have switched the tool to "Sor", or new taint may have appeared).
+     */
+    private suspend fun refusedByPolicy(row: JournalEntity, spec: ToolSpec): String? {
+        val auto = row.decision == DECISION_AUTO
+        val decision = PolicyEngine.decide(
+            spec = spec, setting = settings()[row.tool], hasPermissions = permitted(spec),
+            tainted = auto && taint(row.conversationId),
+        )
+        return when {
+            decision is Decision.Deny -> decision.status
+            auto && decision != Decision.Auto -> PolicyEngine.DENIED
+            else -> null
+        }
+    }
 
     /** What [authorize] found right before a tool would run. */
     private sealed interface Auth {
@@ -243,7 +255,7 @@ class ProposalCoordinator(
         }
         if (clock() > row.deadlineAt) return Auth.Late
         // A tool switched off (or its permission revoked) since the decision is never run, whoever approved it.
-        recheckPolicy(row, spec)?.let { return Auth.Refused(it.status) }
+        refusedByPolicy(row, spec)?.let { return Auth.Refused(it) }
         if (clock() > row.deadlineAt) return Auth.Late // the policy lookups may have used up the window
         return Auth.Ok
     }
