@@ -21,7 +21,14 @@ http {
 
     log_format edge '$time_iso8601 $remote_addr "$request" $status $body_bytes_sent $request_time '
                     'verify=$ssl_client_verify';
-    access_log @LOG_DIR@/access.log edge;
+    # Without a verified certificate nginx still logs the request line, and the client chooses its size (8 KB per
+    # request, on a port that anyone can reach). Those requests get a short line with nothing the client wrote;
+    # verified devices keep the full line.
+    log_format edge_short '$time_iso8601 $remote_addr $status $request_time verify=$ssl_client_verify';
+    map $ssl_client_verify $log_full { default 0; SUCCESS 1; }
+    map $ssl_client_verify $log_short { default 1; SUCCESS 0; }
+    access_log @LOG_DIR@/access.log edge if=$log_full;
+    access_log @LOG_DIR@/access.log edge_short if=$log_short;
 
     limit_req_zone $binary_remote_addr zone=api:1m rate=20r/s;
     limit_req_zone $binary_remote_addr zone=ws:1m rate=1r/s;
