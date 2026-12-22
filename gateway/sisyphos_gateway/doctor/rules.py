@@ -20,6 +20,7 @@ RESTARTS = 3
 DRIVER_ERRORS = 10
 BACKUP_HOURS = 3 * 24
 BACKUP_UNIT = "sisyphos-backup.service"  # when it fails, the finding about the backup says more
+SPEECH_UNIT = "sisyphos-speech.service"
 BUSY_CPU_HOURS = 1.0
 # Xids whose immediate action in NVIDIA's catalogue (read 2026-12-22) is RESTART_APP or IGNORE, and 45 and 109, which have
 # their own such steps. Left out: 92, 121, 157 and 176 (go to support) and 94 (a memory error). All others are about the
@@ -110,8 +111,10 @@ def _processes(facts) -> list[Finding]:
 
 
 def _services(facts) -> list[Finding]:
-    found = [Finding(f"service_failed:{unit}", "warning", f"{unit} çalışmıyor", "systemd servisi `failed` gösteriyor.",
-                     "Servisin son hatalarına bak, nedenini anlamadan yeniden başlatma.")
+    found = [Finding(f"service_failed:{unit}", "warning", "Ses servisi çöktü" if unit == SPEECH_UNIT else f"{unit} çalışmıyor",
+                     "systemd servisi `failed` gösteriyor.",
+                     "Yeniden başlatmak yeter; sık olursa servisin günlüğüne bak." if unit == SPEECH_UNIT
+                     else "Servisin son hatalarına bak, nedenini anlamadan yeniden başlatma.")
              for unit in facts.get("failed_units") or ()
              if unit not in (facts.get("own_units") or {}) and unit != BACKUP_UNIT]
     found += [Finding(f"own_service:{unit}", "critical", f"Sisyphos servisi çalışmıyor: {unit}", f"Durumu: {state}.",

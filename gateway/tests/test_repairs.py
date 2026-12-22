@@ -149,6 +149,12 @@ def test_every_remedy_belongs_to_a_finding_the_rules_can_make():
     assert set(repair.REMEDIES) <= {finding["id"] for finding in rules.judge(facts)}
 
 
+def test_the_advice_does_not_warn_against_the_repair_beside_it():
+    advice = {finding["id"]: finding["advice"] for finding in rules.judge({"failed_units": ["sisyphos-speech.service", "cups.service"]})}
+    assert "nedenini anlamadan" in advice["service_failed:cups.service"]
+    assert "Yeniden başlatmak yeter" in advice["service_failed:sisyphos-speech.service"]
+
+
 def test_the_units_the_rule_the_installer_and_the_code_name_the_same_repairs():
     rule = (ROOT / "deploy/polkit/50-sisyphos-repair.rules").read_text()
     script = (ROOT / "deploy/install-gateway.sh").read_text()
