@@ -2,6 +2,7 @@ import os
 import pty
 import re
 import shlex
+import sqlite3
 import shutil
 import subprocess
 import time
@@ -425,20 +426,22 @@ T="$FAKE_T"; mkdir -p "$T"
 PREFIX="$T/opt"; ETC="$T/etc"; STATE="$T/state"; UNIT_DIR="$T/units"; LOGROTATE_FILE="$T/logrotate/sisyphos-edge"
 PAIR_LINK="$T/pair"; SOCKET="$T/gateway.sock"; SRC="$T/src"; PROBE_SECONDS=1; PROBE_SLEEP=0
 sleep() { :; }
+as_service() { "$@"; }  # the real one is `runuser -u sisyphos --`, which needs root
+[[ -n ${REAL_RECONCILE:-} ]] || { reconcile_devices() { return 0; }; list_devices_of() { echo "(stub)"; }; }
 systemctl() {  # gw-state / edge-state: what `show -p ActiveState` says; gw-dead: the started gateway never answers
     echo "systemctl $*" >> "$T/calls"
     local unit=${@: -1}
     case $1 in
     show) if [[ $unit == sisyphos-edge ]]; then cat "$T/edge-state" 2>/dev/null || echo inactive
           else cat "$T/gw-state" 2>/dev/null || echo inactive; fi ;;
-    stop) echo inactive > "$T/gw-state"; echo "+flushed" >> "$STATE/gateway.sqlite" ;;
+    stop) echo inactive > "$T/gw-state"; [[ -e $T/no-flush ]] || echo "+flushed" >> "$STATE/gateway.sqlite" ;;
     restart)
         if [[ $2 == sisyphos-edge ]]; then  # a unit with the broken sandbox does not start
             if grep -q broken-sandbox "$UNIT_DIR/sisyphos-edge.service"; then echo failed > "$T/edge-state"
             else echo active > "$T/edge-state"; fi
         else
             echo active > "$T/gw-state"  # the new release migrates the database; the old one leaves it alone
-            [[ $(readlink "$PREFIX/current") == "releases/$SHA_NEW" ]] && echo "+schema2" >> "$STATE/gateway.sqlite"
+            [[ -e $T/no-flush ]] || { [[ $(readlink "$PREFIX/current") == "releases/$SHA_NEW" ]] && echo "+schema2" >> "$STATE/gateway.sqlite"; }
         fi ;;
     is-active) [[ $(cat "$T/edge-state" 2>/dev/null) == active ]] ;;
     esac
@@ -468,7 +471,7 @@ setup() {  # an installed old release with a database, units and config
     echo new-gw > "$SRC/deploy/systemd/sisyphos-gateway.service"
     echo new-edge > "$SRC/deploy/systemd/sisyphos-edge.service"
     echo new-rot > "$SRC/deploy/logrotate/sisyphos-edge"
-    echo schema1 > "$STATE/gateway.sqlite"; chmod 0600 "$STATE/gateway.sqlite"
+    [[ -e $STATE/gateway.sqlite ]] || { echo schema1 > "$STATE/gateway.sqlite"; chmod 0600 "$STATE/gateway.sqlite"; }
     mkdir -p "$PREFIX/releases/$SHA_NEW"; touch "$PREFIX/releases/$SHA_NEW/.complete"
 }
 '''
@@ -1178,3 +1181,140 @@ def test_the_probe_before_the_stop_is_as_strict_as_the_probe_after_the_start(tmp
     result, root = gateway(tmp_path, body)
     assert (root / "opt" / "rollback" / "release").read_text() == "releases/older\n"
     assert "not known to have worked" in result.stderr
+
+
+# ---- --rollback must not authorize a phone that was revoked after the snapshot ----
+
+DEVICE_COLUMNS = ("id", "name", "cert_sha256", "serial", "created_at", "last_seen_at", "revoked_at")
+
+
+def make_db(path: Path, schema: int, devices=(), extra_column: bool = False, other_row: bool = False) -> Path:
+    """A real gateway database: created by this branch's store (schema 2); schema 1 is what the live server has."""
+    from sisyphos_gateway.store import Store
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    Store(path).close()
+    conn = sqlite3.connect(path)
+    if schema == 1:
+        conn.execute("DROP TABLE tool_proposals")
+        conn.execute("PRAGMA user_version = 1")
+    if extra_column:
+        conn.execute("ALTER TABLE devices ADD COLUMN push_token TEXT")
+    for device in devices:
+        conn.execute(f"INSERT INTO devices ({', '.join(DEVICE_COLUMNS)}) VALUES (?,?,?,?,?,?,?)", device)
+    if other_row:
+        conn.execute("INSERT INTO conversations (id, title, created_at, updated_at) VALUES ('c1','keep','t','t')")
+    conn.commit()
+    conn.close()
+    return path
+
+
+def dev(name: str, fp: str, revoked: str | None = None, created: str = "2026-12-01T00:00:00Z"):
+    return (f"id-{fp}", name, fp, "1", created, None, revoked)
+
+
+def devices_of(path: Path) -> dict:
+    conn = sqlite3.connect(path)
+    rows = conn.execute("SELECT cert_sha256, name, revoked_at FROM devices").fetchall()
+    conn.close()
+    return {fp: (name, revoked) for fp, name, revoked in rows}
+
+
+def reconcile(tmp_path: Path, current: Path, restored: Path):
+    return gateway(tmp_path, f"reconcile_devices {shlex.quote(str(current))} {shlex.quote(str(restored))}",
+                   REAL_RECONCILE="1")
+
+
+def test_reconcile_carries_a_revocation_made_after_the_snapshot_into_the_restored_database(tmp_path):
+    restored = make_db(tmp_path / "r.sqlite", 1, [dev("telefon", "aa"), dev("tablet", "bb")], other_row=True)
+    current = make_db(tmp_path / "c.sqlite", 2, [dev("telefon", "aa", revoked="2026-12-10T00:00:00Z"), dev("tablet", "bb")])
+    result, _ = reconcile(tmp_path, current, restored)
+    assert result.returncode == 0, result.stderr
+    assert devices_of(restored) == {"aa": ("telefon", "2026-12-10T00:00:00Z"), "bb": ("tablet", None)}
+    conn = sqlite3.connect(restored)  # only the devices table was touched, the schema version stays
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 1
+    assert conn.execute("SELECT title FROM conversations").fetchall() == [("keep",)]
+
+
+def test_reconcile_keeps_a_phone_paired_after_the_snapshot_working(tmp_path):
+    restored = make_db(tmp_path / "r.sqlite", 1, [dev("telefon", "aa")])
+    current = make_db(tmp_path / "c.sqlite", 2, [dev("telefon", "aa"), dev("yeni", "cc")])
+    result, _ = reconcile(tmp_path, current, restored)
+    assert result.returncode == 0, result.stderr
+    assert devices_of(restored) == {"aa": ("telefon", None), "cc": ("yeni", None)}
+
+
+def test_reconcile_handles_a_phone_revoked_and_paired_again_under_the_same_name(tmp_path):
+    restored = make_db(tmp_path / "r.sqlite", 1, [dev("telefon", "aa")])
+    current = make_db(tmp_path / "c.sqlite", 2, [dev("telefon", "aa", revoked="2026-12-10T00:00:00Z"),
+                                                 dev("telefon", "dd")])
+    result, _ = reconcile(tmp_path, current, restored)
+    assert result.returncode == 0, result.stderr
+    assert devices_of(restored) == {"aa": ("telefon", "2026-12-10T00:00:00Z"), "dd": ("telefon", None)}
+
+
+def test_reconcile_uses_only_the_columns_both_schemas_have(tmp_path):
+    restored = make_db(tmp_path / "r.sqlite", 1, [dev("telefon", "aa")])
+    current = make_db(tmp_path / "c.sqlite", 2, [dev("telefon", "aa", revoked="x"), dev("yeni", "cc")], extra_column=True)
+    result, _ = reconcile(tmp_path, current, restored)
+    assert result.returncode == 0, result.stderr
+    assert devices_of(restored)["aa"][1] == "x" and "cc" in devices_of(restored)
+
+
+def test_reconcile_refuses_an_unreadable_current_database_and_leaves_the_restored_one_alone(tmp_path):
+    restored = make_db(tmp_path / "r.sqlite", 1, [dev("telefon", "aa")])
+    current = tmp_path / "c.sqlite"
+    current.write_bytes(b"this is not a database" * 100)
+    result, _ = reconcile(tmp_path, current, restored)
+    assert result.returncode != 0
+    assert devices_of(restored) == {"aa": ("telefon", None)}
+
+
+def test_reconcile_runs_as_the_service_user_with_an_isolated_system_python():
+    script = SCRIPT.read_text()
+    block = script[script.index("reconcile_devices() {"):script.index("switch_release() {")]
+    assert "as_service /usr/bin/python3 -I -c" in block and "checkout" not in block.replace("never code from the checkout", "")
+    assert script.count("runuser -u sisyphos --") == 1
+
+
+def rollback_tree(tmp_path: Path, current_devices, restored_devices, current_bytes: bytes | None = None):
+    """The bundle's snapshot and the live database as real files; returns the shell body that rolls back."""
+    root = tmp_path / "t"
+    bundle = root / "opt" / "rollback"
+    bundle.mkdir(parents=True)
+    (bundle / "release").write_text(f"releases/{SHA_OLD}\n")
+    (bundle / "database").write_text("present\n")
+    make_db(bundle / "gateway.sqlite", 1, restored_devices)
+    live = root / "state" / "gateway.sqlite"
+    if current_bytes is None:
+        make_db(live, 2, current_devices)
+    else:
+        live.parent.mkdir(parents=True)
+        live.write_bytes(current_bytes)
+    return ('setup; touch "$T/no-flush"; ln -sfn "releases/$SHA_NEW" "$PREFIX/current"; '
+            'echo active > "$T/gw-state"; rollback_release')
+
+
+def test_rollback_does_not_authorize_a_phone_revoked_since_the_upgrade(tmp_path):
+    body = rollback_tree(tmp_path, [dev("telefon", "aa", revoked="2026-12-10T00:00:00Z"), dev("yeni", "cc")],
+                         [dev("telefon", "aa")])
+    result, root = gateway(tmp_path, body, stdin="yes\n", REAL_RECONCILE="1")
+    assert result.returncode == 0, result.stderr
+    assert devices_of(root / "state" / "gateway.sqlite") == {"aa": ("telefon", "2026-12-10T00:00:00Z"), "cc": ("yeni", None)}
+    assert "systemctl restart sisyphos-gateway" in calls(root)
+
+
+def test_rollback_with_an_unreadable_current_database_lists_the_phones_and_asks_again(tmp_path):
+    body = rollback_tree(tmp_path, None, [dev("telefon", "aa"), dev("tablet", "bb", revoked="old")],
+                         current_bytes=b"broken" * 200)
+    result, root = gateway(tmp_path, body, stdin="yes\nno\n", REAL_RECONCILE="1")
+    assert result.returncode != 0
+    assert "telefon" in result.stdout + result.stderr and "tablet" not in (result.stdout + result.stderr).split("authorize")[0]
+    assert "systemctl restart sisyphos-gateway" not in calls(root)  # left stopped
+    assert "sisyphos-pair revoke" in result.stderr and "systemctl start sisyphos-gateway" in result.stderr
+    assert devices_of(root / "state" / "gateway.sqlite")["aa"] == ("telefon", None)  # the restore itself is done
+    sub = tmp_path / "second"
+    body = rollback_tree(sub, None, [dev("telefon", "aa")], current_bytes=b"broken" * 200)
+    result, root = gateway(sub, body, stdin="yes\nauthorize\n", REAL_RECONCILE="1")
+    assert result.returncode == 0, result.stderr
+    assert "systemctl restart sisyphos-gateway" in calls(root)
