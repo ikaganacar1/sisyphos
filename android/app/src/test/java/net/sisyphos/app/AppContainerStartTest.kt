@@ -1,0 +1,74 @@
+package net.sisyphos.app
+
+import android.content.Context
+import androidx.test.core.app.ApplicationProvider
+import kotlinx.coroutines.cancel
+import net.sisyphos.app.net.tls.ChainStore
+import net.sisyphos.app.net.tls.InMemoryKeyProvider
+import net.sisyphos.app.net.tls.TestPki
+import net.sisyphos.app.pairing.QrPayload
+import org.junit.After
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import java.io.File
+
+/** The real container on Robolectric: the start-up order of its properties, and what a wipe mark does to a pairing. */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class AppContainerStartTest {
+    private val context = ApplicationProvider.getApplicationContext<Context>()
+    private val keys = InMemoryKeyProvider()
+    private val started = mutableListOf<AppContainer>()
+    private val prefs get() = context.getSharedPreferences("lifecycle", Context.MODE_PRIVATE)
+    private val chains get() = ChainStore(File(context.filesDir, "pki"))
+
+    @Before
+    fun clean() {
+        File(context.filesDir, "pki").deleteRecursively()
+    }
+
+    @After
+    fun stop() = started.forEach { it.appScope.cancel() }
+
+    private fun start() = AppContainer(context, keys).also { started += it }
+
+    private fun storeChain() {
+        keys.create()
+        val ca = TestPki.ca()
+        chains.save(TestPki.device(ca, keys.publicKey()), ca.cert)
+    }
+
+    private val payload = QrPayload(
+        name = "pixel", publicEndpoint = "example.org:25565", lanEndpoint = "192.0.2.10:25565",
+        enroll = "example.org:25566", token = "t", caSha256 = "a".repeat(64),
+    )
+
+    @Test
+    fun anInterruptedWipeDoesNotCrashAnyStartAndIsFinishedOnce() {
+        storeChain()
+        prefs.edit().putBoolean("wipe_pending", true).commit()
+
+        val first = start() // used to die with a NullPointerException on the not yet built settings
+        assertFalse(prefs.getBoolean("wipe_pending", true))
+        assertFalse(first.isPaired) // the old pairing the wipe belongs to is gone
+        start()
+        assertFalse(prefs.getBoolean("wipe_pending", true))
+    }
+
+    @Test
+    fun aNewPairingFinishesAWipeThatFailedBeforeSoTheNextStartKeepsIt() {
+        val running = start()
+        prefs.edit().putBoolean("wipe_pending", true).commit() // an unpair whose wipe threw
+        storeChain()
+
+        running.onPaired(payload)
+
+        assertFalse(prefs.getBoolean("wipe_pending", true))
+        assertTrue(start().isPaired)
+    }
+}

@@ -73,16 +73,20 @@ sealed interface SharedContent {
  * [conversations], [chat], [models], [monitor] (repositories), [modelsState], [alertsState] (in-memory live
  * state), [connectionState], [settings], [foreground], [pendingConversationId], [paired] and [unpair].
  */
-class AppContainer(context: Context) {
+class AppContainer(context: Context, val keyProvider: KeyProvider = AndroidKeyStoreProvider()) {
     private val appContext = context.applicationContext
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
-    val keyProvider: KeyProvider = AndroidKeyStoreProvider()
     val chainStore = ChainStore(File(appContext.filesDir, "pki"))
 
     /** True when both the device key and the issued chain are in place. */
     val isPaired: Boolean
         get() = chainStore.isPaired() && keyProvider.exists()
+
+    // `settings` and `db` come before `session`: its initializer may run a wipe that reads both, and a property
+    // declared further down would still be null there (the app crashed in onCreate at every start).
+    val settings: Settings by lazy { Settings(appContext.settingsStore) }
+    internal val db: SisyphosDb by lazy { SisyphosDb.open(appContext) }
 
     /**
      * The pairing's background work scope (see [PairingSession]). The wipe runs here, before anything reads Room;
@@ -108,7 +112,6 @@ class AppContainer(context: Context) {
     /** Flips to true when a pairing finishes and to false on [unpair]. */
     val paired: StateFlow<Boolean> = _paired.asStateFlow()
 
-    val settings: Settings by lazy { Settings(appContext.settingsStore) }
     val foreground = ForegroundTracker()
 
     /** A conversation a notification asked to open; the chat UI takes it with `consumePendingConversation()`. */
@@ -183,7 +186,6 @@ class AppContainer(context: Context) {
 
     // ---- data ----
 
-    internal val db: SisyphosDb by lazy { SisyphosDb.open(appContext) }
     private val tx by lazy { RoomTransactionRunner(db) }
 
     val modelsState = ModelsState()
@@ -265,7 +267,7 @@ class AppContainer(context: Context) {
     /** Called by the pairing flow after the chain is stored (off the main thread). */
     fun onPaired(payload: QrPayload) {
         runBlocking {
-            session.awaitIdle()
+            session.awaitCleanSlate()
             settings.setEndpoints(payload.publicEndpoint, payload.lanEndpoint)
             settings.setLastEndpoint(null)
             settings.setDeviceName(payload.name)
