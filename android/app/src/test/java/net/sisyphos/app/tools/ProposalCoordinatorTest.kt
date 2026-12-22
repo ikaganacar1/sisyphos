@@ -80,8 +80,8 @@ class ProposalCoordinatorTest {
     private var showing = false
     private var permitted = true
 
-    private fun TestScope.coordinator() = ProposalCoordinator(
-        journal = daos.journal, history = daos.history, registry = registry, settings = { settings },
+    private fun TestScope.coordinator(journal: net.sisyphos.app.data.db.JournalDao = daos.journal) = ProposalCoordinator(
+        journal = journal, history = daos.history, registry = registry, settings = { settings },
         permitted = { permitted }, taint = { onTaint(); tainted }, api = api, notifier = notifier, isShowing = { showing },
         scope = this, io = StandardTestDispatcher(testScheduler), clock = { now },
     )
@@ -294,6 +294,24 @@ class ProposalCoordinatorTest {
         advanceUntilIdle()
         assertEquals(JournalState.REPORTED.wire, row("P2").state)
         api.gate.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(JournalState.REPORTED.wire, row("P1").state)
+    }
+
+    @Test
+    fun oneBadRowNeitherCrashesNorStopsResumeFromTheOthers() = runTest {
+        seed("BAD", "device.status", "received", receivedAt = now - 10)
+        seed("P1", "device.status", "executing", run = "R1")
+        val flaky = object : net.sisyphos.app.data.db.JournalDao by daos.journal {
+            override suspend fun get(id: String): JournalEntity? =
+                if (id == "BAD") throw IOException("disk") else daos.journal.get(id)
+        }
+        val c = coordinator(flaky)
+        c.resume()
+        c.process("BAD")
+        c.approve("BAD")
+        c.deny("BAD")
+        c.onBackground()
         advanceUntilIdle()
         assertEquals(JournalState.REPORTED.wire, row("P1").state)
     }

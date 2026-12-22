@@ -52,8 +52,22 @@ class ProposalCoordinator(
 ) : ToolEvents {
     private val locks = ConcurrentHashMap<String, Mutex>()
 
-    private suspend fun <T> locked(proposalId: String, block: suspend () -> T): T =
-        locks.getOrPut(proposalId) { Mutex() }.withLock { block() }
+    /**
+     * One proposal's step under its lock. A failure of that row (a database or DataStore error, a bad state string)
+     * ends only that step: it neither crashes the app from a `scope.launch` nor stops the loop over the other rows.
+     */
+    private suspend fun locked(proposalId: String, block: suspend () -> Unit) =
+        guarded { locks.getOrPut(proposalId) { Mutex() }.withLock { block() } }
+
+    private suspend fun guarded(block: suspend () -> Unit) {
+        try {
+            block()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // left as it is: resume() looks at the row again
+        }
+    }
 
     override suspend fun record(data: ToolProposalData, eventTs: String, conversationId: String): Boolean {
         val now = clock()
@@ -93,7 +107,7 @@ class ProposalCoordinator(
     /** At start and on every connect: finish what a restart, a lost answer or an offline phone left open. */
     fun resume() {
         scope.launch {
-            for (row in journal.unfinished()) locked(row.proposalId) { step(row.proposalId) }
+            guarded { for (row in journal.unfinished()) locked(row.proposalId) { step(row.proposalId) } }
         }
     }
 
@@ -126,9 +140,11 @@ class ProposalCoordinator(
     /** The app left the screen: every card still open gets its notification now (T23). */
     fun onBackground() {
         scope.launch {
-            for (row in journal.openCards().first()) {
-                locked(row.proposalId) {
-                    if (!expireIfLate(row)) notifier.show(row.proposalId, row.conversationId)
+            guarded {
+                for (row in journal.openCards().first()) {
+                    locked(row.proposalId) {
+                        if (!expireIfLate(row)) notifier.show(row.proposalId, row.conversationId)
+                    }
                 }
             }
         }
