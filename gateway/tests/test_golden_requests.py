@@ -72,3 +72,9 @@ def test_web_requests_are_byte_identical(client, device, fake, ctx, extra):
     rewrite, final = fake.raw_requests[-2:]
     check("web_rewrite", rewrite)
     check("web_final", final)
+
+
+def test_tools_on_a_model_without_tools_is_byte_identical(client, device, fake):
+    conversation = new_conversation(client, device["headers"])
+    post(client, device["headers"], conversation["id"], 0, tools=True)  # conftest caps: no model has tools
+    check("plain_first", fake.raw_requests[-1])

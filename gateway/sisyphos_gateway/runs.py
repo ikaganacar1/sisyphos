@@ -7,13 +7,21 @@ import logging
 import sqlite3
 import time
 import weakref
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from .device_tools import DeviceTools
 from .errors import ApiError
 from .gate import ModelGate
+from .ids import new_id
 from .prompt import Attachment, build_messages, fit_sources, source_budget
-from .store import DEFAULT_TITLE, TERMINAL_RUN_STATES
+from .store import DEFAULT_TITLE, TERMINAL_RUN_STATES, iso
+from .toolcalls import ToolCallAssembler, assistant_echo
+from .toolrun import (LIMIT_EMPTY, NO_TOOL_MODEL, NO_TOOLS_OFFERED, RUNNING_DETAIL, WAITING_DETAIL, Outcome,
+                      ToolBroker, ToolSession, model_content, proposal_view, reason_from, strip_tool_markup,
+                      tool_message, with_final_rule)
+from .tools import REGISTRY, bound_result, clean_result, summarize
 from .upstream import UpstreamError
 
 LOG = logging.getLogger(__name__)
@@ -56,13 +64,15 @@ def answered_turns(messages: list[dict]) -> list[dict]:
 
 
 class RunManager:
-    def __init__(self, *, store, bus, upstream, catalog, settings, search):
+    def __init__(self, *, store, bus, upstream, catalog, settings, search, device_tools=None):
         self._store = store
         self._bus = bus
         self._upstream = upstream
         self._catalog = catalog
         self._settings = settings
         self._search = search
+        self._device_tools = device_tools or DeviceTools()
+        self._broker = ToolBroker()
         self.gate = ModelGate(per_model=2)
         self._tasks: dict[str, tuple[asyncio.Task, str]] = {}  # run id -> (task, conversation id)
         self._conversation_locks: weakref.WeakValueDictionary = weakref.WeakValueDictionary()
@@ -74,6 +84,8 @@ class RunManager:
         return len(self._tasks)
 
     def recover(self) -> None:
+        for proposal in self._store.all_pending_proposals():  # nobody waits for them any more (spec §6)
+            self._settle(proposal, "unavailable")
         for run in self._store.interrupted_runs():
             self._finish(run, "error", *RESTARTED)
 
@@ -141,13 +153,17 @@ class RunManager:
             task.cancel()
         await asyncio.gather(*tasks, *settling, return_exceptions=True)
 
-    def view(self, run: dict) -> dict:
+    def view(self, run: dict, device_id: str | None = None) -> dict:
         message = self._store.get_message(run["assistant_message_id"])
         error = {"code": run["error_code"], "message": run["error_message"]} if run["error_code"] else None
+        mine = device_id is not None and device_id == run["device_id"]  # other devices never see proposals (T5)
+        pending = ([proposal_view(p, run["assistant_message_id"]) for p in self._store.pending_proposals(run["id"])]
+                   if mine else [])
         return {"id": run["id"], "conversation_id": run["conversation_id"], "user_message_id": run["user_message_id"],
                 "assistant_message_id": run["assistant_message_id"], "model": run["model"], "state": run["state"],
                 "stage": run["stage"], "text_so_far": message["text"], "text_length": len(message["text"]),
-                "finish_reason": run["finish_reason"], "sources": message["sources"], "error": error}
+                "finish_reason": run["finish_reason"], "sources": message["sources"], "error": error,
+                "pending_proposals": pending}
 
     @staticmethod
     def _ids(run: dict) -> dict:
@@ -201,28 +217,34 @@ class RunManager:
 
     async def _execute(self, run: dict, switched: bool) -> None:
         progress = {"text": "", "tainted": False, "sensitive": False}
-        watcher = None
-        loading_since = None
+        load = {"since": None, "watcher": None}
 
         def owns_load() -> bool:
             """This run started a cold load and the phone has not been told the model is ready."""
-            return loading_since is not None and not progress.get("ready")
+            return load["since"] is not None and not progress.get("ready")
 
         try:
-            self._status(run, "queued", f"Fotoğraf için {run['model']} kullanılacak." if switched else "")
+            notes = [f"Fotoğraf için {run['model']} kullanılacak."] if switched else []
+            session = self._open_session(run, notes)
+            self._status(run, "queued", " ".join(notes))
             lock = self._conversation_locks.setdefault(run["conversation_id"], asyncio.Lock())
-            async with lock, self.gate.slot(run["model"]):
-                if await self._model_state(run["model"]) not in ("ready", "unknown"):
-                    loading_since = time.time()
-                    self._status(run, "loading_model", "Model yükleniyor.")
-                    self._model_state_event(run["model"], "loading")
-                    watcher = asyncio.create_task(self._catalog.watch_loading(self._bus, run["model"], loading_since))
-                    watcher.add_done_callback(self._watcher_done)
-                messages = await self._first_prompt(run, progress)
-                info = await self._generate(run, messages, progress, watcher)
-            if not progress["text"].strip():
+            async with lock:  # held for the whole run, also while the phone decides (§11.6)
+                async with self.gate.slot(run["model"]):
+                    watcher = await self._prepare_model(run, load, progress)
+                    messages = await self._first_prompt(run, progress, session)
+                    info = await self._generate(run, messages, progress, watcher, session)
+                while info["tool_calls"]:
+                    # waiting_tool: the gate is free for other runs while the phone answers (§11.6)
+                    messages = messages + await self._tool_turn(run, session, info, progress)
+                    async with self.gate.slot(run["model"]):
+                        watcher = await self._prepare_model(run, load, progress)
+                        info = await self._generate(run, messages, progress, watcher, session)
+            answer = self._answer(progress, session)
+            if not answer.strip():
+                if info.get("dropped") or (session is not None and info.get("final")):
+                    raise UpstreamError("empty_completion", LIMIT_EMPTY)
                 raise UpstreamError("empty_completion", EMPTY_AFTER_REASONING if info["reasoning"] else EMPTY)
-            self._finish(run, "done", text=progress["text"], usage=info["usage"],
+            self._finish(run, "done", text=answer, usage=info["usage"],
                          finish_reason=info.get("finish_reason"), **self._marks(progress))
         except asyncio.CancelledError:
             if self._closing:
@@ -235,9 +257,9 @@ class RunManager:
             raise
         except (UpstreamError, ApiError) as exc:
             code = exc.code
-            if (code == "model_error" and loading_since is not None and not progress["text"]
+            if (code == "model_error" and load["since"] is not None and not progress["text"]
                     and not progress.get("ready")
-                    and await self._catalog.load_failed_since(run["model"], loading_since)):
+                    and await self._catalog.load_failed_since(run["model"], load["since"])):
                 code = "model_load_failed"
             if code == "model_load_failed":
                 self._model_state_event(run["model"], "failed", exc.message)
@@ -251,10 +273,44 @@ class RunManager:
             if owns_load():
                 self._start_true_state(run["model"])
         finally:
-            if watcher is not None:
-                watcher.cancel()
+            if load["watcher"] is not None:
+                load["watcher"].cancel()
 
-    async def _first_prompt(self, run: dict, progress: dict) -> list[dict]:
+    def _open_session(self, run: dict, notes: list[str]) -> ToolSession | None:
+        """The run's tools, fixed now (T4); None for a plain run, also when tools were asked for but cannot be had."""
+        if not run["tools"]:
+            return None
+        if not self._catalog.supports_tools(run["model"]):
+            notes.append(NO_TOOL_MODEL)
+            return None
+        session = ToolSession.open(self._device_tools.offered(run["device_id"]))
+        if session is None:
+            notes.append(NO_TOOLS_OFFERED)
+        return session
+
+    @staticmethod
+    def _answer(progress: dict, session: ToolSession | None) -> str:
+        """The text to save. A tool run's answer loses tool markup the model wrote as text (A1); the live deltas stay
+        as they were and `run.done` makes the phone reload the saved text."""
+        return progress["text"] if session is None else strip_tool_markup(progress["text"])
+
+    async def _prepare_model(self, run: dict, load: dict, progress: dict):
+        """Before every model turn, inside the gate: a cold model is announced and watched. The model can be swapped
+        out while the run waits for the phone. Returns this turn's watcher, or None when the model is warm."""
+        if await self._model_state(run["model"]) in ("ready", "unknown"):
+            return None
+        if load["watcher"] is not None:
+            load["watcher"].cancel()
+        load["since"] = time.time()
+        progress["ready"] = False
+        self._status(run, "loading_model", "Model yükleniyor.")
+        self._model_state_event(run["model"], "loading")
+        watcher = asyncio.create_task(self._catalog.watch_loading(self._bus, run["model"], load["since"]))
+        watcher.add_done_callback(self._watcher_done)
+        load["watcher"] = watcher
+        return watcher
+
+    async def _first_prompt(self, run: dict, progress: dict, session: ToolSession | None = None) -> list[dict]:
         """History, web sources and attachments of the run's first model turn. Also settles the run's taint (T12)
         and sensitive origin (T13) from what enters the context."""
         user = self._store.get_message(run["user_message_id"])
@@ -267,7 +323,7 @@ class RunManager:
         attachments = [self._attachment(upload_id) for upload_id in user["attachments"]]
         if sources:
             sources = fit_sources(sources, source_budget(user["text"], attachments))
-        messages = build_messages(history, user["text"], attachments, sources)
+        messages = build_messages(history, user["text"], attachments, sources, tools=session is not None)
         if sources:  # only what the model sees, and only once the prompt could be built
             self._publish_sources(run, sources)
         return messages
@@ -335,21 +391,38 @@ class RunManager:
         return Attachment(kind=upload["kind"], name=upload["meta"].get("name", "dosya"), text=upload["text"],
                           image=image)
 
-    async def _generate(self, run: dict, messages: list[dict], progress: dict, watcher) -> dict:
-        """Stream the answer into progress["text"]. Returns the stream info (usage, finish_reason, reasoning).
+    async def _generate(self, run: dict, messages: list[dict], progress: dict, watcher, session=None) -> dict:
+        """Stream one model turn into progress["text"]. Returns the stream info (usage, finish_reason, reasoning) plus
+        `text`, this turn's own text, `tool_calls`, the judged calls of a tool turn ([] otherwise), `final` (the turn
+        was sent without tools, A1) and `dropped` (calls still came back on such a turn and were discarded).
 
-        progress["text"] only ever holds text that was flushed, i.e. saved and published as run.delta.
+        progress["text"] only ever holds text that was flushed, i.e. saved and published as run.delta. The text of
+        a later turn is set off from the earlier text by a blank line.
         """
         limit = self._settings.busy_retry_limit
+        start = len(progress["text"])
+        payload = {"model": run["model"], "messages": messages}
+        final = False
+        if session is not None:
+            final = session.last_turn()
+            payload.update(session.payload())
+            if final:
+                payload["messages"] = with_final_rule(messages)
+            session.turns += 1
         for attempt in range(limit + 1):
-            info, buffer = {}, ""
+            info, buffer, turn_text = {}, "", ""
+            separator = "\n\n" if progress["text"] else ""
+            assembler = ToolCallAssembler() if session is not None else None
+            extra = {"tool_calls": assembler} if assembler is not None else {}  # plain runs: the old call exactly
             if watcher is None:
                 self._status(run, "generating", "")
             last_flush = time.monotonic()
             try:
                 async for piece in self._upstream.chat_stream(
-                        {"model": run["model"], "messages": messages}, info,
-                        on_open=lambda: self._stream_opened(run, progress, watcher)):
+                        payload, info, on_open=lambda: self._stream_opened(run, progress, watcher), **extra):
+                    if not turn_text:
+                        buffer += separator
+                    turn_text += piece
                     buffer += piece
                     now = time.monotonic()
                     if now - last_flush >= FLUSH_SECONDS:
@@ -359,6 +432,9 @@ class RunManager:
                 if buffer:
                     pending, buffer = buffer, ""
                     self._flush(run, progress, pending)
+                calls = assembler.calls(info.get("finish_reason")) if assembler is not None else []
+                info.update(text=turn_text, final=final, dropped=final and bool(calls),
+                            tool_calls=[] if final else calls)
                 return info
             except BaseException as exc:  # includes CancelledError
                 if buffer:
@@ -366,7 +442,7 @@ class RunManager:
                     self._flush(run, progress, pending)  # the phone must see exactly the text that is saved
                 if not isinstance(exc, UpstreamError):
                     raise
-                if exc.code != "upstream_busy" or progress["text"] or attempt == limit:
+                if exc.code != "upstream_busy" or len(progress["text"]) > start or attempt == limit:
                     raise
                 self._status(run, "queued", "Model sunucusu dolu, yeniden denenecek.")
                 await asyncio.sleep(self._settings.busy_retry_seconds)
@@ -418,3 +494,95 @@ class RunManager:
             else:
                 event = self._store.append_event("run.error", {**ids, "code": code, "message": message})
         self._bus.deliver(event)
+
+    async def _tool_turn(self, run: dict, session: ToolSession, info: dict, progress: dict) -> list[dict]:
+        """Propose the calls of one turn in order (§11.6); returns the messages that continue the prompt."""
+        replies = []
+        for call in info["tool_calls"]:
+            spec, problem = session.check(call)
+            if problem is not None:
+                LOG.info("run %s: tool call not proposed: %s", run["id"], problem)
+                replies.append(tool_message(call, model_content(None, problem)))
+                continue
+            session.count(spec, call)
+            outcome = await self._ask_phone(run, session, spec, call, reason_from(info["text"]), progress)
+            if outcome.status == "ok":
+                progress["tainted"] = progress["tainted"] or spec.untrusted
+                progress["sensitive"] = progress["sensitive"] or spec.sensitive
+            replies.append(tool_message(call, model_content(outcome)))
+        return [assistant_echo(info["text"], info["tool_calls"]), *replies]
+
+    async def _ask_phone(self, run, session, spec, call, reason: str, progress: dict) -> Outcome:
+        """One proposal, from the row to its outcome. Exactly one of REST, timeout, cancel or shutdown settles it."""
+        forced = progress["tainted"]
+        decision = session.decision(spec, forced)
+        timeout = self._settings.tool_ask_seconds if decision == "ask" else self._settings.tool_auto_seconds
+        proposal = self._propose(run, spec, call, reason, forced, decision, timeout)
+        if proposal["status"] != "pending":
+            return Outcome(proposal["status"])
+        future = self._broker.register(proposal["id"])  # before any await: no answer can arrive unseen
+        self._status(run, "waiting_tool", WAITING_DETAIL if decision == "ask" else RUNNING_DETAIL)
+        try:
+            return await asyncio.wait_for(asyncio.shield(future), timeout)
+        except TimeoutError:
+            if self._settle(proposal, "timeout"):
+                return Outcome("timeout")
+            return future.result() if future.done() else Outcome("timeout")  # the phone won by a hair
+        except asyncio.CancelledError:
+            self._settle(proposal, "unavailable" if self._closing else "cancelled")
+            raise
+        finally:
+            self._broker.discard(proposal["id"])
+
+    def _propose(self, run, spec, call, reason, forced, decision, timeout) -> dict:
+        """Store the proposal and tell the run's device, in one transaction (§11.5). A device without an open event
+        socket cannot answer: the row is stored `unavailable` and only its tool.resolved is logged (T7)."""
+        now = datetime.now(timezone.utc)
+        proposal = {"id": new_id(), "run_id": run["id"], "conversation_id": run["conversation_id"],
+                    "device_id": run["device_id"], "tool": spec.name, "tool_call_id": call.id,
+                    "args": call.arguments, "risk": spec.risk, "reason": reason, "forced_ask": forced,
+                    "decision": decision, "status": "pending", "created_at": iso(now),
+                    "expires_at": iso(now + timedelta(seconds=timeout))}
+        reachable = self._device_tools.is_connected(run["device_id"])
+        with self._store.transaction():
+            if self._store.get_conversation(run["conversation_id"]) is None:  # deleted meanwhile
+                raise ApiError(404, "conversation_not_found", "Sohbet bulunamadı.")
+            self._store.add_proposal(proposal)
+            if reachable:
+                event = self._store.append_event("tool.proposal", proposal_view(proposal, run["assistant_message_id"]),
+                                                 device_id=run["device_id"])
+            else:
+                proposal["status"] = "unavailable"
+                self._store.resolve_proposal(proposal["id"], status="unavailable", resolved_by="gateway",
+                                             summary="unavailable")
+                event = self._store.append_event("tool.resolved", {"proposal_id": proposal["id"],
+                                                                   "run_id": run["id"], "status": "unavailable"},
+                                                 device_id=run["device_id"])
+        self._bus.deliver(event)
+        return proposal
+
+    def _settle(self, proposal: dict, status: str, by: str = "gateway", summary: str | None = None) -> bool:
+        """Settle a pending proposal once (T8): the row and its tool.resolved in one transaction. False when it was
+        settled already, or scrubbed together with its conversation."""
+        with self._store.transaction():
+            if not self._store.resolve_proposal(proposal["id"], status=status, resolved_by=by,
+                                                summary=summary or status):
+                return False
+            event = self._store.append_event("tool.resolved", {"proposal_id": proposal["id"],
+                                                               "run_id": proposal["run_id"], "status": status},
+                                             device_id=proposal["device_id"])
+        self._bus.deliver(event)
+        return True
+
+    def accept_tool_result(self, proposal: dict, status: str, result) -> None:
+        """POST /runs/{id}/tool-results (T9): the first answer wins and a repeat of it is accepted again."""
+        spec = REGISTRY.get(proposal["tool"])
+        value = bound_result(clean_result(result)) if result is not None else None
+        summary = summarize(status, value, sensitive=bool(spec and spec.sensitive))
+        if self._settle(proposal, status, by="device", summary=summary):
+            self._broker.resolve(proposal["id"], Outcome(status, value))  # raw value: memory only (T11)
+            return
+        current = self._store.get_proposal(proposal["id"])
+        if current is not None and current["resolved_by"] == "device":
+            return
+        raise ApiError(409, "proposal_expired", "Bu öneri artık geçerli değil.")

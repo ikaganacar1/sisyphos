@@ -1,0 +1,149 @@
+"""The tool part of a run (spec §11.6, §11.7, plan P4a Task 6): what the model may call, the proposals it made, and
+the futures the REST handler settles."""
+
+import asyncio
+import json
+import re
+from dataclasses import dataclass, field
+
+from .prompt import FINAL_TOOLS_RULE, _neutralise, _strip_control_tokens
+from .toolcalls import ToolCall
+from .tools import REGISTRY, ToolSpec, by_wire, schemas, valid_arguments
+
+MAX_MODEL_TURNS = 5
+MAX_PROPOSALS = 5
+REASON_CHARS = 300
+WAITING_DETAIL = "Telefonda onay bekleniyor."
+RUNNING_DETAIL = "Telefon aracı çalışıyor."
+NO_TOOL_MODEL = "Bu model telefon araçlarını desteklemiyor; araçsız cevap verilecek."
+NO_TOOLS_OFFERED = "Telefonda açık araç yok; araçsız cevap verilecek."
+LIMIT_EMPTY = "Model araç sınırına ulaştı ve cevap yazmadı."
+
+# Muse writes a call it may not make as text: `to=<name><|message|><atem:function_calls>…</atem:function_calls>`.
+_MUSE_CALL_BLOCK = re.compile(r"<atem:function_calls\s*>.*?(?:</atem:function_calls\s*>|\Z)", re.DOTALL | re.IGNORECASE)
+_MUSE_HEADER = re.compile(r"(?:^|(?<=\n))[ \t]*to=[\w.\-]{1,64}\s*<\|message\|>", re.IGNORECASE)
+
+
+@dataclass(frozen=True)
+class Outcome:
+    status: str  # ok | denied | failed | unsupported | timeout | unavailable | cancelled
+    result: object = None  # the cleaned, bounded result of ok / failed
+
+
+class ToolBroker:
+    """Futures of the proposals runs are waiting on. Only the event loop touches it, so settle and wake-up happen in
+    one step with nothing in between."""
+
+    def __init__(self) -> None:
+        self._waiting: dict[str, asyncio.Future] = {}
+
+    def register(self, proposal_id: str) -> asyncio.Future:
+        future = asyncio.get_running_loop().create_future()
+        self._waiting[proposal_id] = future
+        return future
+
+    def resolve(self, proposal_id: str, outcome: Outcome) -> None:
+        future = self._waiting.get(proposal_id)
+        if future is not None and not future.done():
+            future.set_result(outcome)
+
+    def discard(self, proposal_id: str) -> None:
+        self._waiting.pop(proposal_id, None)
+
+
+@dataclass
+class ToolSession:
+    """What one run may call (fixed at its start, T4) and its two separate budgets (§11.6)."""
+    offered: dict  # protocol name -> OfferedTool, registry tools only
+    tools: list  # the OpenAI `tools` payload
+    turns: int = 0
+    proposals: int = 0
+    seen: set = field(default_factory=set)
+
+    @classmethod
+    def open(cls, offered: dict) -> "ToolSession | None":
+        tools = schemas(offered)
+        if not tools:
+            return None
+        return cls(offered={name: tool for name, tool in offered.items() if name in REGISTRY}, tools=tools)
+
+    def last_turn(self) -> bool:
+        """The next model turn may not call: the last allowed turn, or any turn after the proposal budget (A1)."""
+        return self.turns + 1 >= MAX_MODEL_TURNS or self.proposals >= MAX_PROPOSALS
+
+    def payload(self) -> dict:
+        """Extra keys of the next model turn. The last turn has no `tools` and no `tool_choice` key at all (A1)."""
+        return {} if self.last_turn() else {"tools": self.tools, "tool_choice": "auto"}
+
+    def check(self, call: ToolCall) -> tuple[ToolSpec | None, str | None]:
+        """(spec, why it cannot be proposed). Broken, unknown and invalid calls never run (§11.7)."""
+        if call.error is not None:
+            return None, call.error
+        spec = by_wire(call.name)
+        if spec is None or spec.name not in self.offered:
+            return None, "unknown_tool"
+        if not valid_arguments(spec.parameters, call.arguments):
+            return spec, "invalid_arguments"
+        if self.proposals >= MAX_PROPOSALS:
+            return spec, "limit"
+        if self._key(spec, call) in self.seen:
+            return spec, "duplicate"  # the loop breaker of spec §5
+        return spec, None
+
+    def count(self, spec: ToolSpec, call: ToolCall) -> None:
+        self.proposals += 1
+        self.seen.add(self._key(spec, call))
+
+    def decision(self, spec: ToolSpec, forced: bool) -> str:
+        """auto | ask: what the phone is going to do, so the gateway waits long enough (§11.9)."""
+        if forced or spec.risk == "critical" or self.offered[spec.name].decision == "ask":
+            return "ask"
+        return "auto"
+
+    @staticmethod
+    def _key(spec: ToolSpec, call: ToolCall) -> str:
+        return spec.name + json.dumps(call.arguments, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+def with_final_rule(messages: list[dict]) -> list[dict]:
+    """The messages of the last turn: FINAL_TOOLS_RULE joins the first system message, never a second one (A1)."""
+    first = messages[0]
+    return [{**first, "content": first["content"] + "\n\n" + FINAL_TOOLS_RULE}, *messages[1:]]
+
+
+def strip_tool_markup(text: str) -> str:
+    """A model that was not allowed to call may still write its call as text. Remove it from the saved answer (A1)."""
+    cleaned = _strip_control_tokens(_MUSE_HEADER.sub("", _MUSE_CALL_BLOCK.sub("", text)))
+    return cleaned.strip() if cleaned != text else text
+
+
+def reason_from(text: str) -> str:
+    return _neutralise(" ".join(text.split()))[:REASON_CHARS]
+
+
+def proposal_view(proposal: dict, assistant_message_id: str) -> dict:
+    """`tool.proposal` data and one `pending_proposals` item (spec §3, plus conversation_id, T5)."""
+    return {"proposal_id": proposal["id"], "run_id": proposal["run_id"],
+            "conversation_id": proposal["conversation_id"], "assistant_message_id": assistant_message_id,
+            "tool": proposal["tool"], "args": proposal["args"], "risk": proposal["risk"],
+            "reason": proposal["reason"], "expires_at": proposal["expires_at"], "forced_ask": proposal["forced_ask"]}
+
+
+def model_content(outcome: Outcome | None, error: str | None = None) -> str:
+    """The `content` of a role:tool message: always a JSON object (T17)."""
+    if error is not None:
+        body = {"status": "failed", "error": error}
+    elif outcome.status == "ok":
+        body = {"status": "ok", "result": outcome.result}
+    elif outcome.status == "failed" and outcome.result is not None:
+        detail = outcome.result
+        body = {"status": "failed", "error": detail["error"] if isinstance(detail, dict) and "error" in detail
+                else detail}
+    else:
+        body = {"status": outcome.status}
+    return json.dumps(body, ensure_ascii=False, separators=(",", ":"))
+
+
+def tool_message(call: ToolCall, content: str) -> dict:
+    """Both the id and the name: the Muse template needs one of them to match the call (§11.7)."""
+    return {"role": "tool", "tool_call_id": call.id, "name": call.name or "unknown", "content": content}
