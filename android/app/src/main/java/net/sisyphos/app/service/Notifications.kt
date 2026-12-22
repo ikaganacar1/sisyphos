@@ -51,6 +51,9 @@ interface NotificationPoster {
     fun alert(alert: ActiveAlert)
     fun cancelAlert(alertId: String)
 
+    /** Cancels every alert notification whose alert is not in [openIds] (a fresh snapshot, or none after an unpair). */
+    fun cancelAlertsExcept(openIds: Set<String>)
+
     /** "Sisyphos telefonunda bir işlem yapmak istiyor": a proposal waits for the owner's answer. */
     fun toolRequest(proposalId: String, conversationId: String, timeoutMs: Long)
     fun cancelTool(proposalId: String)
@@ -81,6 +84,8 @@ class AppNotifier(
     }
 
     override fun onAlertResolved(alertId: String) = poster.cancelAlert(alertId)
+
+    override fun onAlertsSnapshot(openIds: Set<String>) = poster.cancelAlertsExcept(openIds)
 
     override fun onRunFinished(conversationId: String?, assistantMessageId: String, error: RunErrorData?) {
         if (error?.code == "cancelled") return
@@ -125,6 +130,13 @@ class AndroidNotificationPoster(private val context: Context) : NotificationPost
     }
 
     override fun cancelAlert(alertId: String) = manager.cancel(alertNotificationId(alertId))
+
+    override fun cancelAlertsExcept(openIds: Set<String>) {
+        val keep = openIds.map(::alertNotificationId).toSet()
+        for (active in manager.activeNotifications) {
+            if (active.notification.channelId == Channels.ALERTS && active.id !in keep) manager.cancel(active.id)
+        }
+    }
 
     override fun toolRequest(proposalId: String, conversationId: String, timeoutMs: Long) {
         val public = NotificationCompat.Builder(context, Channels.TOOLS)

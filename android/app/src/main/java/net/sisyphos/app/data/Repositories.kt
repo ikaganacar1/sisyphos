@@ -468,9 +468,17 @@ class ModelsRepository(private val api: SisyphosApi, private val state: ModelsSt
     suspend fun refresh() = state.replaceAll(api.models())
 }
 
-class MonitorRepository(private val api: SisyphosApi, private val alerts: AlertsState) {
+class MonitorRepository(
+    private val api: SisyphosApi,
+    private val alerts: AlertsState,
+    /** Told the ids of the open alerts after each snapshot, so that notifications of resolved ones go away. */
+    private val onSnapshot: (Set<String>) -> Unit = {},
+) {
     /** Reads the snapshot, seeds the open alerts, and returns it for the server screen. */
-    suspend fun refresh() = api.monitorSnapshot().also { alerts.replaceAll(it.alerts) }
+    suspend fun refresh() = api.monitorSnapshot().also {
+        alerts.replaceAll(it.alerts)
+        onSnapshot(it.alerts.map { alert -> alert.alertId }.toSet())
+    }
 }
 
 /** The REST side of the sink, built from the repositories. */

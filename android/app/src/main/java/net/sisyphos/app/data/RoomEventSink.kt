@@ -32,6 +32,9 @@ interface EventNotifier {
     fun onAlert(alert: ActiveAlert) {}
     fun onAlertResolved(alertId: String) {}
 
+    /** The open alerts of a fresh snapshot: a notification of any other alert is stale (it resolved unseen). */
+    fun onAlertsSnapshot(openIds: Set<String>) {}
+
     /** A run ended; `error` is null for `run.done`. */
     fun onRunFinished(conversationId: String?, assistantMessageId: String, error: RunErrorData?) {}
 }

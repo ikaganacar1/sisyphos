@@ -415,4 +415,17 @@ class RepositoriesTest {
         refresh.await()
         assertTrue("deep" in fakes.conversations.rows.value)
     }
+
+    @Test
+    fun aMonitorSnapshotTellsTheNotifierWhichAlertsAreOpen() = runTest {
+        val api = SisyphosApi(OkHttpClient(), { server.url("/") })
+        val told = mutableListOf<Set<String>>()
+        server.enqueue(
+            MockResponse().setBody(
+                """{"alerts":[{"alert_id":"a1","level":"warning","title":"t","body":"b"}]}""",
+            ),
+        )
+        MonitorRepository(api, AlertsState()) { told += it }.refresh()
+        assertEquals(listOf(setOf("a1")), told)
+    }
 }

@@ -200,7 +200,7 @@ class AppContainer(context: Context, val keyProvider: KeyProvider = AndroidKeySt
         ChatRepository(api, tx, db.conversations(), db.messages(), db.runs(), db.history(), scope = session.scope)
     }
     val models: ModelsRepository by lazy { ModelsRepository(api, modelsState) }
-    val monitor: MonitorRepository by lazy { MonitorRepository(api, alertsState) }
+    val monitor: MonitorRepository by lazy { MonitorRepository(api, alertsState) { notifier.onAlertsSnapshot(it) } }
 
     // ---- tools ----
 
@@ -321,6 +321,7 @@ class AppContainer(context: Context, val keyProvider: KeyProvider = AndroidKeySt
         selector.clear()
         modelsState.clear()
         alertsState.replaceAll(emptyList())
+        notifier.onAlertsSnapshot(emptySet()) // an alert of the old server must not stay on the lock screen
     }
 
     init {
