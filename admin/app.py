@@ -1,6 +1,7 @@
 import asyncio
 import fcntl
 import json
+import logging
 import math
 import os
 import shutil
@@ -26,6 +27,7 @@ from history import SCOPES, period
 from telemetry import Telemetry, gpu_reading
 
 HERE = Path(__file__).resolve().parent
+LOG = logging.getLogger("llama-swap-admin")
 CONFIG = Path(os.getenv("LLAMA_SWAP_CONFIG", "/etc/llama-swap/config.yaml"))
 STATE_DIR = Path(os.getenv("LLAMA_ADMIN_STATE", "/var/lib/llama-swap-admin"))
 MODEL_ROOT = Path(os.getenv("LLAMA_MODEL_ROOT", "/mnt/2tb_ssd/gguf_models"))
@@ -55,23 +57,35 @@ class InferencePool:
         self.slots = {model: asyncio.Semaphore(parallel) for model in models}
 
 
+def read_pools(state):
+    _, config = parse(CONFIG.read_text())
+    pools = {}
+    for alias, selector in (config.get("selectors") or {}).items():
+        metadata = selector.get("metadata") or {}
+        parallel = metadata.get("sisyphos_round_robin")
+        targets = tuple(selector.get("targets") or ())
+        if (type(parallel) is not int or parallel < 1 or len(targets) < 2 or
+                len(set(targets)) != len(targets) or any(target not in config["models"] for target in targets)):
+            continue
+        current = state.inference_pools.get(alias)
+        pools[alias] = current if current and current.settings == (targets, parallel) else InferencePool(targets, parallel)
+    return pools
+
+
 def inference_pools(state):
-    info = CONFIG.stat()
-    signature = (info.st_ino, info.st_mtime_ns, info.st_size)
+    try:
+        info = CONFIG.stat()
+        signature = (info.st_ino, info.st_mtime_ns, info.st_size)
+    except OSError:
+        signature = ("unreadable",)
     if signature != state.pool_signature:
-        _, config = parse(CONFIG.read_text())
-        pools = {}
-        for alias, selector in (config.get("selectors") or {}).items():
-            metadata = selector.get("metadata") or {}
-            parallel = metadata.get("sisyphos_round_robin")
-            targets = tuple(selector.get("targets") or ())
-            if (type(parallel) is not int or parallel < 1 or len(targets) < 2 or
-                    len(set(targets)) != len(targets) or any(target not in config["models"] for target in targets)):
-                continue
-            current = state.inference_pools.get(alias)
-            pools[alias] = current if current and current.settings == (targets, parallel) else InferencePool(targets, parallel)
-        state.inference_pools = pools
+        # Remember the file version first, so a broken file is logged once and
+        # re-read only after it changes.
         state.pool_signature = signature
+        try:
+            state.inference_pools = read_pools(state)
+        except (OSError, YAMLError, ValueError, AttributeError, TypeError) as exc:
+            LOG.warning("Keeping the previous pool settings, %s cannot be used: %s", CONFIG, exc)
     return state.inference_pools
 
 
