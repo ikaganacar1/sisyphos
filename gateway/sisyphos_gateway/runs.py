@@ -240,7 +240,9 @@ class RunManager:
                         watcher = await self._prepare_model(run, load, progress)
                         info = await self._generate(run, messages, progress, watcher, session)
             answer = self._answer(progress, session)
-            if not answer.strip():
+            # A tool run's earlier turns may have written a preamble; only the last turn can be the answer.
+            last_turn = answer if session is None else strip_tool_markup(info["text"])
+            if not last_turn.strip():
                 if info.get("dropped") or (session is not None and info.get("final")):
                     raise UpstreamError("empty_completion", LIMIT_EMPTY)
                 raise UpstreamError("empty_completion", EMPTY_AFTER_REASONING if info["reasoning"] else EMPTY)

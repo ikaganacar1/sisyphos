@@ -295,6 +295,29 @@ def test_a_leaked_call_on_the_last_turn_ends_empty(client, ctx, device, fake, mo
     assert run["state"] == "error" and run["error"] == {"code": "empty_completion", "message": LIMIT_EMPTY}
 
 
+def test_a_preamble_does_not_make_an_empty_final_turn_a_done_run(client, ctx, device, fake):
+    fake.turns = [tool_turn(("c1", "device_status", "{}"), text="Bakıyorum"), text_turn("")]
+    with phone(client, ctx, device):
+        _, ids = start(client, device)
+        answer(client, device, ids["run_id"], pending(ctx, ids["run_id"])["id"], result={})
+        run = wait_run(client, device["headers"], ids["run_id"])
+    assert run["state"] == "error" and run["error"]["code"] == "empty_completion"
+    assert run["text_so_far"] == "Bakıyorum"
+
+
+def test_a_preamble_plus_a_markup_only_forced_final_turn_ends_with_the_limit_message(
+        client, ctx, device, fake, monkeypatch):
+    echo_tool(monkeypatch)
+    fake.turns = [tool_turn(("c1", "test_echo", '{"n": 1}'), text="Bakıyorum")] + [
+        tool_turn((f"c{n}", "test_echo", json.dumps({"n": n}))) for n in range(2, 5)] + [text_turn(LEAK)]
+    with phone(client, ctx, device, tools=(ECHO,)):
+        _, ids = start(client, device)
+        for _ in range(4):
+            answer(client, device, ids["run_id"], pending(ctx, ids["run_id"])["id"], result={})
+        run = wait_run(client, device["headers"], ids["run_id"])
+    assert run["state"] == "error" and run["error"] == {"code": "empty_completion", "message": LIMIT_EMPTY}
+
+
 def test_leaked_markup_is_stripped_from_the_saved_answer(client, ctx, device, fake, monkeypatch):
     echo_tool(monkeypatch)
     fake.turns = [tool_turn((f"c{n}", "test_echo", json.dumps({"n": n}))) for n in range(1, 5)] + [
