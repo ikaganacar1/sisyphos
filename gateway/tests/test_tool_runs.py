@@ -10,7 +10,7 @@ from sisyphos_gateway import tools as tools_module
 from sisyphos_gateway.api import create_app
 from sisyphos_gateway.device_tools import OfferedTool
 from sisyphos_gateway.prompt import FINAL_TOOLS_RULE, TOOLS_RULE, Source
-from sisyphos_gateway.store import Store
+from sisyphos_gateway.store import ALL_DEVICES, Store
 from sisyphos_gateway.toolrun import LIMIT_EMPTY, NO_TOOL_MODEL, NO_TOOLS_OFFERED, WAITING_DETAIL
 from sisyphos_gateway.tools import ToolSpec
 from tests.certs import auth_headers, make_cert
@@ -137,7 +137,7 @@ def test_an_ask_decision_waits_longer(client, ctx, device, fake):
         assert proposal["decision"] == "ask"
         span = (datetime.fromisoformat(proposal["expires_at"]) - datetime.fromisoformat(proposal["created_at"]))
         assert span.total_seconds() == pytest.approx(1.2, abs=0.05)
-        waiting = [e for e in ctx.store.events_after(0) if e["type"] == "run.status"
+        waiting = [e for e in ctx.store.events_after(0, device_id=ALL_DEVICES) if e["type"] == "run.status"
                    and e["data"]["stage"] == "waiting_tool"]
         assert [e["data"]["detail"] for e in waiting] == [WAITING_DETAIL]
         answer(client, device, ids["run_id"], proposal["id"], result={})
@@ -175,7 +175,7 @@ def test_a_model_without_tools_runs_plain(client, ctx, device, fake):
         _, ids = start(client, device, model="qwen3.8-27b")
         wait_run(client, device["headers"], ids["run_id"])
     assert "tools" not in fake.requests[-1] and "tool_choice" not in fake.requests[-1]
-    queued = [e for e in ctx.store.events_after(0) if e["type"] == "run.status" and e["data"]["stage"] == "queued"]
+    queued = [e for e in ctx.store.events_after(0, device_id=ALL_DEVICES) if e["type"] == "run.status" and e["data"]["stage"] == "queued"]
     assert NO_TOOL_MODEL in queued[0]["data"]["detail"]
 
 
@@ -183,7 +183,7 @@ def test_a_phone_that_offers_nothing_runs_plain(client, ctx, device, fake):
     _, ids = start(client, device)
     wait_run(client, device["headers"], ids["run_id"])
     assert "tools" not in fake.requests[-1]
-    queued = [e for e in ctx.store.events_after(0) if e["type"] == "run.status" and e["data"]["stage"] == "queued"]
+    queued = [e for e in ctx.store.events_after(0, device_id=ALL_DEVICES) if e["type"] == "run.status" and e["data"]["stage"] == "queued"]
     assert queued[0]["data"]["detail"] == NO_TOOLS_OFFERED
 
 
@@ -339,7 +339,7 @@ def test_conversational_text_of_a_tool_turn_is_streamed_and_kept(client, ctx, de
         answer(client, device, ids["run_id"], proposal["id"], result={})
         run = wait_run(client, device["headers"], ids["run_id"])
     assert run["text_so_far"] == "Bakıyorum.\n\nPilin %80."
-    deltas = "".join(e["data"]["text"] for e in ctx.store.events_after(0) if e["type"] == "run.delta")
+    deltas = "".join(e["data"]["text"] for e in ctx.store.events_after(0, device_id=ALL_DEVICES) if e["type"] == "run.delta")
     assert deltas == "Bakıyorum.\n\nPilin %80."
     assert fake.requests[-1]["messages"][-2]["content"] == "Bakıyorum."
 
@@ -461,7 +461,7 @@ def test_raw_results_of_sensitive_tools_are_never_stored(client, ctx, device, fa
         answer(client, device, ids["run_id"], proposal["id"], result={"secret": "GİZLİ-987"})
         assert wait_run(client, device["headers"], ids["run_id"])["state"] == "done"
     assert "GİZLİ-987" in contents(fake.requests[-1])[0]  # the model did see it
-    assert "GİZLİ-987" not in json.dumps(ctx.store.events_after(0), ensure_ascii=False)
+    assert "GİZLİ-987" not in json.dumps(ctx.store.events_after(0, device_id=ALL_DEVICES), ensure_ascii=False)
     assert "GİZLİ-987" not in json.dumps(proposal_rows(ctx, ids["run_id"]), ensure_ascii=False)
     assert "GİZLİ-987".encode() not in settings.db_path.read_bytes()
     assert ctx.store.get_proposal(proposal["id"])["summary"] == "ok, 24 bayt"
@@ -632,7 +632,7 @@ def test_a_model_swapped_out_while_waiting_is_loaded_again(client, ctx, device, 
         fake.states["muse-fast"] = "unloaded"
         answer(client, device, ids["run_id"], proposal["id"], result={})
         run = wait_run(client, device["headers"], ids["run_id"])
-    events = ctx.store.events_after(0)
+    events = ctx.store.events_after(0, device_id=ALL_DEVICES)
     resolved = next(i for i, e in enumerate(events) if e["type"] == "tool.resolved")
     after = events[resolved:]
     assert any(e["type"] == "run.status" and e["data"]["stage"] == "loading_model" for e in after)

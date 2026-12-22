@@ -8,6 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from sisyphos_gateway.api import create_app
+from sisyphos_gateway.store import ALL_DEVICES
 from sisyphos_gateway.upstream import Upstream, UpstreamError
 from tests.certs import auth_headers, make_cert
 from tests.helpers import new_conversation
@@ -21,7 +22,7 @@ def wait_for(condition, timeout=3.0):
 
 
 def model_states(ctx, name=None):
-    return [e["data"]["state"] for e in ctx.store.events_after(0)
+    return [e["data"]["state"] for e in ctx.store.events_after(0, device_id=ALL_DEVICES)
             if e["type"] == "model.state" and (name is None or e["data"]["name"] == name)]
 
 
@@ -65,7 +66,7 @@ def test_failed_action_ends_with_failed(client, device, ctx):
     ctx.upstream.model_action = refuse
     client.post("/api/v1/models/qwen3.8-27b/load", headers=device["headers"])
     wait_for(lambda: model_states(ctx)[-1:] == ["failed"])
-    failed = [e["data"] for e in ctx.store.events_after(0) if e["data"]["state"] == "failed"][0]
+    failed = [e["data"] for e in ctx.store.events_after(0, device_id=ALL_DEVICES) if e["data"]["state"] == "failed"][0]
     assert failed["message"] == "Panel reddetti."
 
 
@@ -76,7 +77,7 @@ def test_unexpected_error_ends_with_failed(client, device, ctx):
     ctx.upstream.model_action = explode
     client.post("/api/v1/models/qwen3.8-27b/load", headers=device["headers"])
     wait_for(lambda: model_states(ctx)[-1:] == ["failed"])
-    failed = [e["data"] for e in ctx.store.events_after(0) if e["data"]["state"] == "failed"][0]
+    failed = [e["data"] for e in ctx.store.events_after(0, device_id=ALL_DEVICES) if e["data"]["state"] == "failed"][0]
     assert failed["message"] == "Beklenmeyen bir hata oluştu."
 
 
@@ -92,12 +93,12 @@ def test_model_actions_are_refused_while_a_model_generates(client, device, fake,
     run_id = client.post(f"/api/v1/conversations/{conversation['id']}/messages",
                          json={"client_msg_id": "msg-0001", "text": "Selam"}, headers=headers).json()["run_id"]
     wait_for(lambda: client.get(f"/api/v1/runs/{run_id}", headers=headers).json()["stage"] == "generating")
-    events_before = len(ctx.store.events_after(0))
+    events_before = len(ctx.store.events_after(0, device_id=ALL_DEVICES))
     load_other = client.post("/api/v1/models/qwen3.8-27b/load", headers=headers)
     assert (load_other.status_code, load_other.json()["error"]["code"]) == (409, "model_busy")
     assert "meşgul" in load_other.json()["error"]["message"]
     assert fake.actions == []
-    assert [e for e in ctx.store.events_after(0)[events_before:] if e["type"] == "model.state"] == []
+    assert [e for e in ctx.store.events_after(0, device_id=ALL_DEVICES)[events_before:] if e["type"] == "model.state"] == []
     client.post(f"/api/v1/runs/{run_id}/cancel", headers=headers)
 
 
@@ -108,12 +109,12 @@ def test_unload_of_the_generating_model_is_refused(client, device, fake, ctx):
     run_id = client.post(f"/api/v1/conversations/{conversation['id']}/messages",
                          json={"client_msg_id": "msg-0001", "text": "Selam"}, headers=headers).json()["run_id"]
     wait_for(lambda: client.get(f"/api/v1/runs/{run_id}", headers=headers).json()["stage"] == "generating")
-    events_before = len(ctx.store.events_after(0))
+    events_before = len(ctx.store.events_after(0, device_id=ALL_DEVICES))
     refused = client.post("/api/v1/models/muse-fast/unload", headers=headers)
     assert (refused.status_code, refused.json()["error"]["code"]) == (409, "model_busy")
     assert refused.json()["error"]["message"] == "muse-fast şu an cevap üretiyor. Bitince tekrar deneyin."
     assert fake.actions == []
-    assert [e for e in ctx.store.events_after(0)[events_before:] if e["type"] == "model.state"] == []
+    assert [e for e in ctx.store.events_after(0, device_id=ALL_DEVICES)[events_before:] if e["type"] == "model.state"] == []
     client.post(f"/api/v1/runs/{run_id}/cancel", headers=headers)
 
 
@@ -293,7 +294,7 @@ def test_load_503_with_a_loading_model_is_followed_until_ready(client, device, f
     fake.states["qwen3.8-27b"] = "ready"
     wait_for(lambda: model_states(ctx)[-1:] == ["ready"])
     assert model_states(ctx) == ["loading", "ready"]
-    stages = [e["data"]["stage"] for e in ctx.store.events_after(0) if e["type"] == "model.loading"]
+    stages = [e["data"]["stage"] for e in ctx.store.events_after(0, device_id=ALL_DEVICES) if e["type"] == "model.loading"]
     assert stages == ["KV belleği"]  # one loading watcher, not two
 
 

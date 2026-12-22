@@ -1,6 +1,7 @@
 import time
 from contextlib import contextmanager
 
+from sisyphos_gateway.store import ALL_DEVICES
 from tests.certs import auth_headers, make_cert
 
 URL = "/api/v1/events"
@@ -55,7 +56,7 @@ def answer(client, device, run_id, proposal_id, status="ok", result=None):
 
 
 def tool_events(ctx, run_id):
-    return [e for e in ctx.store.events_after(0) if e["type"].startswith("tool.") and e["data"]["run_id"] == run_id]
+    return [e for e in ctx.store.events_after(0, device_id=ALL_DEVICES) if e["type"].startswith("tool.") and e["data"]["run_id"] == run_id]
 
 
 def proposal_rows(ctx, run_id):

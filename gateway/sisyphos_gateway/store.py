@@ -508,8 +508,9 @@ class Store:
             event["device_id"] = device_id
         return event
 
-    def events_after(self, seq: int, limit: int = 1000, device_id=ALL_DEVICES) -> list[dict]:
-        """Events after `seq`. A device sees broadcast events and its own; None sees broadcast events only."""
+    def events_after(self, seq: int, limit: int = 1000, *, device_id) -> list[dict]:
+        """Events after `seq`. A device sees broadcast events and its own; None sees broadcast events only; ALL_DEVICES
+        (tests, maintenance) sees everything. There is no default: every caller says whose view it is."""
         if device_id is ALL_DEVICES:
             rows = self._all("SELECT * FROM events WHERE seq > ? ORDER BY seq LIMIT ?", (seq, limit))
         else:
