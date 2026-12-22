@@ -10,6 +10,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -30,7 +31,7 @@ import net.sisyphos.app.net.events.ToolResolvedData
 
 /**
  * From a `tool.proposal` to its report (spec §7, §11.2, §11.3; plan P4a T18–T22). Every journal change is a
- * compare-and-set and one mutex serialises the work, so a replayed proposal, a second socket or a restart can never
+ * compare-and-set and one mutex per proposal serialises the work on that proposal (network I/O of one row never holds up another), so a replayed proposal, a second socket or a restart can never
  * run a tool twice.
  */
 class ProposalCoordinator(
@@ -49,7 +50,10 @@ class ProposalCoordinator(
     private val clock: () -> Long = System::currentTimeMillis,
     private val executeTimeoutMs: Long = EXECUTE_TIMEOUT_MS,
 ) : ToolEvents {
-    private val mutex = Mutex()
+    private val locks = ConcurrentHashMap<String, Mutex>()
+
+    private suspend fun <T> locked(proposalId: String, block: suspend () -> T): T =
+        locks.getOrPut(proposalId) { Mutex() }.withLock { block() }
 
     override suspend fun record(data: ToolProposalData, eventTs: String, conversationId: String): Boolean {
         val now = clock()
@@ -79,7 +83,7 @@ class ProposalCoordinator(
     override suspend fun onSyncReset() = history.clear()
 
     override fun process(proposalId: String) {
-        scope.launch { mutex.withLock { step(proposalId) } }
+        scope.launch { locked(proposalId) { step(proposalId) } }
     }
 
     override fun resolved(proposalId: String) = notifier.cancel(proposalId)
@@ -89,17 +93,17 @@ class ProposalCoordinator(
     /** At start and on every connect: finish what a restart, a lost answer or an offline phone left open. */
     fun resume() {
         scope.launch {
-            for (row in journal.unfinished()) mutex.withLock { step(row.proposalId) }
+            for (row in journal.unfinished()) locked(row.proposalId) { step(row.proposalId) }
         }
     }
 
     /** "İzin ver" on a card. */
     fun approve(proposalId: String) {
         scope.launch {
-            mutex.withLock {
+            locked(proposalId) {
                 notifier.cancel(proposalId)
-                val row = journal.get(proposalId) ?: return@withLock
-                if (row.decision != DECISION_ASK || expireIfLate(row)) return@withLock
+                val row = journal.get(proposalId) ?: return@locked
+                if (row.decision != DECISION_ASK || expireIfLate(row)) return@locked
                 if (journal.moveTo(proposalId, JournalState.APPROVED, clock())) execute(proposalId)
             }
         }
@@ -108,10 +112,10 @@ class ProposalCoordinator(
     /** "Reddet" on a card. */
     fun deny(proposalId: String) {
         scope.launch {
-            mutex.withLock {
+            locked(proposalId) {
                 notifier.cancel(proposalId)
-                val row = journal.get(proposalId) ?: return@withLock
-                if (row.decision != DECISION_ASK) return@withLock
+                val row = journal.get(proposalId) ?: return@locked
+                if (row.decision != DECISION_ASK) return@locked
                 if (journal.moveTo(proposalId, JournalState.DENIED, clock(), reportStatus = PolicyEngine.DENIED)) {
                     report(proposalId)
                 }
@@ -122,8 +126,8 @@ class ProposalCoordinator(
     /** The app left the screen: every card still open gets its notification now (T23). */
     fun onBackground() {
         scope.launch {
-            mutex.withLock {
-                for (row in journal.openCards().first()) {
+            for (row in journal.openCards().first()) {
+                locked(row.proposalId) {
                     if (!expireIfLate(row)) notifier.show(row.proposalId, row.conversationId)
                 }
             }

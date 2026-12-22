@@ -32,12 +32,15 @@ class ProposalCoordinatorTest {
     private class FakeToolApi(private val journal: net.sisyphos.app.data.FakeJournalDao) : ToolResultApi {
         val posted = mutableListOf<Pair<String, ToolResultRequest>>()
         var failWith: Exception? = null
+        var blockRun: String? = null
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
         /** Proposals the gateway no longer lists as pending (timed out there); every journal row is pending else. */
         val notPending = mutableSetOf<String>()
         var runFailsWith: Exception? = null
 
         override suspend fun postToolResult(runId: String, request: ToolResultRequest): ToolResultResponse {
             failWith?.let { failWith = null; throw it }
+            if (runId == blockRun) gate.await()
             posted += runId to request
             return ToolResultResponse(true)
         }
@@ -275,6 +278,24 @@ class ProposalCoordinatorTest {
         assertEquals(JournalState.EXPIRED.wire, row().state)
         assertEquals(0, probe.reads)
         assertTrue(api.posted.isEmpty())
+    }
+
+    @Test
+    fun aSlowReportOfOneProposalDoesNotHoldUpAnotherCard() = runTest {
+        settings = settings + ("device.time" to ToolSetting(true, Policy.ASK))
+        val c = coordinator()
+        c.receive(proposal("P2", tool = "device.time", run = "R2"))
+        advanceUntilIdle()
+        api.blockRun = "R1"
+        c.receive(proposal("P1")) // its report hangs on the network
+        advanceUntilIdle()
+        assertEquals(JournalState.EXECUTED.wire, row("P1").state)
+        c.approve("P2")
+        advanceUntilIdle()
+        assertEquals(JournalState.REPORTED.wire, row("P2").state)
+        api.gate.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(JournalState.REPORTED.wire, row("P1").state)
     }
 
     @Test
