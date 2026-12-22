@@ -25,6 +25,7 @@ Bu depo herkese açıktır. Gerçek IP adresleri, anahtarlar, sertifikalar, `dep
 | Gateway | `/opt/sisyphos-gateway/releases/<commit>`, `current` bağlantısı, `rollback/`; ayarlar `/etc/sisyphos/` (`host.env`, `capabilities.yaml`, `pki/`); veritabanı `/var/lib/sisyphos-gateway/gateway.sqlite` | `sisyphos-gateway.service`, soket `/run/sisyphos-gateway/gateway.sock` |
 | Edge | `/etc/sisyphos/edge/nginx.conf`; günlükler `/var/log/sisyphos-edge/` (döndürme ayarı `/etc/logrotate.d/sisyphos-edge`) | `sisyphos-edge.service` |
 | SearXNG | `/etc/sisyphos/searxng/settings.yml` | Docker konteyneri `sisyphos-searxng` |
+| Ses | `/opt/sisyphos-speech` (`releases/<commit>`, `files/` modeller) | `sisyphos-speech.socket` (ilk istekte `sisyphos-speech.service`) |
 | Doktor | Gateway sürümünün içinde; komut `/usr/local/bin/sisyphos-doctor` | `sisyphos-doctor.socket` (soru başına bir `sisyphos-doctor@.service`), `sisyphos-doctor-probe.timer` |
 
 ## Kurulum, güncelleme, geri alma
@@ -36,6 +37,7 @@ Kurulum betikleri `sudo` ile, yani root olarak çalışır. Kurulacak sürümü 
 | Router ve panel | `sudo ./install.sh verified-vllm.json` (aşağıda "İlk kurulum") | panel: `sudo deploy/install-panel.sh <commit>`; router: aşağıya bakın | panel: başarısız olursa kendiliğinden; elle: `/var/backups/llama-swap/panel-previous` |
 | Gateway ve edge | önce `deploy/host.env` dosyasını oluşturun (örnek: `deploy/host.env.example`), sonra `sudo deploy/install-gateway.sh <commit>` | aynı komut, yeni commit ile | `sudo deploy/install-gateway.sh --rollback` |
 | SearXNG | `sudo deploy/install-searxng.sh` | aynı komut | sağlık denetimi başarısız olursa kendiliğinden |
+| Ses | gateway'den sonra `sudo deploy/install-speech.sh <commit>` | aynı komut | sesli deneme başarısız olursa kendiliğinden |
 
 **Gateway.** Betik her sürümü `/opt/sisyphos-gateway/releases/<commit>` altına, karma değerleri sabitlenmiş paketlerle kurar. PKI'yı yalnızca bir kez oluşturur. Edge ayarını önce hazırlayıp `nginx -t` ile dener; `current` bağlantısını ancak bundan sonra değiştirir. Sürüm değişirken sırasıyla şunlar olur:
 
@@ -120,6 +122,7 @@ Sohbetler, ekler, sertifikalar, panel ve router ayarları ve Android imza anahta
 | Takım | Komut | Not |
 |---|---|---|
 | Gateway | `cd gateway && python -m pytest -q -p no:cacheprovider` | `gateway/.venv` içinde çalıştırın. Edge testleri geçici bir nginx başlatır (nginx yoksa atlanır). Kurulum betikleri sahte komutlarla sınanır, root gerekmez. |
+| Ses servisi | `gateway/.venv/bin/python -m pytest -q -p no:cacheprovider speech/tests` | depo kökünden; model gerekmez. Gerçek modelleri her kurulumda kurucu dener. |
 | Panel | `python -m pytest -q -p no:cacheprovider admin/tests` | depo kökünden; `admin/requirements.txt` paketleri ve `pytest` olan bir Python ortamı gerekir; sahte bir llama-swap kullanır |
 | Android | `cd android && ./gradlew testDebugUnitTest assembleDebug` | JDK ve Android SDK 36 gerekir. |
 | Panel: yükleme ayrıştırıcısı | `python3 test_loading.py` | `admin/tests/data/agent-live.log` kaydını okur. |
