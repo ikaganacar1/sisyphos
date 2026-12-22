@@ -60,7 +60,7 @@ def test_the_install_script_checks_itself_and_its_arguments_and_locks():
     assert "flock -n 9" in script
     lock = re.search(r"(?m)^LOCK=(\S+)", script).group(1)
     assert lock.startswith("/run/") and not lock.startswith("/run/lock")
-    assert script.rstrip().splitlines()[-1] == 'main "$@"; exit $?'
+    assert script.rstrip().splitlines()[-1] == 'if [[ ${BASH_SOURCE[0]} == "$0" ]]; then main "$@"; exit $?; fi'
 
 
 def test_every_python_call_is_isolated_and_pip_uses_hashes():
@@ -78,11 +78,12 @@ def test_every_python_call_is_isolated_and_pip_uses_hashes():
 
 def test_nothing_is_replaced_before_the_new_config_is_tested():
     script = SCRIPT.read_text()
-    switch = script.index('step "Switch')
-    assert script.index("nginx -t") < switch
-    assert script.index("sisyphos_gateway.pair init") < switch
-    assert script.index("nginx.conf.new") < script.index("nginx -t")
-    assert script.index('mv -T "$PREFIX/current.new"') > switch
+    main = script[script.index("main() {"):]
+    switch = main.index('step "Switch')
+    assert main.index("nginx -t") < switch
+    assert main.index("sisyphos_gateway.pair init") < switch
+    assert main.index("nginx.conf.new") < main.index("nginx -t")
+    assert 'mv -T "$PREFIX/current.new"' not in main  # only switch_release, called after the checks, does it
 
 
 def test_the_export_is_checked_and_secrets_are_written_private():
@@ -94,13 +95,12 @@ def test_the_export_is_checked_and_secrets_are_written_private():
 
 def test_the_rollback_bundle_is_replaced_only_when_switching_releases():
     script = SCRIPT.read_text()
-    guard = 'if [[ -n $previous && $previous != "releases/$sha" ]]; then'
+    guard = 'if [[ -n $previous && $previous != "releases/$sha" ]]; then switching=true; fi'
     assert script.count(guard) == 1
-    start = script.index(guard)
-    block = script[start:script.index("\n    fi\n", start)]
-    assert start > script.index('step "Switch')
-    assert "rollback.new" in block and 'mv -T "$PREFIX/rollback.new" "$PREFIX/rollback"' in block
-    assert script.count("rollback.new") == block.count("rollback.new")
+    switch = script[script.index("switch_release() {"):script.index("rollback_release() {")]
+    assert 'if [[ $switching == true ]]; then' in switch and "save_bundle" in switch
+    bundle = script[script.index("save_bundle() {"):script.index("put() {")]
+    assert "rollback.new" in bundle and 'mv -T "$PREFIX/rollback.new" "$PREFIX/rollback"' in bundle
     assert ".prev" not in script and "previous symlink" not in script
     assert not re.search(r"ln -s\S* [^\n]*\bprevious\b", script)
 
@@ -398,3 +398,188 @@ def test_searxng_leftover_previous_container_is_removed_when_the_main_one_runs(t
     assert result.returncode == 0, result.stderr
     assert list(containers) == ["sisyphos-searxng"] and containers["sisyphos-searxng"][1] not in ("stale", "cur")
     assert f'secret_key: "{SECRET_A}"' in settings and not prev
+
+
+# ---- install-gateway.sh: switch_release and rollback_release, driven with a fake systemctl and curl ----
+
+SHA_OLD = "a" * 40
+SHA_NEW = "b" * 40
+
+GATEWAY_FAKES = r'''
+T="$FAKE_T"; mkdir -p "$T"
+PREFIX="$T/opt"; ETC="$T/etc"; STATE="$T/state"; UNIT_DIR="$T/units"; LOGROTATE_FILE="$T/logrotate/sisyphos-edge"
+PAIR_LINK="$T/pair"; SOCKET="$T/gateway.sock"; SRC="$T/src"; PROBE_SECONDS=1; PROBE_SLEEP=0
+sleep() { :; }
+systemctl() {  # gw-state: what `show -p ActiveState` says; gw-dead: the started gateway never answers
+    echo "systemctl $*" >> "$T/calls"
+    case $1 in
+    show) cat "$T/gw-state" 2>/dev/null || echo inactive ;;
+    stop) echo inactive > "$T/gw-state"; echo "+flushed" >> "$STATE/gateway.sqlite" ;;
+    restart)
+        if [[ $2 == sisyphos-gateway ]]; then
+            echo active > "$T/gw-state"  # the new release migrates the database; the old one leaves it alone
+            [[ $(readlink "$PREFIX/current") == "releases/$SHA_NEW" ]] && echo "+schema2" >> "$STATE/gateway.sqlite"
+        fi ;;
+    is-active) [[ -f $T/edge-active ]] ;;
+    esac
+    return 0
+}
+curl() {
+    [[ $(cat "$T/gw-state" 2>/dev/null) == active && ! -f $T/gw-dead ]] || { echo 000; return 7; }
+    echo 401
+}
+setup() {  # an installed old release with a database, units and config
+    mkdir -p "$T/logrotate" "$PREFIX/releases/$SHA_OLD" "$ETC/edge" "$STATE" "$UNIT_DIR" "$SRC/deploy/systemd" "$SRC/deploy/logrotate"
+    touch "$PREFIX/releases/$SHA_OLD/.complete"
+    ln -sfn "releases/$SHA_OLD" "$PREFIX/current"
+    echo old-host > "$ETC/host.env"; echo old-caps > "$ETC/capabilities.yaml"; echo old-nginx > "$ETC/edge/nginx.conf"
+    echo new-host > "$ETC/host.env.new"; echo new-caps > "$ETC/capabilities.yaml.new"
+    echo new-nginx > "$ETC/edge/nginx.conf.new"
+    echo old-gw > "$UNIT_DIR/sisyphos-gateway.service"; echo old-edge > "$UNIT_DIR/sisyphos-edge.service"
+    echo old-rot > "$LOGROTATE_FILE"
+    echo new-gw > "$SRC/deploy/systemd/sisyphos-gateway.service"
+    echo new-edge > "$SRC/deploy/systemd/sisyphos-edge.service"
+    echo new-rot > "$SRC/deploy/logrotate/sisyphos-edge"
+    echo schema1 > "$STATE/gateway.sqlite"; chmod 0600 "$STATE/gateway.sqlite"
+    mkdir -p "$PREFIX/releases/$SHA_NEW"; touch "$PREFIX/releases/$SHA_NEW/.complete"
+}
+'''
+
+
+def gateway(tmp_path: Path, body: str, stdin: str = "", **env):
+    """Source the real script, define the fakes, run `body`; returns (result, tree) with a view of the files."""
+    program = f"source {shlex.quote(str(SCRIPT))}; SHA_OLD={SHA_OLD}; SHA_NEW={SHA_NEW}; {GATEWAY_FAKES}\n{body}"
+    result = subprocess.run(["bash", "-c", program], capture_output=True, text=True, input=stdin, cwd="/",
+                            env={**os.environ, "FAKE_T": str(tmp_path / "t"), **env}, timeout=60)
+    return result, tmp_path / "t"
+
+
+def calls(root: Path) -> list[str]:
+    path = root / "calls"
+    return path.read_text().splitlines() if path.exists() else []
+
+
+def test_installing_a_new_release_saves_the_database_after_stopping_the_gateway(tmp_path):
+    body = 'setup; echo active > "$T/gw-state"; touch "$T/edge-active"; echo hot > "$STATE/gateway.sqlite-journal"\n' \
+           'switch_release "$SHA_NEW"'
+    result, root = gateway(tmp_path, body)
+    assert result.returncode == 0, result.stderr
+    bundle = root / "opt" / "rollback"
+    # the copy has what the stop flushed and nothing from the new release's migration
+    assert (bundle / "gateway.sqlite").read_text() == "schema1\n+flushed\n"
+    assert (root / "state" / "gateway.sqlite").read_text() == "schema1\n+flushed\n+schema2\n"
+    assert (bundle / "gateway.sqlite-journal").read_text() == "hot\n"
+    assert oct((bundle / "gateway.sqlite").stat().st_mode & 0o777) == "0o600"
+    assert (bundle / "release").read_text() == f"releases/{SHA_OLD}\n" and (bundle / "database").read_text() == "present\n"
+    assert (bundle / "host.env").read_text() == "old-host\n" and (bundle / "sisyphos-edge").read_text() == "old-rot\n"
+    assert (bundle / "sisyphos-gateway.service").read_text() == "old-gw\n"
+    assert os.readlink(root / "opt" / "current") == f"releases/{SHA_NEW}"
+    assert (root / "units" / "sisyphos-gateway.service").read_text() == "new-gw\n"
+    assert [c for c in calls(root) if "gateway" in c or c.endswith("daemon-reload")] == [
+        "systemctl show -p ActiveState --value sisyphos-gateway", "systemctl stop sisyphos-gateway",
+        "systemctl daemon-reload", "systemctl restart sisyphos-gateway"]
+    assert "systemctl reload sisyphos-edge" in calls(root) and "the gateway answers" in result.stdout
+    assert "--rollback" in result.stdout
+
+
+def test_a_gateway_that_does_not_answer_after_the_switch_fails_the_install(tmp_path):
+    body = 'setup; echo active > "$T/gw-state"; touch "$T/gw-dead"; switch_release "$SHA_NEW"'
+    result, root = gateway(tmp_path, body)
+    assert result.returncode != 0
+    assert "journalctl -u sisyphos-gateway" in result.stderr and "--rollback" in result.stderr
+    assert (root / "opt" / "rollback" / "gateway.sqlite").read_text() == "schema1\n+flushed\n"
+
+
+def test_a_crash_looping_gateway_counts_as_running_and_is_started_again(tmp_path):
+    for state in ("activating", "failed"):
+        sub = tmp_path / state
+        body = f'setup; echo {state} > "$T/gw-state"; switch_release "$SHA_NEW"'
+        result, root = gateway(sub, body)
+        assert result.returncode == 0, result.stderr
+        assert "systemctl restart sisyphos-gateway" in calls(root)
+
+
+def test_a_gateway_that_was_stopped_stays_stopped_but_its_database_is_saved(tmp_path):
+    result, root = gateway(tmp_path, 'setup; switch_release "$SHA_NEW"')
+    assert result.returncode == 0, result.stderr
+    assert not [c for c in calls(root) if " stop " in c or " restart " in c or " start " in c]
+    assert (root / "opt" / "rollback" / "gateway.sqlite").read_text() == "schema1\n"
+    assert "stays stopped" in result.stdout and os.readlink(root / "opt" / "current") == f"releases/{SHA_NEW}"
+
+
+def test_reinstalling_the_same_release_keeps_the_older_bundle_and_does_not_stop_the_gateway(tmp_path):
+    body = ('setup; mkdir -p "$PREFIX/rollback"; echo older > "$PREFIX/rollback/release"; '
+            'echo active > "$T/gw-state"; switch_release "$SHA_OLD"')
+    result, root = gateway(tmp_path, body)
+    assert result.returncode == 0, result.stderr
+    assert (root / "opt" / "rollback" / "release").read_text() == "older\n"
+    assert "systemctl stop sisyphos-gateway" not in calls(root)
+    assert "systemctl restart sisyphos-gateway" in calls(root)
+
+
+def test_an_install_that_dies_after_stopping_the_gateway_starts_it_again(tmp_path):
+    body = 'setup; echo active > "$T/gw-state"; save_bundle() { return 1; }\ntrap cleanup EXIT\nswitch_release "$SHA_NEW"'
+    result, root = gateway(tmp_path, body)
+    assert result.returncode != 0
+    assert calls(root).count("systemctl restart sisyphos-gateway") == 1
+    assert os.readlink(root / "opt" / "current") == f"releases/{SHA_OLD}"  # nothing was switched
+    assert "starting the gateway again" in result.stderr
+
+
+def upgraded(extra: str = "") -> str:
+    return ('setup; echo active > "$T/gw-state"; touch "$T/edge-active"; switch_release "$SHA_NEW" > /dev/null\n'
+            'echo "+written-after-upgrade" >> "$STATE/gateway.sqlite"\n' + extra)
+
+
+def test_rollback_without_a_bundle_refuses_and_changes_nothing(tmp_path):
+    result, root = gateway(tmp_path, 'setup; rollback_release', stdin="yes\n")
+    assert result.returncode != 0 and "no rollback bundle" in result.stderr
+    assert calls(root) == [] and (root / "state" / "gateway.sqlite").read_text() == "schema1\n"
+
+
+def test_rollback_asks_first_and_names_the_loss(tmp_path):
+    result, root = gateway(tmp_path, upgraded("rollback_release"), stdin="no\n")
+    assert result.returncode != 0 and "not confirmed" in result.stderr
+    assert "messages and conversations written since then are lost" in result.stdout
+    assert os.readlink(root / "opt" / "current") == f"releases/{SHA_NEW}"
+    assert "+written-after-upgrade" in (root / "state" / "gateway.sqlite").read_text()
+
+
+def test_rollback_puts_files_database_and_release_back_and_probes(tmp_path):
+    result, root = gateway(tmp_path, upgraded("before=$(grep -c . \"$T/calls\"); rollback_release"), stdin="yes\n")
+    assert result.returncode == 0, result.stderr
+    assert (root / "state" / "gateway.sqlite").read_text() == "schema1\n+flushed\n"
+    assert oct((root / "state" / "gateway.sqlite").stat().st_mode & 0o777) == "0o600"
+    after = (root / "opt" / "rollback" / "after-upgrade" / "gateway.sqlite").read_text()
+    assert "+written-after-upgrade" in after  # what the rollback replaces is kept
+    assert os.readlink(root / "opt" / "current") == f"releases/{SHA_OLD}"
+    assert (root / "etc" / "host.env").read_text() == "old-host\n"
+    assert (root / "etc" / "edge" / "nginx.conf").read_text() == "old-nginx\n"
+    assert (root / "units" / "sisyphos-gateway.service").read_text() == "old-gw\n"
+    assert (root / "logrotate" / "sisyphos-edge").read_text() == "old-rot\n"
+    assert "the gateway answers" in result.stdout and "Rolled back" in result.stdout
+
+
+def test_rollback_leaves_a_stopped_gateway_stopped_and_probes_a_dead_one(tmp_path):
+    body = 'setup; switch_release "$SHA_NEW" > /dev/null; rollback_release'
+    result, root = gateway(tmp_path, body, stdin="yes\n")
+    assert result.returncode == 0, result.stderr
+    assert "stays stopped" in result.stdout and calls(root).count("systemctl restart sisyphos-gateway") == 0
+    sub = tmp_path / "dead"
+    result, root = gateway(sub, upgraded('touch "$T/gw-dead"; rollback_release'), stdin="yes\n")
+    assert result.returncode != 0 and "journalctl" in result.stderr
+
+
+def test_rollback_refuses_a_bundle_without_a_database_record_or_an_installed_release(tmp_path):
+    result, _ = gateway(tmp_path, upgraded('rm "$PREFIX/rollback/database"; rollback_release'), stdin="yes\n")
+    assert result.returncode != 0 and "older installer" in result.stderr
+    sub = tmp_path / "gone"
+    result, _ = gateway(sub, upgraded('rm "$PREFIX/releases/$SHA_OLD/.complete"; rollback_release'), stdin="yes\n")
+    assert result.returncode != 0 and "not an installed release" in result.stderr
+
+
+def test_the_script_accepts_rollback_as_its_only_option():
+    script = SCRIPT.read_text()
+    assert '$1 == --rollback' in script and "--rollback" in script[:script.index("set -euo")]
+    result = subprocess.run(["bash", str(SCRIPT), "--rollback"], capture_output=True, text=True, cwd="/")
+    assert result.returncode != 0 and "sudo" in result.stderr
