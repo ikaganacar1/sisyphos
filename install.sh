@@ -43,8 +43,9 @@ committed=0
 bridge_stopped=0
 finish() {
     local result=$?
+    trap '' INT TERM HUP  # nothing may interrupt the restore below
     if (( changed && ! committed )); then
-        echo "Cutover failed. Restoring llama.service." >&2
+        echo "Cutover failed. Restoring llama.service." >&2 || true  # a dead terminal must not stop the restore
         systemctl disable --now llama-swap-admin.service llama-swap.service || true
         if [[ "$old_enabled" == enabled ]]; then
             systemctl enable llama.service || true
@@ -57,7 +58,7 @@ finish() {
     fi
     if (( created && ! changed && result != 0 )); then
         # A failure before the cutover: remove what this run installed, so the script can run again.
-        echo "Failed before the cutover. Removing the files this run installed so that it can be run again." >&2
+        echo "Failed before the cutover. Removing the files this run installed so that it can be run again." >&2 || true
         rm -rf -- /usr/local/bin/llama-swap /etc/llama-swap /opt/llama-swap-admin \
             /etc/systemd/system/llama-swap.service /etc/systemd/system/llama-swap-admin.service \
             /etc/polkit-1/rules.d/49-llama-swap-admin.rules
@@ -69,6 +70,7 @@ finish() {
 trap finish EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+trap 'exit 129' HUP  # a dropped terminal ends the run through finish
 
 mkdir -p -m 700 "/var/backups/llama-swap"
 backup="$(mktemp -d "/var/backups/llama-swap/$(date +%Y%m%d-%H%M%S)-XXXXXX")"
