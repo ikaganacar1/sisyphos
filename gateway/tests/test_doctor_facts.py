@@ -145,28 +145,35 @@ def test_gpu_errors_are_counted_as_events_at_the_level_the_driver_uses(monkeypat
     ("oom_kills", "oom_reaper: reaped process 9 (searxng)", 0),
     ("disk_errors", "blk_update_request: I/O error, dev sda, sector 5", 1),
     ("disk_errors", "EXT4-fs error (device nvme0n1p2): ext4_lookup:1", 1),
-    ("disk_errors", "nvme nvme0: I/O 5 QID 3 timeout, aborting", 1),
+    ("disk_errors", "nvme nvme0: I/O tag 5 (0005) opcode 0x2 (I/O Cmd) QID 3 timeout, aborting req_op:READ(0) size:4096", 1),
+    ("disk_errors", "nvme nvme0: controller is down; will reset: CSTS=0xffffffff, PCI_STATUS=0x10", 1),
     ("disk_errors", "ath12k_pci: fatal data error", 0)])
 def test_kernel_lines_that_count(monkeypatch, name, line, counted):
-    kernel(monkeypatch, (1000.0, line))
+    seen = []
+    kernel(monkeypatch, (1000.0, line), seen=seen)
     assert report.READERS[name]() == counted
+    # The NVMe driver writes its timeouts and resets as warnings; the kernel writes memory kills as errors.
+    assert f"--priority={'4' if name == 'disk_errors' else '3'}" in seen[0]
 
 
 def test_names_that_do_not_resolve_are_not_the_same_as_a_broken_tool(monkeypatch):
-    def answer(result):
+    def answer(result, status="Global\n"):
         def fake(*argv, **_):
-            if isinstance(result, Exception):
-                raise result
-            return result
+            given = status if argv[1] == "status" else result
+            if isinstance(given, Exception):
+                raise given
+            return given
         monkeypatch.setattr(facts, "run", fake)
     answer("example.com: 192.0.2.1\n")
     assert facts.names() == {"resolve": True}
     for down in ("", TimedOut("resolvectl 6 sn içinde bitmedi")):  # refused, or its servers do not answer
         answer(down)
         assert facts.names() == {"resolve": False}
-    answer(Unreadable("resolvectl çalıştırılamadı"))
-    with pytest.raises(Unreadable):
-        facts.names()
+    for broken in (Unreadable("resolvectl hata verdi (kod 1)"), TimedOut("resolvectl 3 sn içinde bitmedi")):
+        for result in ("", TimedOut("resolvectl 6 sn içinde bitmedi")):  # the tool or the machine, not the network
+            answer(result, status=broken)
+            with pytest.raises(Unreadable):
+                facts.names()
 
 
 def test_a_network_manager_that_cannot_be_asked_is_said(monkeypatch):

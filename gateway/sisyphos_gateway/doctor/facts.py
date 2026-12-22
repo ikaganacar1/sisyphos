@@ -189,12 +189,16 @@ def routing() -> dict:
 
 
 def names() -> dict:
-    """Whether names resolve. It waits long for servers that do not answer, so a timeout means no; a `resolvectl` that
-    cannot be run says nothing about the network."""
+    """Whether names resolve. `resolvectl` waits long for servers that do not answer, so a timeout usually means no. Only
+    usually: on a slow machine, or without the system bus, it fails in the same way. So a no needs a second question that
+    has nothing to do with the network; if that fails too, nothing is known."""
     try:
-        return {"resolve": bool(run("resolvectl", "query", "--legend=no", NAME_TO_RESOLVE, timeout=6, ok=(0, 1)).strip())}
+        if run("resolvectl", "query", "--legend=no", NAME_TO_RESOLVE, timeout=6, ok=(0, 1)).strip():
+            return {"resolve": True}
     except TimedOut:
-        return {"resolve": False}
+        pass
+    run("resolvectl", "status", timeout=3)
+    return {"resolve": False}
 
 
 def _panel(path: str):

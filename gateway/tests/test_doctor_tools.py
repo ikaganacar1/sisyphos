@@ -5,6 +5,7 @@ import json
 import pytest
 
 from sisyphos_gateway.doctor import facts, journal, tools
+from sisyphos_gateway.doctor.system import Unreadable
 
 
 @pytest.mark.parametrize("name, arguments, message", [
@@ -71,12 +72,25 @@ def test_a_model_that_failed_to_start_stands_apart_from_the_rest_of_the_log(monk
 @pytest.mark.parametrize("topic, key, line, level, found", [
     ("gpu", "errors", "NVRM: Xid (PCI:0000:0d:00): 13, Graphics Exception", "4", 1),
     ("memory", "killed", "Memory cgroup out of memory: Killed process 9 (x)", "3", 1),
-    ("disk", "errors", "ata3.00: failed command: READ", "3", 1), ("disk", "errors", "some fatal data error", "3", 0)])
+    ("disk", "errors", "ata3.00: failed command: READ", "4", 1), ("disk", "errors", "some fatal data error", "4", 0),
+    ("disk", "errors", "nvme nvme0: I/O tag 5 (0005) opcode 0x2 (I/O Cmd) QID 3 timeout, reset controller", "4", 1),
+    ("disk", "errors", "block nvme0n1: No UUID available providing old NGUID", "4", 0)])
 def test_a_topic_brings_its_own_kernel_lines(monkeypatch, topic, key, line, level, found):
     seen = []
     monkeypatch.setattr(journal, "run", lambda *argv, **k: seen.append(argv) or json.dumps(
         {"__REALTIME_TIMESTAMP": "1000000", "MESSAGE": line, "SYSLOG_IDENTIFIER": "kernel"}))
     assert tools.CHECKS[topic][key]()["lines"] == found and f"--priority={level}" in seen[0]
+
+
+def test_the_network_topic_says_when_network_manager_cannot_be_asked(monkeypatch):
+    def fake(*argv, **_):
+        if argv[0] == "nmcli":
+            raise Unreadable("nmcli hata verdi (kod 8)")
+        return "[]"
+    monkeypatch.setattr(facts, "run", fake)
+    monkeypatch.setattr(journal, "run", lambda *a, **k: "")
+    assert {"check": "network_manager", "reason": "nmcli hata verdi (kod 8)"} in tools.call(
+        "server.check", {"topic": "network"})["unknown"]
 
 
 def test_every_topic_of_the_schema_has_a_check():

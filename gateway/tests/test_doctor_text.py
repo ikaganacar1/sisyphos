@@ -107,6 +107,9 @@ def test_every_query_is_bounded_and_uses_an_index(monkeypatch):
     seen = []
     fake_journal(monkeypatch, [(1, {"MESSAGE": "Scheduled restart job", "UNIT": "x.service"})], seen)
     assert journal.restarts() == {"x.service": 1}
+    fake_journal(monkeypatch, [(1, {"MESSAGE": "x", "UNIT": "a\u202e\nb.service"})])
+    assert journal.restarts() == {"a b.service": 1}
+    fake_journal(monkeypatch, [], seen)
     journal.kernel_errors(24, "_KERNEL_DEVICE=+pci:0000:08:00.0")
     for argv in seen:
         assert any(a.startswith("--lines=") for a in argv) and any(a.startswith("--since=-") for a in argv)

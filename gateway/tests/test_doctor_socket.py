@@ -72,6 +72,23 @@ def test_the_probe_takes_no_input():
     assert probe.COMMAND[:2] == ("/usr/bin/docker", "ps") and "sys.argv" not in Path(probe.__file__).read_text()
 
 
+def test_a_complete_answer_counts_even_when_the_connection_stays_open(tmp_path):
+    """A reader stuck on a dead disk cannot be killed and keeps the connection open after the answer was written."""
+    path, end = str(tmp_path / "stuck.sock"), threading.Event()
+
+    class Stuck(socketserver.StreamRequestHandler):
+        def handle(self):
+            self.rfile.readline()
+            self.wfile.write(json.dumps(REPORT).encode() + b"\n")
+            end.wait(20)
+    with socketserver.UnixStreamServer(path, Stuck) as server:
+        threading.Thread(target=server.handle_request, daemon=True).start()
+        try:
+            assert client.request({"op": "report"}, path, timeout=3) == REPORT
+        finally:
+            end.set()
+
+
 def test_text_that_is_not_valid_unicode_crosses_the_socket(doctor):
     found = client.tool("server.check", {"topic": "\ud83d"}, doctor)
     assert found["error"].startswith("topic must be")

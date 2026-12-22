@@ -19,8 +19,11 @@ BUSY_NOW, BUSY_AVERAGE, BUSY_HOURS = 0.9, 0.3, 1.0
 RESTARTS = 3
 DRIVER_ERRORS = 10
 BUSY_CPU_HOURS = 1.0
-# NVIDIA's catalogue asks to restart the program (or nothing) for these; the others are about the card or its driver.
-PROGRAM_XIDS = {8, 13, 31, 32, 38, 43, 45, 68, 69, 109}
+# Xids whose immediate action in NVIDIA's catalogue (read 2026-12-22) is RESTART_APP or IGNORE, and 45 and 109, which have
+# their own such steps. Left out: 92, 121, 157 and 176 (go to support) and 94 (a memory error). All others are about the
+# card or its driver.
+PROGRAM_XIDS = {8, 11, 13, 14, 25, 31, 32, *range(37, 42), 43, 44, 45, 60, *range(66, 73), 75, 76, 77, 80, *range(82, 87), 88,
+                89, 93, *range(96, 110), *range(126, 136), 137, 139, 141, 162, 164, 165, 170, 174, 183}
 
 
 @dataclass(frozen=True)

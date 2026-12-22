@@ -98,7 +98,9 @@ def test_gpu():
     assert ids(gpus=[{"index": "0", "temp_c": 85.0}]) == {"gpu_hot:0": "warning"}
 
 
-@pytest.mark.parametrize("codes, severity", [([13], "warning"), ([31, 43], "warning"), ([79], "critical"), ([13, 119], "critical")])
+@pytest.mark.parametrize("codes, severity", [
+    ([13], "warning"), ([31, 43], "warning"), ([39, 66, 137], "warning"), ([79], "critical"), ([13, 119], "critical"),
+    ([48], "critical"), ([94], "critical"), ([121], "critical")])
 def test_a_gpu_error_of_a_program_is_not_a_broken_card(codes, severity):
     found = judge({"gpu_errors": {"incidents": 2, "codes": codes, "last": "2026-12-14 16:07"}})
     assert [(f["id"], f["severity"]) for f in found] == [("gpu_error", severity)]

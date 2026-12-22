@@ -265,3 +265,20 @@ def test_the_question_and_the_options_in_any_order(monkeypatch, argv, question, 
     monkeypatch.setattr(client, "report", lambda: REPORT)
     monkeypatch.setattr(cli, "converse", lambda q, m, report, **k: seen.append((q, m)) or 0)
     assert cli.main(argv) == 0 and seen == [(question, model)]
+
+
+def test_a_broken_byte_in_the_question_does_not_end_the_command(monkeypatch, capsys):
+    seen, prompts = [], iter([UnicodeDecodeError("utf-8", b"\xc5", 0, 1, "x"), "Neden?", ""])
+    monkeypatch.setattr(client, "report", lambda: REPORT)
+    monkeypatch.setattr(cli, "converse", lambda q, *a, **k: seen.append(q) or 0)
+    assert cli.main(["sor", "Neden yava\udcc5?"]) == 0 and seen[0].encode() == b"Neden yava??"  # as a shell passes it
+    monkeypatch.undo()
+
+    def read(prompt):
+        value = next(prompts)
+        if isinstance(value, Exception):
+            raise value
+        return value
+    asked = []
+    assert cli.converse(None, "m", REPORT, lambda m: asked.append(m[-1]["content"]) or result("Tamam."), None, read=read) == 0
+    assert asked == ["Neden?"] and "okunamadı" in capsys.readouterr().out

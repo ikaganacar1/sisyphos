@@ -70,6 +70,9 @@ def converse(question: str | None, model: str, report: dict, answer, refresh, re
                 question = read("\nsoru (çıkmak için boş bırak)> ").strip()
             except EOFError:
                 question = ""
+            except UnicodeDecodeError:
+                print("Soru okunamadı, yeniden yaz.")
+                continue
             if not question:
                 return 0
             if turns:  # a follow-up is answered from new measurements
@@ -155,7 +158,7 @@ def _run(options: argparse.Namespace) -> int:
     print(render(report, color=sys.stdout.isatty()))
     if options.komut != "sor":
         return 0
-    return converse(" ".join(options.soru).strip() or None, options.model, report,
+    return converse(printable(" ".join(options.soru)) or None, options.model, report,
                     answer=lambda messages: asyncio.run(_answer(options.model, messages)), refresh=client.report)
 
 

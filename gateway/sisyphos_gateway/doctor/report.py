@@ -37,8 +37,8 @@ def _driver_errors() -> list[dict]:
     return found
 
 
-def _kernel_count(pattern: re.Pattern):
-    return lambda: sum(bool(pattern.search(item["message"])) for item in journal.kernel_errors(24))
+def _kernel_count(pattern: re.Pattern, level: str = "error"):
+    return lambda: sum(bool(pattern.search(item["message"])) for item in journal.kernel_errors(24, level=level))
 
 
 def _gpu_errors() -> dict:
@@ -63,7 +63,7 @@ READERS = {
     "network_manager": facts.manager_states, "routing": facts.routing, "names": facts.names,
     "driver_errors": _driver_errors, "gpus": facts.gpus, "models": facts.models, "containers": facts.containers,
     "updates": facts.updates, "clock": facts.clock, "oom_kills": _kernel_count(KILLED),
-    "disk_errors": _kernel_count(DISK_TROUBLE), "gpu_errors": _gpu_errors,
+    "disk_errors": _kernel_count(DISK_TROUBLE, "warning"), "gpu_errors": _gpu_errors,
 }
 
 

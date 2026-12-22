@@ -19,7 +19,8 @@ def request(body: dict, path: str = SOCKET, timeout: float = TIMEOUT) -> dict:
             connection.settimeout(timeout)
             connection.connect(path)
             connection.sendall(json.dumps(body).encode() + b"\n")
-            while chunk := connection.recv(65536):
+            # Until the line ends, not until the connection does: a reader stuck on a dead disk keeps that open.
+            while not answer.endswith(b"\n") and (chunk := connection.recv(65536)):
                 answer += chunk
                 if len(answer) > MAX_ANSWER:
                     raise DoctorUnavailable("Doktorun cevabı çok uzun.")
