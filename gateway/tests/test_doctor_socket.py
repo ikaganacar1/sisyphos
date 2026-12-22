@@ -1,10 +1,12 @@
 """One question over the socket, the client, and root's container list."""
 
+import io
 import json
 import os
 import socketserver
 import threading
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -68,3 +70,15 @@ def test_the_container_list_is_replaced_whole_and_readable(tmp_path):
 
 def test_the_probe_takes_no_input():
     assert probe.COMMAND[:2] == ("/usr/bin/docker", "ps") and "sys.argv" not in Path(probe.__file__).read_text()
+
+
+def test_text_that_is_not_valid_unicode_crosses_the_socket(doctor):
+    found = client.tool("server.check", {"topic": "\ud83d"}, doctor)
+    assert found["error"].startswith("topic must be")
+
+
+def test_the_service_answers_in_plain_ascii(monkeypatch, capsysbinary):
+    monkeypatch.setattr(serve, "handle", lambda line: {"x": "ş\ud83d"})
+    monkeypatch.setattr(serve.sys, "stdin", SimpleNamespace(buffer=io.BytesIO(b"{}\n")))
+    serve.main()
+    assert json.loads(capsysbinary.readouterr().out) == {"x": "ş\ud83d"}

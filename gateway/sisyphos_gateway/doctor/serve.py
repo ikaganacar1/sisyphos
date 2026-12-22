@@ -28,7 +28,7 @@ def handle(line: bytes) -> dict:
 def main() -> None:
     logging.basicConfig(stream=sys.stderr, level=logging.INFO)  # stderr is the journal, stdout is the connection
     answer = handle(sys.stdin.buffer.readline(MAX_REQUEST + 1))
-    sys.stdout.buffer.write(json.dumps(answer, ensure_ascii=False).encode() + b"\n")
+    sys.stdout.buffer.write(json.dumps(answer).encode() + b"\n")
     sys.stdout.buffer.flush()
 
 

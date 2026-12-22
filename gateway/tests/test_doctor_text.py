@@ -35,6 +35,7 @@ def test_hidden_characters_go_and_the_result_is_one_short_line():
 
 def test_an_answer_for_the_terminal_keeps_its_lines_and_loses_escape_sequences():
     assert printable("Bir\n\x1b]0;x\x07\x1b[2Jiki\n") == "Bir\n]0;xiki"
+    assert printable("yarım \ud83d harf").encode()  # a lone surrogate cannot be printed
 
 
 def test_cleaning_is_linear_on_hostile_lines():
@@ -75,10 +76,25 @@ def test_a_cut_off_search_says_from_when_it_covers(monkeypatch):
     assert found["truncated"] is True and found["covers_from"] == journal.moment(5)
 
 
+def test_a_line_separator_in_a_message_hides_neither_the_line_nor_the_cut(monkeypatch):
+    monkeypatch.setattr(journal.entries, "__kwdefaults__", {"level": "all", "limit": 3})
+    lines = [json.dumps({"__REALTIME_TIMESTAMP": "1000000", "MESSAGE": f"disk{end}failed", "SYSLOG_IDENTIFIER": "k"},
+                        ensure_ascii=False) for end in ("\u2028", "\x85", " ")]
+    monkeypatch.setattr(journal, "run", lambda *a, **k: "\n".join(lines) + "\n")
+    found = journal.search(hours=1, level="error")
+    assert found["lines"] == 3 and found["truncated"] is True
+
+
+def test_entries_that_cannot_be_read_still_count_towards_the_cut(monkeypatch):
+    monkeypatch.setattr(journal.entries, "__kwdefaults__", {"level": "all", "limit": 2})
+    monkeypatch.setattr(journal, "run", lambda *a, **k: 'broken\n{"__REALTIME_TIMESTAMP": "1000000", "MESSAGE": "x"}\n')
+    assert journal.search(hours=1, level="all")["truncated"] is True
+
+
 def test_broken_and_binary_entries_do_not_stop_a_search(monkeypatch):
     monkeypatch.setattr(journal, "run", lambda *a, **k: 'not json\n{"MESSAGE": "no time"}\n'
                         '{"__REALTIME_TIMESTAMP": "1000000", "MESSAGE": [1, 2]}\n')
-    assert journal.search(hours=1, level="all")["groups"][0]["example"] == "(ikili veri)"
+    assert journal.search(hours=1, level="all")["groups"][0]["example"] == "(metin değil ya da çok uzun)"
 
 
 def test_a_journal_that_cannot_be_read_is_not_an_empty_journal(monkeypatch):
@@ -95,7 +111,8 @@ def test_every_query_is_bounded_and_uses_an_index(monkeypatch):
     for argv in seen:
         assert any(a.startswith("--lines=") for a in argv) and any(a.startswith("--since=-") for a in argv)
         assert not any(a.startswith(("-g", "--grep")) for a in argv)
-    assert f"MESSAGE_ID={journal.RESTART_ID}" in seen[0] and "--priority=3" in seen[1]
+    assert f"MESSAGE_ID={journal.RESTART_ID}" in seen[0] and "--since=-1h" in seen[0] and "--priority=3" in seen[1]
+    assert "_PID=1" in seen[0]  # any local process can write an entry with that message id; only systemd is believed
 
 
 def test_grouping_twenty_thousand_lines_is_fast():

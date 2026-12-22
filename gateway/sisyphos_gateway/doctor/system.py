@@ -10,13 +10,17 @@ class Unreadable(Exception):
     """A source could not be read. The message is short Turkish and goes to the report's `unknown` list."""
 
 
+class TimedOut(Unreadable):
+    """The command did not end in time, which for some questions is an answer."""
+
+
 def run(*argv: str, timeout: float = 10.0, ok: tuple[int, ...] = (0,)) -> str:
     try:
         done = subprocess.run(argv, capture_output=True, timeout=timeout, env=ENV, stdin=subprocess.DEVNULL)
     except OSError as exc:
         raise Unreadable(f"{argv[0]} çalıştırılamadı") from exc
     except subprocess.TimeoutExpired as exc:
-        raise Unreadable(f"{argv[0]} {timeout:.0f} sn içinde bitmedi") from exc
+        raise TimedOut(f"{argv[0]} {timeout:.0f} sn içinde bitmedi") from exc
     if done.returncode not in ok:
         raise Unreadable(f"{argv[0]} hata verdi (kod {done.returncode})")
     return done.stdout.decode(errors="replace")

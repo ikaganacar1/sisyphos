@@ -18,7 +18,7 @@ def request(body: dict, path: str = SOCKET, timeout: float = TIMEOUT) -> dict:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
             connection.settimeout(timeout)
             connection.connect(path)
-            connection.sendall(json.dumps(body, ensure_ascii=False).encode() + b"\n")
+            connection.sendall(json.dumps(body).encode() + b"\n")
             while chunk := connection.recv(65536):
                 answer += chunk
                 if len(answer) > MAX_ANSWER:

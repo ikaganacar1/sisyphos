@@ -6,7 +6,7 @@ import re
 
 from . import facts, journal
 from .clean import clean
-from .report import measure
+from .report import KILLED, measure
 from .system import Unreadable, run
 
 RESULT_LIMIT = 16 * 1024
@@ -62,21 +62,21 @@ def _network_errors() -> list[dict]:
             for link in facts.links() if link["driver"]]
 
 
-def _kernel(*needles: str):
+def _kernel(pattern: re.Pattern, level: str = "error"):
     def read() -> dict:
-        found = [i for i in journal.kernel_errors(WEEK) if any(n in i["message"].casefold() for n in needles)]
-        return journal.groups(found, keep=6)
+        return journal.groups([i for i in journal.kernel_errors(WEEK, level=level) if pattern.search(i["message"])], keep=6)
     return read
 
 
 CHECKS = {
     "cpu": {"machine": facts.machine, "pressure": facts.pressure, "top": lambda: _processes_by("cores_now")},
     "memory": {"memory": facts.memory, "pressure": facts.pressure, "top": lambda: _processes_by("memory_mb"),
-               "killed": _kernel("out of memory")},
+               "killed": _kernel(KILLED)},
     "disk": {"disks": facts.disks, "health": facts.disk_health, "pressure": facts.pressure,
-             "errors": _kernel("nvme", "ext4", "i/o error", "ata")},
-    "gpu": {"gpus": facts.gpus, "models": facts.models, "errors": _kernel("nvrm")},
-    "network": {"cards": facts.links, "routing": facts.routing, "driver_errors": _network_errors,
+             "errors": _kernel(re.compile(r"\bnvme|ext4-fs|i/o error|medium error|\bata\d", re.IGNORECASE))},
+    "gpu": {"gpus": facts.gpus, "models": facts.models, "errors": _kernel(re.compile("NVRM"), "warning")},
+    "network": {"cards": facts.links, "routing": facts.routing, "names": facts.names,
+                "driver_errors": _network_errors,
                 "manager_log": lambda: journal.search("--unit=NetworkManager.service", hours=24, level="warning", keep=6)},
     "services": {"failed": facts.failed_units, "sisyphos": facts.own_units, "restarts_last_hour": journal.restarts,
                  "errors": lambda: journal.search(hours=24, level="error", keep=10)},

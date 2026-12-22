@@ -18,6 +18,9 @@ SWAP_FULL_PCT = 5.0
 BUSY_NOW, BUSY_AVERAGE, BUSY_HOURS = 0.9, 0.3, 1.0
 RESTARTS = 3
 DRIVER_ERRORS = 10
+BUSY_CPU_HOURS = 1.0
+# NVIDIA's catalogue asks to restart the program (or nothing) for these; the others are about the card or its driver.
+PROGRAM_XIDS = {8, 13, 31, 32, 38, 43, 45, 68, 69, 109}
 
 
 @dataclass(frozen=True)
@@ -72,15 +75,28 @@ def _memory(facts) -> list[Finding]:
         found.append(Finding("io_stall", "warning", "Disk yetişemiyor",
                              f"Bütün işlerin diski beklediği süre: son dakikada %{pressure['io_full_pct']:.0f}.",
                              "Büyük bir kopyalama ya da indirme varsa bitmesini bekle."))
+    if facts.get("disk_errors"):
+        found.append(Finding("disk_errors", "warning", "Bir diskte okuma ya da yazma hatası var",
+                             f"Çekirdek son 24 saatte {facts['disk_errors']} hata yazdı.",
+                             "Önemli verileri yedekle ve hangi disk olduğuna günlükten bak."))
     return found
 
 
 def _processes(facts) -> list[Finding]:
-    busy = [p for p in facts.get("processes") or () if not p["own"] and p["cores_now"] >= BUSY_NOW
-            and p["cores_average"] >= BUSY_AVERAGE and p["hours"] >= BUSY_HOURS]
-    return [Finding(f"busy_process:{p['name']}:{p['pid']}", "warning", f"{p['name']} sürekli işlemci kullanıyor",
-                    f"Şu an {p['cores_now']:.1f} çekirdek, {p['hours'] / 24:.1f} gündür ortalama {p['cores_average']:.1f}.",
-                    "Programı kapatıp yeniden aç; masaüstünün parçasıysa oturumu kapatıp aç.") for p in busy]
+    found = []
+    for p in facts.get("processes") or ():
+        if p["own"] or p["cores_now"] < BUSY_NOW or p["hours"] < BUSY_HOURS:
+            continue
+        lasting = p["cores_average"] >= BUSY_AVERAGE
+        if not lasting and p["cores_average"] * p["hours"] < BUSY_CPU_HOURS:
+            continue
+        # A process that is up for weeks needs days of spinning before its average says so: it is shown as a hint.
+        found.append(Finding(
+            f"busy_process:{p['name']}:{p['pid']}", "warning" if lasting else "info",
+            f"{p['name']} {'sürekli' if lasting else 'şu an çok'} işlemci kullanıyor",
+            f"Şu an {p['cores_now']:.1f} çekirdek, {p['hours'] / 24:.1f} gündür ortalama {p['cores_average']:.1f}.",
+            "Programı kapatıp yeniden aç; masaüstünün parçasıysa oturumu kapatıp aç."))
+    return found
 
 
 def _services(facts) -> list[Finding]:
@@ -103,10 +119,16 @@ def _gpus(facts) -> list[Finding]:
     found = [Finding(f"gpu_hot:{g['index']}", "warning", f"GPU{g['index']} çok sıcak", f"{g['temp_c']:.0f} °C.",
                      "Kasanın hava akışına ve fanlara bak.")
              for g in facts.get("gpus") or () if g["temp_c"] is not None and g["temp_c"] >= HOT_CELSIUS]
-    if facts.get("gpu_errors"):
-        found.append(Finding("gpu_error", "critical", "Ekran kartı sürücüsü hata verdi",
-                             f"Son 24 saatte {facts['gpu_errors']} hata (NVIDIA Xid).",
-                             "Yeniden başlat; tekrarlarsa kartın güç ve sıcaklığını kontrol et."))
+    errors = facts.get("gpu_errors") or {}
+    if errors.get("codes"):
+        serious = not set(errors["codes"]) <= PROGRAM_XIDS
+        found.append(Finding(
+            "gpu_error", "critical" if serious else "warning",
+            "Ekran kartı ya da sürücüsü hata verdi" if serious else "Bir program ekran kartında hata verdi",
+            f"Son 24 saatte {errors['incidents']} olay, sonuncusu {errors['last']} "
+            f"(NVIDIA Xid {', '.join(map(str, errors['codes']))}).",
+            "Sunucuyu yeniden başlat; tekrarlarsa kartın gücünü ve sıcaklığını kontrol et." if serious
+            else "Bu tür hata genelde karttan değil programdan gelir: çöktüyse modeli ya da programı yeniden başlat."))
     return found
 
 
@@ -115,7 +137,7 @@ def _network(facts) -> list[Finding]:
     if routing and not routing["default_via"]:
         found.append(Finding("net_down", "critical", "İnternet yolu yok", "Varsayılan ağ yolu tanımlı değil.",
                              "Kabloyu ya da Wi-Fi bağlantısını kontrol et."))
-    elif routing and not routing["names_resolve"]:
+    elif (facts.get("names") or {}).get("resolve") is False:
         found.append(Finding("dns_down", "critical", "Adresler çözülemiyor", "Ağ yolu var, ama DNS cevap vermiyor.",
                              "Modemi ya da DNS ayarını kontrol et."))
     errors = {(d["bus"], d["address"]): d for d in facts.get("driver_errors") or ()}

@@ -21,7 +21,7 @@ _LONG = re.compile(r"[A-Za-z0-9_\-+=]{40,}")
 
 def printable(text: str) -> str:
     """A model's answer for the terminal: line breaks stay, escape sequences and hidden characters go."""
-    return _HIDDEN.sub("", _ANSI.sub("", text)).strip()
+    return _HIDDEN.sub("", _ANSI.sub("", text)).encode(errors="replace").decode().strip()
 
 
 def _mask_long(match: re.Match) -> str:

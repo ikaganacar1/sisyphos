@@ -17,11 +17,12 @@ HEALTHY = {
     "processes": [{"name": "python3", "pid": 1, "unit": "llama-swap.service", "cores_now": 6.0, "cores_average": 3.0,
                    "hours": 9.0, "memory_mb": 9000, "own": True}],
     "failed_units": [], "panel": {"answers": True}, "own_units": {"llama-swap.service": "active"}, "restarts": {"x.service": 2}, "links": [CARD],
-    "routing": {"default_via": ["enp1s0"], "names_resolve": True}, "driver_errors": [],
+    "routing": {"default_via": ["enp1s0"]}, "names": {"resolve": True}, "driver_errors": [], "disk_errors": 0,
     "gpus": [{"index": "0", "temp_c": 84.0}, {"index": "1", "temp_c": None}],
     "containers": [{"name": "web", "state": "running", "status": "Up 2 days (healthy)"},
                    {"name": "old", "state": "exited", "status": "Exited (143) 4 months ago"}],
-    "updates": {"packages": 0, "reboot_since": None}, "clock": {"synchronized": True}, "oom_kills": 0, "gpu_errors": 0,
+    "updates": {"packages": 0, "reboot_since": None}, "clock": {"synchronized": True}, "oom_kills": 0,
+    "gpu_errors": {"incidents": 0, "codes": [], "last": None},
 }
 
 
@@ -76,12 +77,13 @@ def test_kills_and_disk_stalls():
 
 
 @pytest.mark.parametrize("changes, expected", [
-    ({}, True), ({"own": True}, False), ({"cores_now": 0.8}, False), ({"cores_average": 0.2}, False),
-    ({"hours": 0.9}, False)])
+    ({}, "warning"), ({"own": True}, None), ({"cores_now": 0.8}, None), ({"hours": 0.9}, None),
+    ({"cores_average": 0.2}, "info"),  # up for weeks, spinning only since a while: seen, but not called lasting
+    ({"cores_average": 0.001}, None)])  # busy for this moment only
 def test_a_busy_process_must_be_busy_now_and_for_long_and_not_ours(changes, expected):
     process = {"name": "kwin", "pid": 5, "unit": "session-5.scope", "cores_now": 1.0, "cores_average": 0.5,
                "hours": 400.0, "memory_mb": 100, "own": False, **changes}
-    assert ("busy_process:kwin:5" in ids(processes=[process])) is expected
+    assert ids(processes=[process]).get("busy_process:kwin:5") == expected
 
 
 def test_services():
@@ -94,7 +96,14 @@ def test_services():
 
 def test_gpu():
     assert ids(gpus=[{"index": "0", "temp_c": 85.0}]) == {"gpu_hot:0": "warning"}
-    assert ids(gpu_errors=1) == {"gpu_error": "critical"}
+
+
+@pytest.mark.parametrize("codes, severity", [([13], "warning"), ([31, 43], "warning"), ([79], "critical"), ([13, 119], "critical")])
+def test_a_gpu_error_of_a_program_is_not_a_broken_card(codes, severity):
+    found = judge({"gpu_errors": {"incidents": 2, "codes": codes, "last": "2026-12-14 16:07"}})
+    assert [(f["id"], f["severity"]) for f in found] == [("gpu_error", severity)]
+    assert all(str(code) in found[0]["evidence"] for code in codes)
+    assert ("yeniden başlat; tekrarlarsa" in found[0]["advice"]) is (severity == "critical")
 
 
 def test_a_card_that_is_down_while_the_manager_says_connected_names_its_driver_errors_once():
@@ -118,8 +127,12 @@ def test_driver_errors_alone_need_ten_and_a_recent_one():
 
 
 def test_network_down_and_names_not_resolving_are_two_things():
-    assert ids(routing={"default_via": [], "names_resolve": False}) == {"net_down": "critical"}
-    assert ids(routing={"default_via": ["enp1s0"], "names_resolve": False}) == {"dns_down": "critical"}
+    assert ids(routing={"default_via": []}, names={"resolve": False}) == {"net_down": "critical"}
+    assert ids(names={"resolve": False}) == {"dns_down": "critical"}
+
+
+def test_a_disk_that_fails_to_read_or_write_is_a_finding():
+    assert ids(disk_errors=1) == {"disk_errors": "warning"}
 
 
 def test_containers_updates_and_clock():
@@ -131,6 +144,6 @@ def test_containers_updates_and_clock():
 
 
 def test_the_worst_comes_first():
-    found = judge({**copy.deepcopy(HEALTHY), "updates": {"packages": 1, "reboot_since": None}, "gpu_errors": 1,
-                   "failed_units": ["a.service"]})
+    found = judge({**copy.deepcopy(HEALTHY), "updates": {"packages": 1, "reboot_since": None}, "clock": {"synchronized": True},
+                   "gpu_errors": {"incidents": 1, "codes": [79], "last": "x"}, "failed_units": ["a.service"]})
     assert [f["severity"] for f in found] == ["critical", "warning", "info"]

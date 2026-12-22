@@ -47,7 +47,8 @@ def test_the_network_check_brings_the_drivers_own_errors(monkeypatch):
             "driver": "ath12k_pci", "bus": "pci", "address": "0000:08:00.0"}
     monkeypatch.setattr(facts, "links", lambda: [card])
     monkeypatch.setitem(tools.CHECKS["network"], "cards", lambda: [card])
-    monkeypatch.setitem(tools.CHECKS["network"], "routing", lambda: {"default_via": ["enp1s0"], "names_resolve": True})
+    monkeypatch.setitem(tools.CHECKS["network"], "routing", lambda: {"default_via": ["enp1s0"]})
+    monkeypatch.setitem(tools.CHECKS["network"], "names", lambda: {"resolve": True})
     monkeypatch.setattr(journal, "run", lambda *argv, **k: seen.append(argv) or json.dumps(
         {"__REALTIME_TIMESTAMP": "1000000", "MESSAGE": "ring 5 stuck", "SYSLOG_IDENTIFIER": "kernel"}))
     found = tools.call("server.check", {"topic": "network"})
@@ -65,6 +66,17 @@ def test_a_model_that_failed_to_start_stands_apart_from_the_rest_of_the_log(monk
     found = tools.call("server.check", {"topic": "models"})
     assert found["models"]["active"] == {"muse": "ready"} and found["failures"]["lines"] == 1
     assert "exited prematurely" in found["failures"]["groups"][0]["example"]
+
+
+@pytest.mark.parametrize("topic, key, line, level, found", [
+    ("gpu", "errors", "NVRM: Xid (PCI:0000:0d:00): 13, Graphics Exception", "4", 1),
+    ("memory", "killed", "Memory cgroup out of memory: Killed process 9 (x)", "3", 1),
+    ("disk", "errors", "ata3.00: failed command: READ", "3", 1), ("disk", "errors", "some fatal data error", "3", 0)])
+def test_a_topic_brings_its_own_kernel_lines(monkeypatch, topic, key, line, level, found):
+    seen = []
+    monkeypatch.setattr(journal, "run", lambda *argv, **k: seen.append(argv) or json.dumps(
+        {"__REALTIME_TIMESTAMP": "1000000", "MESSAGE": line, "SYSLOG_IDENTIFIER": "kernel"}))
+    assert tools.CHECKS[topic][key]()["lines"] == found and f"--priority={level}" in seen[0]
 
 
 def test_every_topic_of_the_schema_has_a_check():

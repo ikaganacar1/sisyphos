@@ -1,8 +1,10 @@
 """The health report: measure everything at once, then judge. Holds no log text (spec §6)."""
 
 import logging
+import queue
+import re
+import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
 
 from . import facts, journal
 from .rules import judge
@@ -11,6 +13,13 @@ from .system import Unreadable
 LOG = logging.getLogger(__name__)
 WEEK = 7 * 24
 DAY_SECONDS = 24 * 3600
+SECONDS = 20.0  # for all readers together; the unit is stopped after 30 s and would answer nothing at all
+WORKERS = 8
+INCIDENT_SECONDS = 60
+XID = re.compile(r"NVRM: Xid \(([^)]{1,40})\): (\d{1,4})\b")
+KILLED = re.compile(r"out of memory: killed process", re.IGNORECASE)  # the whole machine, or one container's limit
+DISK_TROUBLE = re.compile(r"\bI/O error\b|critical medium error|EXT4-fs error|\bnvme\d+: .{0,80}\b(?:timeout|resetting|is down)\b",
+                          re.IGNORECASE)
 
 
 def _driver_errors() -> list[dict]:
@@ -28,33 +37,71 @@ def _driver_errors() -> list[dict]:
     return found
 
 
-def _kernel_count(needle: str) -> int:
-    return sum(needle in item["message"] for item in journal.kernel_errors(24))
+def _kernel_count(pattern: re.Pattern):
+    return lambda: sum(bool(pattern.search(item["message"])) for item in journal.kernel_errors(24))
+
+
+def _gpu_errors() -> dict:
+    """NVIDIA Xid events of the last day. The driver logs them as warnings, and one event writes many lines."""
+    incidents, codes, last, seen = 0, set(), None, {}
+    for item in journal.kernel_errors(24, level="warning"):
+        match = XID.search(item["message"])
+        if match is None:
+            continue
+        key = match.groups()
+        if item["at"] - seen.get(key, -INCIDENT_SECONDS) >= INCIDENT_SECONDS:
+            incidents += 1
+        seen[key] = last = item["at"]
+        codes.add(int(match.group(2)))
+    return {"incidents": incidents, "codes": sorted(codes), "last": journal.moment(last) if codes else None}
 
 
 READERS = {
     "machine": facts.machine, "disks": facts.disks, "disk_health": facts.disk_health, "memory": facts.memory,
     "pressure": facts.pressure, "processes": facts.processes, "failed_units": facts.failed_units,
-    "own_units": facts.own_units, "panel": facts.panel, "restarts": journal.restarts, "links": facts.links, "routing": facts.routing,
+    "own_units": facts.own_units, "panel": facts.panel, "restarts": journal.restarts, "links": facts.links,
+    "network_manager": facts.manager_states, "routing": facts.routing, "names": facts.names,
     "driver_errors": _driver_errors, "gpus": facts.gpus, "models": facts.models, "containers": facts.containers,
-    "updates": facts.updates, "clock": facts.clock,
-    "oom_kills": lambda: _kernel_count("Out of memory: Killed process"), "gpu_errors": lambda: _kernel_count("NVRM: Xid"),
+    "updates": facts.updates, "clock": facts.clock, "oom_kills": _kernel_count(KILLED),
+    "disk_errors": _kernel_count(DISK_TROUBLE), "gpu_errors": _gpu_errors,
 }
 
 
-def measure(readers: dict) -> tuple[dict, list[dict]]:
-    """(facts, what could not be read). One broken reader never costs the others."""
-    found, unknown = {}, []
-    with ThreadPoolExecutor(max_workers=8) as pool:
-        waiting = {name: pool.submit(reader) for name, reader in readers.items()}
-    for name, future in waiting.items():
+def measure(readers: dict, seconds: float = SECONDS) -> tuple[dict, list[dict]]:
+    """(facts, what could not be read). One broken or slow reader never costs the others: what is not there in time is
+    named, and the threads are daemons, so an unfinished one does not keep the process alive."""
+    jobs, done = queue.SimpleQueue(), queue.SimpleQueue()
+    for job in readers.items():
+        jobs.put(job)
+
+    def work() -> None:
+        while True:
+            try:
+                name, reader = jobs.get_nowait()
+            except queue.Empty:
+                return
+            try:
+                done.put((name, reader(), None))
+            except Unreadable as exc:
+                done.put((name, None, str(exc)))
+            except Exception:
+                LOG.exception("reader %s failed", name)
+                done.put((name, None, "beklenmeyen hata"))
+
+    for _ in range(min(WORKERS, len(readers))):
+        threading.Thread(target=work, daemon=True).start()
+    end = time.monotonic() + seconds
+    found, reasons = {}, {}
+    while len(found) + len(reasons) < len(readers):
         try:
-            found[name] = future.result()
-        except Unreadable as exc:
-            unknown.append({"check": name, "reason": str(exc)})
-        except Exception:
-            LOG.exception("reader %s failed", name)
-            unknown.append({"check": name, "reason": "beklenmeyen hata"})
+            name, value, reason = done.get(timeout=max(0.0, end - time.monotonic()))
+        except queue.Empty:
+            break
+        if reason is None:
+            found[name] = value
+        else:
+            reasons[name] = reason
+    unknown = [{"check": name, "reason": reasons.get(name, "süre yetmedi")} for name in readers if name not in found]
     return found, unknown
 
 

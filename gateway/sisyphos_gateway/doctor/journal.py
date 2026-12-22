@@ -20,17 +20,18 @@ def entries(*matches: str, hours: int, level: str = "all", limit: int = MAX_LINE
     """(entries oldest first, whether older ones were left out). `matches` are fixed options or FIELD=value."""
     out = run("journalctl", "-q", "-o", "json", "--no-pager", f"--output-fields={_FIELDS}", f"--since=-{int(hours)}h",
               f"--lines={int(limit)}", f"--priority={LEVELS[level]}", *matches, timeout=READ_SECONDS)
+    lines = [line for line in out.split("\n") if line]  # not splitlines(): a message may hold U+2028 or U+0085
     found = []
-    for line in out.splitlines():
+    for line in lines:
         try:
             item = json.loads(line)
             found.append({"at": int(item["__REALTIME_TIMESTAMP"]) // 1_000_000,
-                          "message": item["MESSAGE"] if isinstance(item.get("MESSAGE"), str) else "(ikili veri)",
+                          "message": item["MESSAGE"] if isinstance(item.get("MESSAGE"), str) else "(metin değil ya da çok uzun)",
                           "source": str(item.get("SYSLOG_IDENTIFIER") or item.get("_SYSTEMD_UNIT") or "?"),
                           "unit": str(item.get("UNIT") or item.get("USER_UNIT") or item.get("_SYSTEMD_UNIT") or "")})
         except (ValueError, KeyError, TypeError):
             continue
-    return found, len(found) >= limit
+    return found, len(lines) >= limit
 
 
 def moment(at: float) -> str:
@@ -65,19 +66,21 @@ def search(*matches: str, hours: int, level: str, contains: str | None = None, k
     result = {"level": level, "asked_hours": hours, **groups(found, contains=contains, keep=keep)}
     if truncated:  # "nothing found" must not be read as "nothing happened"
         result["truncated"] = True
-        result["covers_from"] = moment(found[0]["at"])
+        result["covers_from"] = moment(found[0]["at"]) if found else None
     return result
 
 
 def restarts(hours: int = 1) -> dict[str, int]:
-    """Automatic restarts per unit, from systemd's own message id: the doctor keeps no state between questions."""
-    found, _ = entries(f"MESSAGE_ID={RESTART_ID}", hours=hours, limit=2000)
+    """Automatic restarts per system unit, from systemd's own message id: the doctor keeps no state between questions.
+    Only entries of process 1 count, because any local process may write to the journal with that id."""
+    found, _ = entries(f"MESSAGE_ID={RESTART_ID}", "_PID=1", hours=hours, limit=2000)
     counts: dict[str, int] = {}
     for item in found:
-        counts[item["unit"]] = counts.get(item["unit"], 0) + 1
+        unit = clean(item["unit"], 120)
+        counts[unit] = counts.get(unit, 0) + 1
     return counts
 
 
-def kernel_errors(hours: int = 24, *extra: str, this_boot: bool = False) -> list[dict]:
+def kernel_errors(hours: int = 24, *extra: str, this_boot: bool = False, level: str = "error") -> list[dict]:
     boot = "--boot=0" if this_boot else "--boot=all"
-    return entries("--dmesg", boot, *extra, hours=hours, level="error", limit=5000)[0]
+    return entries("--dmesg", boot, *extra, hours=hours, level=level, limit=5000)[0]

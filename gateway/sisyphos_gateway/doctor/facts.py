@@ -10,11 +10,12 @@ import urllib.request
 from pathlib import Path
 
 from .clean import clean
-from .system import Unreadable, read, run
+from .system import TimedOut, Unreadable, read, run
 
 PANEL = "http://127.0.0.1:11435"
 PROBE_FILE = Path("/run/sisyphos-doctor-probe/docker.json")
 PROBE_MAX_AGE = 15 * 60
+OVERVIEW_MAX_AGE = 2 * 60
 OWN_UNITS = ("llama-swap.service", "llama-swap-admin.service", "sisyphos-gateway.service", "sisyphos-edge.service")
 REAL_FILESYSTEMS = {"ext2", "ext3", "ext4", "xfs", "btrfs", "f2fs", "vfat", "exfat", "ntfs3", "fuseblk", "zfs"}
 NAME_TO_RESOLVE = "example.com"
@@ -149,6 +150,12 @@ def own_units() -> dict[str, str]:
     return dict(zip(OWN_UNITS, states))
 
 
+def manager_states() -> dict[str, str]:
+    """What NetworkManager believes about each device."""
+    out = run("nmcli", "-t", "-f", "DEVICE,TYPE,STATE", "device")
+    return dict(line.split(":")[0::2] for line in out.splitlines() if line.count(":") == 2)
+
+
 def links() -> list[dict]:
     """Physical network cards, with the driver and the kernel's name of the device: that is where their errors are."""
     try:
@@ -156,10 +163,9 @@ def links() -> list[dict]:
     except ValueError as exc:
         raise Unreadable("ağ arayüzleri okunamadı") from exc
     try:
-        manager = dict(line.split(":")[0::2] for line in
-                       run("nmcli", "-t", "-f", "DEVICE,TYPE,STATE", "device").splitlines() if line.count(":") == 2)
+        manager = manager_states()
     except Unreadable:
-        manager = {}
+        manager = {}  # the cards are still worth listing; the report asks manager_states on its own and says so
     found = []
     for row in rows:
         device = Path("/sys/class/net") / row["ifname"] / "device"
@@ -179,12 +185,16 @@ def routing() -> dict:
         routes = json.loads(run("ip", "-j", "route", "show", "default") or "[]")
     except ValueError as exc:
         raise Unreadable("yönlendirme tablosu okunamadı") from exc
+    return {"default_via": sorted({str(r.get("dev")) for r in routes})}
+
+
+def names() -> dict:
+    """Whether names resolve. It waits long for servers that do not answer, so a timeout means no; a `resolvectl` that
+    cannot be run says nothing about the network."""
     try:
-        run("resolvectl", "query", "--legend=no", NAME_TO_RESOLVE, timeout=6)
-        resolves = True
-    except Unreadable:
-        resolves = False
-    return {"default_via": sorted({str(r.get("dev")) for r in routes}), "names_resolve": resolves}
+        return {"resolve": bool(run("resolvectl", "query", "--legend=no", NAME_TO_RESOLVE, timeout=6, ok=(0, 1)).strip())}
+    except TimedOut:
+        return {"resolve": False}
 
 
 def _panel(path: str):
@@ -210,9 +220,13 @@ def gpus() -> list[dict]:
             return float(value)
         except (TypeError, ValueError):
             return None
+    overview = _panel("/api/overview")
+    # The panel answers with an empty or an old list when nvidia-smi fails, e.g. after a driver update without a restart.
+    if not overview.get("gpus") or time.time() - (number(overview.get("sampled_at")) or 0) > OVERVIEW_MAX_AGE:
+        raise Unreadable("panel ekran kartlarını okuyamıyor (sürücü güncellendiyse yeniden başlatmak gerekir)")
     return [{"index": row.get("index"), "name": clean(row.get("name") or "?", 60), "temp_c": number(row.get("temperature")),
              "used_mb": number(row.get("used")), "total_mb": number(row.get("total")),
-             "load_pct": number(row.get("utilization"))} for row in _panel("/api/overview").get("gpus", [])]
+             "load_pct": number(row.get("utilization"))} for row in overview["gpus"]]
 
 
 def models() -> dict:

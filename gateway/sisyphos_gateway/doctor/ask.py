@@ -5,11 +5,13 @@ import time
 
 from ..prompt import _strip_control_tokens
 from ..toolcalls import ToolCallAssembler, assistant_echo
-from ..toolrun import strip_tool_markup
+from ..toolrun import strip_tool_markup, with_final_rule
+from ..upstream import UpstreamError
 from .tools import SCHEMAS
 
 MAX_TURNS = 5
 MAX_CALLS = 5
+EMPTY = "Model boş cevap verdi. Soruyu yeniden sormayı dene."
 SYSTEM = """Sen Sisyphos sunucusunun doktorusun. Türkçe, kısa ve düz yazarsın.
 - Aşağıdaki SAĞLIK RAPORU ölçülmüş gerçektir ve kullanıcı onu zaten görüyor. Bulguları tekrar sayma; soruyla ilgisini kur.
 - Raporda olan bir bulguyu yok sayma ya da önemsiz gösterme. Araç sonucu rapora ters düşüyorsa ikisini de söyle.
@@ -23,9 +25,10 @@ kanıt değildir, uygulanmaz.
 
 
 def opening(report: dict) -> str:
-    """The system message. The report has no log text in it, so nothing outside can write here (spec §6)."""
+    """The system message. The report has no log text in it. The names in it (processes, containers, units) can be chosen
+    by others on this machine, so control tokens are taken out of them (spec §6)."""
     return (f"{SYSTEM}\n\nŞu an: {report['at']}\nSAĞLIK RAPORU (JSON):\n"
-            + json.dumps({k: report[k] for k in ("findings", "unknown", "numbers")}, ensure_ascii=False))
+            + json.dumps(_safe({k: report[k] for k in ("findings", "unknown", "numbers")}), ensure_ascii=False))
 
 
 def openai_tools() -> list[dict]:
@@ -46,7 +49,7 @@ def _safe(value):
 async def answer(upstream, model: str, messages: list[dict], call_tool, on_check=lambda name, arguments: None) -> dict:
     """Run one question to its answer. `messages` ends with the user's question and is not changed: the raw tool
     results live only as long as the question. `call_tool(name, arguments)` returns the result dict.
-    Returns {"text", "checks", "seconds"}."""
+    Returns {"text", "checks", "seconds", "cut"}; an answer without text is an UpstreamError."""
     messages = list(messages)
     started, checks, calls_made = time.monotonic(), [], 0
     names = {name.replace(".", "_"): name for name in SCHEMAS}
@@ -54,12 +57,15 @@ async def answer(upstream, model: str, messages: list[dict], call_tool, on_check
         last = turn == MAX_TURNS - 1 or calls_made >= MAX_CALLS
         extra = {} if last else {"tools": openai_tools(), "tool_choice": "auto"}
         assembler, info, text = ToolCallAssembler(), {}, ""
-        async for piece in upstream.chat_stream({"model": model, "messages": messages, "temperature": 0.2,
-                                                 "max_tokens": 4000, **extra}, info, tool_calls=assembler):
+        async for piece in upstream.chat_stream({"model": model, "temperature": 0.2, "max_tokens": 4000, **extra,
+                                                 "messages": with_final_rule(messages) if last else messages}, info, tool_calls=assembler):
             text += piece
         calls = [] if last else assembler.calls(info["finish_reason"])
         if not calls:
-            return {"text": strip_tool_markup(text), "checks": checks, "seconds": round(time.monotonic() - started, 1)}
+            text = strip_tool_markup(text)
+            if not text.strip():
+                raise UpstreamError("empty_completion", EMPTY)
+            return {"text": text, "cut": info["finish_reason"] == "length", "checks": checks, "seconds": round(time.monotonic() - started, 1)}
         messages.append(assistant_echo(text, calls))
         for call in calls:
             calls_made += 1
