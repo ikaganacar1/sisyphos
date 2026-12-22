@@ -31,11 +31,17 @@ def title_from(text: str) -> str:
     return line if len(line) <= TITLE_CHARS else line[: TITLE_CHARS - 1].rstrip() + "…"
 
 
-def request_hash(conversation_id: str, text: str, model: str | None, web: bool, attachments: list[str]) -> str:
-    """Fingerprint of everything a send request asks for; a replay must match it exactly."""
-    canonical = json.dumps({"conversation_id": conversation_id, "text": text, "model": model, "web": bool(web),
-                            "attachments": list(attachments)}, sort_keys=True, separators=(",", ":"),
-                           ensure_ascii=False)
+def request_hash(conversation_id: str, text: str, model: str | None, web: bool, attachments: list[str],
+                 tools: bool = False) -> str:
+    """Fingerprint of everything a send request asks for; a replay must match it exactly.
+
+    `tools` enters only when true, so the fingerprint of a request without tools never changed (plan P4a T14).
+    """
+    fields = {"conversation_id": conversation_id, "text": text, "model": model, "web": bool(web),
+              "attachments": list(attachments)}
+    if tools:
+        fields["tools"] = True
+    canonical = json.dumps(fields, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return hashlib.sha256(canonical.encode()).hexdigest()
 
 
@@ -72,9 +78,10 @@ class RunManager:
             self._finish(run, "error", *RESTARTED)
 
     async def submit(self, *, conversation: dict, device: dict, client_msg_id: str, text: str,
-                     model: str | None, web: bool, attachment_ids: list[str]) -> dict:
+                     model: str | None, web: bool, attachment_ids: list[str],
+                     tools: bool = False) -> dict:
         """Create the turn. Returns {run_id, user_message_id, assistant_message_id}."""
-        fingerprint = request_hash(conversation["id"], text, model, web, attachment_ids)
+        fingerprint = request_hash(conversation["id"], text, model, web, attachment_ids, tools)
         replayed = self.replay(conversation["id"], device, client_msg_id, fingerprint, text)
         if replayed:
             return replayed
@@ -90,11 +97,13 @@ class RunManager:
                     raise ApiError(404, "conversation_not_found", "Sohbet bulunamadı.")
                 user = self._store.add_message(conversation["id"], "user", text, model=chosen,
                                                attachments=[u["id"] for u in uploads], device_id=device["id"],
-                                               client_msg_id=client_msg_id, request_hash=fingerprint)
+                                               client_msg_id=client_msg_id, request_hash=fingerprint,
+                                               tainted=bool(uploads))
                 assistant = self._store.add_message(conversation["id"], "assistant", "", model=chosen,
                                                     status="pending")
                 run = self._store.create_run(conversation_id=conversation["id"], user_message_id=user["id"],
-                                             assistant_message_id=assistant["id"], model=chosen, web=web)
+                                             assistant_message_id=assistant["id"], model=chosen, web=web, tools=tools,
+                                             device_id=device["id"])
                 self._store.update_conversation(conversation["id"], title=title)
         except sqlite3.IntegrityError:
             # A concurrent request with the same client_msg_id committed first (we awaited above).
@@ -191,7 +200,7 @@ class RunManager:
             LOG.exception("run %s could not be marked failed", run["id"])
 
     async def _execute(self, run: dict, switched: bool) -> None:
-        progress = {"text": ""}
+        progress = {"text": "", "tainted": False, "sensitive": False}
         watcher = None
         loading_since = None
 
@@ -209,26 +218,17 @@ class RunManager:
                     self._model_state_event(run["model"], "loading")
                     watcher = asyncio.create_task(self._catalog.watch_loading(self._bus, run["model"], loading_since))
                     watcher.add_done_callback(self._watcher_done)
-                user = self._store.get_message(run["user_message_id"])
-                history = answered_turns(self._store.list_messages(run["conversation_id"], before=user["id"],
-                                                                   limit=HISTORY_LIMIT))
-                sources = await self._gather_sources(run, user, history) if run["web"] else []
-                attachments = [self._attachment(upload_id) for upload_id in user["attachments"]]
-                if sources:
-                    sources = fit_sources(sources, source_budget(user["text"], attachments))
-                messages = build_messages(history, user["text"], attachments, sources)
-                if sources:  # only what the model sees, and only once the prompt could be built
-                    self._publish_sources(run, sources)
+                messages = await self._first_prompt(run, progress)
                 info = await self._generate(run, messages, progress, watcher)
             if not progress["text"].strip():
                 raise UpstreamError("empty_completion", EMPTY_AFTER_REASONING if info["reasoning"] else EMPTY)
             self._finish(run, "done", text=progress["text"], usage=info["usage"],
-                         finish_reason=info.get("finish_reason"))
+                         finish_reason=info.get("finish_reason"), **self._marks(progress))
         except asyncio.CancelledError:
             if self._closing:
-                self._finish(run, "error", *RESTARTED, text=progress["text"])
+                self._finish(run, "error", *RESTARTED, text=progress["text"], **self._marks(progress))
             else:
-                self._finish(run, "cancelled", *CANCELLED, text=progress["text"])
+                self._finish(run, "cancelled", *CANCELLED, text=progress["text"], **self._marks(progress))
                 if owns_load():
                     # This task is being cancelled, so do not await here: publish from a detached task.
                     self._start_true_state(run["model"])
@@ -241,17 +241,40 @@ class RunManager:
                 code = "model_load_failed"
             if code == "model_load_failed":
                 self._model_state_event(run["model"], "failed", exc.message)
-            self._finish(run, "error", code, exc.message, text=progress["text"])
+            self._finish(run, "error", code, exc.message, text=progress["text"], **self._marks(progress))
             if code != "model_load_failed" and owns_load():
                 self._start_true_state(run["model"])
         except Exception:
             LOG.exception("run %s failed", run["id"])
-            self._finish(run, "error", "internal_error", "Beklenmeyen bir hata oluştu.", text=progress["text"])
+            self._finish(run, "error", "internal_error", "Beklenmeyen bir hata oluştu.", text=progress["text"],
+                         **self._marks(progress))
             if owns_load():
                 self._start_true_state(run["model"])
         finally:
             if watcher is not None:
                 watcher.cancel()
+
+    async def _first_prompt(self, run: dict, progress: dict) -> list[dict]:
+        """History, web sources and attachments of the run's first model turn. Also settles the run's taint (T12)
+        and sensitive origin (T13) from what enters the context."""
+        user = self._store.get_message(run["user_message_id"])
+        history = answered_turns(self._store.list_messages(run["conversation_id"], before=user["id"],
+                                                           limit=HISTORY_LIMIT))
+        progress["tainted"] = bool(run["web"] or user["tainted"] or any(m["tainted"] for m in history))
+        progress["sensitive"] = any(m["sensitive_origin"] for m in history)
+        searchable = [m for m in history if not m["sensitive_origin"]]  # phone data never reaches SearXNG (§11.4)
+        sources = await self._gather_sources(run, user, searchable) if run["web"] else []
+        attachments = [self._attachment(upload_id) for upload_id in user["attachments"]]
+        if sources:
+            sources = fit_sources(sources, source_budget(user["text"], attachments))
+        messages = build_messages(history, user["text"], attachments, sources)
+        if sources:  # only what the model sees, and only once the prompt could be built
+            self._publish_sources(run, sources)
+        return messages
+
+    @staticmethod
+    def _marks(progress: dict) -> dict:
+        return {"tainted": progress.get("tainted", False), "sensitive_origin": progress.get("sensitive", False)}
 
     def _model_state_event(self, model: str, state: str, message: str | None = None) -> None:
         data = {"name": model, "state": state}
@@ -378,13 +401,15 @@ class RunManager:
 
     def _finish(self, run: dict, state: str, code: str | None = None, message: str | None = None, *,
                 text: str | None = None, usage: dict | None = None,
-                finish_reason: str | None = None) -> None:
+                finish_reason: str | None = None, tainted: bool = False,
+                sensitive_origin: bool = False) -> None:
         """Record a terminal state and its event in one transaction. Later calls for the same run do nothing."""
         with self._store.transaction():
             current = self._store.get_run(run["id"])
             if current is None or current["state"] in TERMINAL_RUN_STATES:
                 return
-            self._store.update_message(run["assistant_message_id"], text=text, status=state)
+            self._store.update_message(run["assistant_message_id"], text=text, status=state,
+                                       tainted=tainted or None, sensitive_origin=sensitive_origin or None)
             self._store.update_run(run["id"], state=state, stage=state, error_code=code, error_message=message,
                                    usage=usage, finish_reason=finish_reason, finished=True)
             ids = self._event_ids(run)
