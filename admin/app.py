@@ -43,6 +43,18 @@ def parse_origins(text):
     return {origin.strip().lower().rstrip("/") for origin in text.split(",") if origin.strip()}
 
 
+class WithoutPolling(logging.Filter):
+    """Successful reads are the open pages asking again every few seconds; they were three quarters of the system journal.
+    Actions and refusals stay: without a login those lines are the only record of who used the panel."""
+
+    def filter(self, record):
+        args = record.args  # uvicorn: (client address, method, path, HTTP version, status)
+        return not (isinstance(args, tuple) and len(args) == 5 and args[1] == "GET" and args[4] < 400)
+
+
+logging.getLogger("uvicorn.access").addFilter(WithoutPolling())
+
+
 # Browser origins that may call the inference paths besides the panel's own hosts.
 ALLOWED_ORIGINS = parse_origins(os.getenv("LLAMA_ADMIN_ALLOWED_ORIGINS", ""))
 PANEL_NETWORKS = (ip_network("100.64.0.0/10"), ip_network("fd7a:115c:a1e0::/48")) + tuple(

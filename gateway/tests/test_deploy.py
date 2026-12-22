@@ -662,12 +662,6 @@ def test_the_panel_stops_quickly_while_a_live_stream_is_open():
     assert "--timeout-graceful-shutdown 3" in line
 
 
-def test_the_panel_does_not_write_every_request_to_the_journal():
-    # Its pages poll: those lines were three quarters of the journal and pushed older errors out of it.
-    line = next(l for l in (ROOT / "llama-swap-admin.service").read_text().splitlines() if l.startswith("ExecStart="))
-    assert "--no-access-log" in line
-
-
 def test_the_edge_unit_is_sandboxed_and_its_root_master_keeps_only_what_nginx_needs():
     edge = unit("sisyphos-edge.service")
     for name in ("NoNewPrivileges", "PrivateTmp", "PrivateDevices", "ProtectHome", "ProtectKernelTunables",
