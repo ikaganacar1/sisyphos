@@ -494,7 +494,9 @@ class MonitorRepository(
     /** Reads the snapshot, seeds the open alerts, and returns it for the server screen. */
     suspend fun refresh() = api.monitorSnapshot().also {
         alerts.replaceAll(it.alerts)
-        onSnapshot(it.alerts.map { alert -> alert.alertId }.toSet())
+        // Before the first sampling (a gateway that just restarted) the list is empty because nothing is known yet,
+        // not because the alerts are over: it must not cancel the notifications of alerts that are still open.
+        if (it.sampledAt != null) onSnapshot(it.alerts.map { alert -> alert.alertId }.toSet())
     }
 }
 

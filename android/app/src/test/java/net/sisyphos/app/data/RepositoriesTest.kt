@@ -422,7 +422,7 @@ class RepositoriesTest {
         val told = mutableListOf<Set<String>>()
         server.enqueue(
             MockResponse().setBody(
-                """{"alerts":[{"alert_id":"a1","level":"warning","title":"t","body":"b"}]}""",
+                """{"alerts":[{"alert_id":"a1","level":"warning","title":"t","body":"b"}],"sampled_at":"2026-12-22T10:00:00Z"}""",
             ),
         )
         MonitorRepository(api, AlertsState()) { told += it }.refresh()
@@ -437,5 +437,18 @@ class RepositoriesTest {
         assertEquals("B", chat.openConversationId)
         chat.clearOpen("B")
         assertNull(chat.openConversationId)
+    }
+
+    @Test
+    fun aSnapshotBeforeTheFirstSamplingCancelsNothingAndKeepsTheAlerts() = runTest {
+        val api = SisyphosApi(OkHttpClient(), { server.url("/") })
+        val told = mutableListOf<Set<String>>()
+        val state = AlertsState()
+        server.enqueue(MockResponse().setBody("""{"alerts":[{"alert_id":"a1","level":"warning","title":"t","body":"b"}],"sampled_at":"2026-12-22T10:00:00Z"}"""))
+        server.enqueue(MockResponse().setBody("""{"alerts":[]}""")) // a gateway that just restarted: not sampled yet
+        val repo = MonitorRepository(api, state) { told += it }
+        repo.refresh()
+        repo.refresh()
+        assertEquals(listOf(setOf("a1")), told) // the empty, unsampled list told the notifier nothing
     }
 }

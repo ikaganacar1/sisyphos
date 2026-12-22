@@ -175,7 +175,7 @@ class AppContainer(context: Context, val keyProvider: KeyProvider = AndroidKeySt
     @Volatile
     private var lastServerLeaf: Long? = null
 
-    private fun onServerLeaf(notAfter: Long) {
+    internal fun onServerLeaf(notAfter: Long) {
         if (lastServerLeaf == notAfter) return
         lastServerLeaf = notAfter
         appScope.launch { settings.setServerCertNotAfter(notAfter) }
@@ -356,6 +356,7 @@ class AppContainer(context: Context, val keyProvider: KeyProvider = AndroidKeySt
         toolNotifier.cancelAll() // no card of the old pairing may stay on the lock screen
         chainStore.clear()
         keyProvider.delete()
+        lastServerLeaf = null // the next server's date must be stored even if it is the same number
         _paired.value = false
         events.acknowledgePairing()
         selector.clear()

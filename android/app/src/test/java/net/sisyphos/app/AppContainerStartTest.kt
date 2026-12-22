@@ -105,6 +105,22 @@ class AppContainerStartTest {
         assertEquals(soon, running.certificateExpiry.value.earliest)
     }
 
+    @Test
+    fun theServerLeafDateIsStoredAgainAfterAnUnpair() {
+        val running = start()
+        storeChain()
+        running.onPaired(payload)
+        val date = System.currentTimeMillis() + 90 * DAY
+        running.onServerLeaf(date)
+        waitFor { running.certificateExpiry.value.serverNotAfter == date }
+        running.unpair()
+        waitFor { !prefs.getBoolean("wipe_pending", true) }
+        storeChain()
+        running.onPaired(payload)
+        running.onServerLeaf(date) // the same number from the new server
+        waitFor { running.certificateExpiry.value.serverNotAfter == date }
+    }
+
     private fun waitFor(block: () -> Boolean) {
         val end = System.currentTimeMillis() + 5_000
         while (!block()) {

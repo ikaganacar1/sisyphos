@@ -110,9 +110,14 @@ class PairingSession(
     /** At process start: finishes a wipe that was interrupted (the flag is still set), before anything reads Room. */
     fun recover() {
         if (!flag.pending) return
-        runBlocking(io) {
-            wipe()
-            flag.pending = false
+        try {
+            runBlocking(io) {
+                wipe()
+                flag.pending = false
+            }
+        } catch (_: Exception) {
+            // The mark stays set. The container has cleared the chain and the key already, so the app is unpaired
+            // and shows no data of the old pairing; the next pairing redoes the wipe first ([awaitCleanSlate]).
         }
     }
 }
