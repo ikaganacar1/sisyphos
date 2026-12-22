@@ -1,5 +1,6 @@
 import dataclasses
 import json
+import re
 from datetime import datetime
 
 import httpx
@@ -476,9 +477,15 @@ def test_pending_proposals_only_for_the_owner_device(client, ctx, device, fake):
         mine = client.get(f"/api/v1/runs/{ids['run_id']}", headers=device["headers"]).json()["pending_proposals"]
         assert len(mine) == 1 and set(mine[0]) == {
             "proposal_id", "run_id", "conversation_id", "assistant_message_id", "tool", "args", "risk", "reason",
-            "expires_at", "forced_ask"}
+            "expires_at", "forced_ask", "server_time"}
         assert mine[0]["proposal_id"] == proposal["id"]
+        server_time = mine[0]["server_time"]
+        assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z", server_time)  # same shape as expires_at
+        assert re.sub(r"\d", "0", server_time) == re.sub(r"\d", "0", mine[0]["expires_at"])
+        assert proposal["created_at"] <= server_time < mine[0]["expires_at"]
         assert mine[0]["assistant_message_id"] == ids["assistant_message_id"]
+        [event] = [e for e in tool_events(ctx, ids["run_id"]) if e["type"] == "tool.proposal"]
+        assert "server_time" not in event["data"]  # only the REST view carries the gateway's clock
         theirs = client.get(f"/api/v1/runs/{ids['run_id']}", headers=other).json()["pending_proposals"]
         assert theirs == []
         answer(client, device, ids["run_id"], proposal["id"], result={})

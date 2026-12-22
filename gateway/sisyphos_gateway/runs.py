@@ -163,8 +163,9 @@ class RunManager:
         message = self._store.get_message(run["assistant_message_id"])
         error = {"code": run["error_code"], "message": run["error_message"]} if run["error_code"] else None
         mine = device_id is not None and device_id == run["device_id"]  # other devices never see proposals (T5)
-        pending = ([proposal_view(p, run["assistant_message_id"]) for p in self._store.pending_proposals(run["id"])]
-                   if mine else [])
+        now = utcnow()  # the phone measures a proposal's remaining time against the gateway's clock, not its own
+        pending = ([{**proposal_view(p, run["assistant_message_id"]), "server_time": now}
+                    for p in self._store.pending_proposals(run["id"])] if mine else [])
         return {"id": run["id"], "conversation_id": run["conversation_id"], "user_message_id": run["user_message_id"],
                 "assistant_message_id": run["assistant_message_id"], "model": run["model"], "state": run["state"],
                 "stage": run["stage"], "text_so_far": message["text"], "text_length": len(message["text"]),
