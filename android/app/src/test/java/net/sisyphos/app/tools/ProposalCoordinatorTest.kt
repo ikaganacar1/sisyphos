@@ -73,12 +73,13 @@ class ProposalCoordinatorTest {
         "device.time" to ToolSetting(true, Policy.AUTO),
     )
     private var tainted = false
+    private var onTaint: () -> Unit = {}
     private var showing = false
     private var permitted = true
 
     private fun TestScope.coordinator() = ProposalCoordinator(
         journal = daos.journal, history = daos.history, registry = registry, settings = { settings },
-        permitted = { permitted }, taint = { tainted }, api = api, notifier = notifier, isShowing = { showing },
+        permitted = { permitted }, taint = { onTaint(); tainted }, api = api, notifier = notifier, isShowing = { showing },
         scope = this, io = StandardTestDispatcher(testScheduler), clock = { now },
     )
 
@@ -303,6 +304,55 @@ class ProposalCoordinatorTest {
     fun anExecutingReadOnlyToolRunsAgainAfterARestart() = runTest {
         seed("P1", "device.status", "executing", run = "R1")
         coordinator().resume()
+        advanceUntilIdle()
+        assertEquals(JournalState.REPORTED.wire, row().state)
+        assertEquals(1, probe.reads)
+    }
+
+    @Test
+    fun aSlowTaintCheckThatOutlastsTheDeadlineNeverRuns() = runTest {
+        onTaint = { now += 31_000 }
+        coordinator().receive(proposal())
+        advanceUntilIdle()
+        assertEquals(JournalState.EXPIRED.wire, row().state)
+        assertEquals(0, probe.reads)
+        assertTrue(api.posted.isEmpty())
+    }
+
+    @Test
+    fun anExecutingReadOnlyToolPastItsDeadlineIsUncertain() = runTest {
+        seed("P1", "device.status", "executing", run = "R1")
+        now += 31_000
+        coordinator().resume()
+        advanceUntilIdle()
+        assertEquals(0, probe.reads)
+        assertEquals(JournalState.UNCERTAIN.wire, row().state)
+        val request = api.posted.single().second
+        assertEquals("uncertain", request.result!!.jsonObject["error"]!!.jsonPrimitive.content)
+    }
+
+    @Test
+    fun anExecutingReadOnlyToolTheGatewayNoLongerWaitsForIsUncertain() = runTest {
+        seed("P1", "device.status", "executing", run = "R1")
+        api.notPending += "P1"
+        coordinator().resume()
+        advanceUntilIdle()
+        assertEquals(0, probe.reads)
+        assertEquals(JournalState.UNCERTAIN.wire, row().state)
+        assertEquals("failed", api.posted.single().second.status)
+    }
+
+    @Test
+    fun aGatewayErrorLeavesAnExecutingReadOnlyToolForTheNextResume() = runTest {
+        seed("P1", "device.status", "executing", run = "R1")
+        api.runFailsWith = IOException()
+        val c = coordinator()
+        c.resume()
+        advanceUntilIdle()
+        assertEquals(JournalState.EXECUTING.wire, row().state)
+        assertEquals(0, probe.reads)
+        api.runFailsWith = null
+        c.resume()
         advanceUntilIdle()
         assertEquals(JournalState.REPORTED.wire, row().state)
         assertEquals(1, probe.reads)

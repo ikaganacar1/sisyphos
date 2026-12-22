@@ -205,6 +205,7 @@ class ProposalCoordinator(
             }
             true -> Unit
         }
+        if (expireIfLate(row)) return // the window may have closed during taint() or the check above
         // EXECUTING is on disk before the tool runs: a crash in between can never run it twice unnoticed (§11.3).
         if (!journal.moveTo(id, JournalState.EXECUTING, clock())) return
         runTool(row, spec)
@@ -229,8 +230,16 @@ class ProposalCoordinator(
 
     private suspend fun recoverExecuting(row: JournalEntity) {
         val spec = registry.get(row.tool)
-        if (spec != null && spec.risk != Risk.CRITICAL) return runTool(row, spec) // read-only: harmless again
-        // A critical action may have happened: never again. The owner and the model hear "uncertain" (§11.3).
+        if (spec != null && spec.risk != Risk.CRITICAL && clock() <= row.deadlineAt) {
+            // Read-only: harmless to run again, but only while the gateway still waits for the answer.
+            when (pendingAtGateway(row)) {
+                null -> return // cannot tell: stays EXECUTING for the next resume()
+                true -> return runTool(row, spec)
+                false -> Unit
+            }
+        }
+        // A critical action may have happened, or the window is gone: never again. The owner and the model hear
+        // "uncertain" (§11.3).
         val moved = journal.moveTo(row.proposalId, JournalState.UNCERTAIN, clock(), reportStatus = FAILED,
                                    resultJson = failure("uncertain").toString())
         if (moved) report(row.proposalId)
