@@ -476,6 +476,27 @@ def test_tool_events_are_never_sent_to_another_device(client, ctx, device, fake)
     assert [e["type"] for e in mine if e["type"].startswith("tool.")] == ["tool.proposal", "tool.resolved"]
 
 
+def test_a_failure_right_after_the_proposal_never_leaves_a_pending_row(client, ctx, device, fake, monkeypatch):
+    real_status = ctx.runs._status
+
+    def failing_status(run, stage, detail):
+        if stage == "waiting_tool":
+            raise RuntimeError("boom")
+        real_status(run, stage, detail)
+
+    monkeypatch.setattr(ctx.runs, "_status", failing_status)
+    fake.turns = [tool_turn(("c1", "device_status", "{}")), text_turn("Tamam.")]
+    with phone(client, ctx, device):
+        _, ids = start(client, device)
+        run = wait_run(client, device["headers"], ids["run_id"])
+    assert run["state"] == "error" and run["error"]["code"] == "internal_error"
+    [row] = proposal_rows(ctx, ids["run_id"])
+    assert row["status"] == "unavailable"
+    assert ctx.store.pending_proposals(ids["run_id"]) == [] and ctx.store.all_pending_proposals() == []
+    assert [e["data"]["status"] for e in tool_events(ctx, ids["run_id"]) if e["type"] == "tool.resolved"] == [
+        "unavailable"]
+
+
 def test_cancel_while_waiting_ends_the_run_and_the_proposal(client, ctx, device, fake):
     fake.turns = [tool_turn(("c1", "device_status", "{}")), text_turn("Tamam.")]
     with phone(client, ctx, device, tools=({**STATUS, "decision": "ask"},)):

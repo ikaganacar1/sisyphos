@@ -521,15 +521,22 @@ class RunManager:
         if proposal["status"] != "pending":
             return Outcome(proposal["status"])
         future = self._broker.register(proposal["id"])  # before any await: no answer can arrive unseen
-        self._status(run, "waiting_tool", WAITING_DETAIL if decision == "ask" else RUNNING_DETAIL)
         try:
-            return await asyncio.wait_for(asyncio.shield(future), timeout)
-        except TimeoutError:
-            if self._settle(proposal, "timeout"):
-                return Outcome("timeout")
-            return future.result() if future.done() else Outcome("timeout")  # the phone won by a hair
-        except asyncio.CancelledError:
-            self._settle(proposal, "unavailable" if self._closing else "cancelled")
+            self._status(run, "waiting_tool", WAITING_DETAIL if decision == "ask" else RUNNING_DETAIL)
+            try:
+                return await asyncio.wait_for(asyncio.shield(future), timeout)
+            except TimeoutError:
+                if self._settle(proposal, "timeout"):
+                    return Outcome("timeout")
+                return future.result() if future.done() else Outcome("timeout")  # the phone won by a hair
+        except BaseException as exc:
+            # Cancel, shutdown, or a failure of the status publish or the settle: the row must never stay pending
+            # for a run that is over. A no-op when the proposal was settled already.
+            status = "unavailable" if self._closing or not isinstance(exc, asyncio.CancelledError) else "cancelled"
+            try:
+                self._settle(proposal, status)
+            except Exception:
+                LOG.exception("run %s: proposal %s could not be settled", run["id"], proposal["id"])
             raise
         finally:
             self._broker.discard(proposal["id"])
