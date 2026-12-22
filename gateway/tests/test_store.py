@@ -388,7 +388,7 @@ def test_scoped_events_are_filtered_per_device(store):
 def proposal(**overrides):
     base = {"id": "p1", "run_id": "r1", "conversation_id": "c1", "device_id": "A", "tool": "device.status",
             "tool_call_id": "call_1", "args": {}, "risk": "low", "reason": "", "forced_ask": False,
-            "decision": "auto", "created_at": "2026-12-22T10:00:00.000Z", "expires_at": "2026-12-22T10:00:30.000Z"}
+            "decision": "auto", "created_at": "2026-12-22T10:00:00.000Z", "expires_at": "2099-12-22T10:00:30.000Z"}
     return {**base, **overrides}
 
 
