@@ -17,6 +17,13 @@
 # A running edge is restarted (not reloaded: a reload keeps the old sandbox) when its unit file changed, and checked with
 # a TLS connection; if it does not come up, the previous unit file is put back and the script exits non-zero. A stopped
 # edge stays stopped.
+# Which bundle is kept: the bundle always belongs to the last release that is known to have worked, because it holds
+# the database as that release left it (a newer release migrates the database, the older one refuses it). A release
+# is known to have worked when EITHER it carries a `.good` mark in its release directory (written only after its own
+# probe passed, right after its install or rollback) OR the gateway answers a probe right before it is stopped for the
+# next switch (this covers releases installed by older versions of this script, which wrote no marks). The bundle is
+# replaced only when the release being replaced is known to have worked; otherwise the older bundle is kept and the
+# script says so (a failed release B must not overwrite the bundle of the working release A when C is installed).
 # `--rollback` puts the bundle back and probes again, and refuses to run twice for the same release; it loses what the gateway stored since the upgrade, so it asks.
 # It never touches the firewall, containers or the 25565 listener: the cutover is a separate, explicit step.
 set -euo pipefail
@@ -40,7 +47,9 @@ PROBE_SLEEP=1
 SRC=""
 STOPPED=false  # this run stopped the gateway and has not started it again yet
 
-step() { printf '\n== %s\n' "$*"; }
+say() { printf '%s\n' "$*" >&2 || true; }   # messages never stop a restore: a dead terminal makes printf fail
+note() { printf '%s\n' "$*" || true; }
+step() { printf '\n== %s\n' "$*" || true; }
 die() { printf 'install-gateway: %s\n' "$*" >&2; exit 1; }
 
 as_owner() {  # run a command as the checkout's owner with a clean environment: never as root inside the checkout
@@ -60,10 +69,17 @@ cleanup() {  # on any exit: drop the export, and never leave behind a gateway th
     if [[ -n $SRC ]]; then rm -rf "$SRC"; fi
     if [[ $STOPPED == true ]]; then
         STOPPED=false
-        printf 'install-gateway: stopped before it finished; starting the gateway again\n' >&2
+        say "install-gateway: stopped before it finished; starting the gateway again"
         systemctl restart sisyphos-gateway || true
     fi
     exit "$result"
+}
+
+set_traps() {  # HUP is a dropped terminal (ssh): it must end the run through cleanup like INT and TERM do
+    trap cleanup EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    trap 'exit 129' HUP
 }
 
 unit_wanted() {  # $1 = unit: was it meant to run? A crash-looping one is "activating" or "failed", not "active"
@@ -89,33 +105,44 @@ probe_edge() {  # the unit is active and a TLS connection is accepted (HTTP 400 
 
 refresh_edge() {  # $1 = a copy of the edge unit that was installed before ("" if none), $2 = true if the unit changed
     if [[ $2 != true ]]; then
-        if systemctl is-active --quiet sisyphos-edge; then systemctl reload sisyphos-edge; fi
+        if systemctl is-active --quiet sisyphos-edge; then
+            systemctl reload sisyphos-edge || {
+                say "install-gateway: systemctl reload sisyphos-edge FAILED; the edge keeps its old configuration"
+                say "  look at: journalctl -u sisyphos-edge -n 50 --no-pager"
+                return 1
+            }
+        fi
         return 0
     fi
     # A reload keeps the old sandbox: a unit that cannot start would only show at the next reboot. A stopped edge stays so.
     unit_wanted sisyphos-edge || return 0
     systemctl restart sisyphos-edge || true
-    if probe_edge; then echo "the edge answers on $EDGE_URL"; return 0; fi
-    printf 'install-gateway: THE EDGE DID NOT COME UP WITH THE NEW UNIT FILE (port 25565 would be dead)\n' >&2
-    printf '  look at: journalctl -u sisyphos-edge -n 50 --no-pager\n' >&2
+    if probe_edge; then note "the edge answers on $EDGE_URL"; return 0; fi
+    say "install-gateway: THE EDGE DID NOT COME UP WITH THE NEW UNIT FILE (port 25565 would be dead)"
+    say "  look at: journalctl -u sisyphos-edge -n 50 --no-pager"
     if [[ -z $1 ]]; then return 1; fi
     put "$1" "$UNIT_DIR/sisyphos-edge.service"
     systemctl daemon-reload
     systemctl restart sisyphos-edge || true
     if probe_edge; then
-        printf 'install-gateway: the previous edge unit is back and the edge answers; the rest of the release stays installed\n' >&2
+        say "install-gateway: the previous edge unit is back and the edge answers; the rest of the release stays installed"
     else
-        printf 'install-gateway: THE EDGE IS DOWN, also with the previous unit file; port 25565 does not answer\n' >&2
+        say "install-gateway: THE EDGE IS DOWN, also with the previous unit file; port 25565 does not answer"
     fi
     return 1
 }
 
-probe_gateway() {  # any HTTP answer from the app counts (a 401 is expected); gives up after PROBE_SECONDS
-    local deadline=$((SECONDS + PROBE_SECONDS)) code
+gateway_answers() {  # once: any HTTP answer from the app counts (a 401 is expected)
+    local code
+    code="$(curl -s -o /dev/null -w '%{http_code}' --connect-timeout 2 --max-time 5 \
+                --unix-socket "$SOCKET" http://localhost/api/v1/devices 2>/dev/null || true)"
+    [[ -n $code && $code != 000 ]]
+}
+
+probe_gateway() {  # gives up after PROBE_SECONDS
+    local deadline=$((SECONDS + PROBE_SECONDS))
     while ((SECONDS < deadline)); do
-        code="$(curl -s -o /dev/null -w '%{http_code}' --connect-timeout 2 --max-time 5 \
-                    --unix-socket "$SOCKET" http://localhost/api/v1/devices 2>/dev/null || true)"
-        if [[ -n $code && $code != 000 ]]; then return 0; fi
+        if gateway_answers; then return 0; fi
         sleep "$PROBE_SLEEP"
     done
     return 1
@@ -124,12 +151,12 @@ probe_gateway() {  # any HTTP answer from the app counts (a 401 is expected); gi
 probe_or_die() {
     step "Probe the gateway (up to $PROBE_SECONDS s)"
     if ! probe_gateway; then
-        printf 'install-gateway: the gateway does not answer on %s\n' "$SOCKET" >&2
-        printf '  look at:   journalctl -u sisyphos-gateway -n 50 --no-pager\n' >&2
-        printf '  roll back: sudo deploy/install-gateway.sh --rollback\n' >&2
+        say "install-gateway: the gateway does not answer on $SOCKET"
+        say "  look at:   journalctl -u sisyphos-gateway -n 50 --no-pager"
+        say "  roll back: sudo deploy/install-gateway.sh --rollback"
         exit 1
     fi
-    echo "the gateway answers"
+    note "the gateway answers"
 }
 
 bundle_files() {  # the files a release replaces, by their place; the bundle keeps them under their base names
@@ -160,15 +187,29 @@ put() {  # $1 = file, $2 = place: copy keeping owner and mode, then rename into 
     cp -p "$1" "$2.restore" && mv -f "$2.restore" "$2"
 }
 
+release_is_good() {  # $1 = release link (releases/<sha>): see the header for how the two rules combine
+    if [[ -f $PREFIX/$1/.good ]]; then return 0; fi
+    if [[ $2 == true ]] && gateway_answers; then touch "$PREFIX/$1/.good"; return 0; fi
+    return 1
+}
+
 switch_release() {  # $1 = sha; the release, PKI and staged configuration are ready
     local sha="$1" name previous running=false switching=false edge_changed=false edge_prev="" edge_ok=true
+    local keep="" older=""
     previous="$(readlink "$PREFIX/current" 2>/dev/null || true)"
     if [[ -n $previous && $previous != "releases/$sha" ]]; then switching=true; fi
     if gateway_wanted; then running=true; fi
     if [[ $switching == true ]]; then
-        # Keep what the replaced release ran with; a re-install of the same release keeps the older bundle.
-        if [[ $running == true ]]; then STOPPED=true; systemctl stop sisyphos-gateway; fi
-        save_bundle "$previous"
+        if [[ -f $PREFIX/rollback/release ]]; then older="$(<"$PREFIX/rollback/release")"; fi
+        if [[ -n $older ]] && ! release_is_good "$previous" "$running"; then
+            keep="$older"
+            say "install-gateway: $previous is not known to have worked (no mark, and the gateway does not answer now);"
+            say "  keeping the older rollback bundle ($older) instead of replacing it with one taken from $previous"
+        else
+            # Keep what the replaced release ran with; a re-install of the same release keeps the older bundle.
+            if [[ $running == true ]]; then STOPPED=true; systemctl stop sisyphos-gateway; fi
+            save_bundle "$previous"
+        fi
     fi
     for name in host.env capabilities.yaml edge/nginx.conf; do
         mv -f "$ETC/$name.new" "$ETC/$name"
@@ -189,16 +230,18 @@ switch_release() {  # $1 = sha; the release, PKI and staged configuration are re
     systemctl daemon-reload
     if [[ $running == true ]]; then systemctl restart sisyphos-gateway; STOPPED=false; fi
     refresh_edge "$edge_prev" "$edge_changed" || edge_ok=false
-    printf '\nInstalled release %s (previous: %s).\n' "$sha" "${previous:-none}"
+    note ""
+    note "Installed release $sha (previous: ${previous:-none})."
     if [[ $running == true ]]; then
         probe_or_die
+        touch "$PREFIX/releases/$sha/.good"  # only now: its probe passed
     else
-        echo "The gateway was not running and stays stopped."
+        note "The gateway was not running and stays stopped."
     fi
     if [[ $switching == true ]]; then
-        printf 'Rollback: sudo deploy/install-gateway.sh --rollback (puts the files and the database from %s/rollback\n' \
-            "$PREFIX"
-        printf 'back; messages written after this upgrade are lost).\n'
+        note "Rollback: sudo deploy/install-gateway.sh --rollback (puts the files and the database from $PREFIX/rollback"
+        note "back; messages written after this upgrade are lost)."
+        if [[ -n $keep ]]; then note "That bundle returns to $keep, the last release known to have worked."; fi
     fi
     [[ $edge_ok == true ]] || die "the release is installed, but the edge needs attention (see above)"
 }
@@ -213,11 +256,15 @@ rollback_release() {
         || die "the bundle has no database record (made by an older installer); restore by hand"
     [[ $(readlink "$PREFIX/current" 2>/dev/null || true) != "$release" ]] \
         || die "$release is already the current release (it was rolled back already); nothing to do"
-    printf 'Rolling back to %s. The gateway database goes back to the copy taken at the last upgrade:\n' "$release"
-    printf 'messages and conversations written since then are lost (the current database is kept in\n'
-    printf '%s/rolled-back/<time>). Type "yes" to continue: ' "$PREFIX"
+    note "Rolling back to $release. The gateway database goes back to the copy taken at the last upgrade:"
+    note "messages and conversations written since then are lost (the current database is kept in"
+    printf '%s/rolled-back/<time>). Type "yes" to continue: ' "$PREFIX" || true
     read -r answer || answer=""
     [[ $answer == yes ]] || die "not confirmed; nothing changed"
+    # From here on nothing may interrupt the restore halfway: INT and TERM are ignored, and a dropped terminal only
+    # silences the output (a half-moved database would be worse than a finished rollback nobody watched).
+    trap '' INT TERM
+    trap 'exec >/dev/null 2>&1' HUP
     if gateway_wanted; then running=true; fi
     if [[ $running == true ]]; then STOPPED=true; systemctl stop sisyphos-gateway; fi
     if [[ $(<"$PREFIX/rollback/database") == present ]]; then
@@ -230,7 +277,7 @@ rollback_release() {
             if [[ -e $PREFIX/rollback/$name ]]; then put "$PREFIX/rollback/$name" "$STATE/$name"; fi
         done
     else
-        echo "The bundle has no database (there was none): the current one is left as it is."
+        note "The bundle has no database (there was none): the current one is left as it is."
     fi
     if [[ -f $PREFIX/rollback/sisyphos-edge.service ]] \
             && ! cmp -s "$PREFIX/rollback/sisyphos-edge.service" "$UNIT_DIR/sisyphos-edge.service"; then
@@ -246,16 +293,20 @@ rollback_release() {
     systemctl daemon-reload
     if [[ $running == true ]]; then systemctl restart sisyphos-gateway; STOPPED=false; fi
     refresh_edge "$edge_prev" "$edge_changed" || edge_ok=false
-    printf '\nRolled back to %s.\n' "$release"
-    if [[ $running == true ]]; then probe_or_die; else echo "The gateway was not running and stays stopped."; fi
+    note ""
+    note "Rolled back to $release."
+    if [[ $running == true ]]; then
+        probe_or_die
+        touch "$PREFIX/$release/.good"
+    else
+        note "The gateway was not running and stays stopped."
+    fi
     [[ $edge_ok == true ]] || die "rolled back, but the edge needs attention (see above)"
 }
 
 main() {
     [[ $EUID -eq 0 ]] || die "run it with sudo"
-    trap cleanup EXIT
-    trap 'exit 130' INT
-    trap 'exit 143' TERM
+    set_traps
     if [[ $# -eq 1 && $1 == --rollback ]]; then
         exec 9>"$LOCK"
         flock -n 9 || die "another install is running"
