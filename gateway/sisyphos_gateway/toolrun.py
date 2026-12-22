@@ -21,7 +21,9 @@ LIMIT_EMPTY = "Model araç sınırına ulaştı ve cevap yazmadı."
 
 # Muse writes a call it may not make as text: `to=<name><|message|><atem:function_calls>…</atem:function_calls>`.
 _MUSE_CALL_BLOCK = re.compile(r"<atem:function_calls\s*>.*?(?:</atem:function_calls\s*>|\Z)", re.DOTALL | re.IGNORECASE)
-_MUSE_HEADER = re.compile(r"(?:^|(?<=\n))[ \t]*to=[\w.\-]{1,64}\s*<\|message\|>", re.IGNORECASE)
+# Anywhere in the text, with the channel word that may come before it and the constrain marker that may sit in it.
+_MUSE_HEADER = re.compile(r"(?:<\|channel\|>\s*\w+\s+)?to=[\w.\-]{1,64}(?:\s*<\|constrain\|>\s*\w+)?\s*<\|message\|>",
+                          re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -114,9 +116,45 @@ def with_final_rule(messages: list[dict]) -> list[dict]:
     return [{**first, "content": first["content"] + "\n\n" + FINAL_TOOLS_RULE}, *messages[1:]]
 
 
+def _json_object_end(text: str, start: int) -> int:
+    """Index just past the balanced JSON object that begins at `start`, or len(text) when it is cut off."""
+    depth, quoted, escaped = 0, False, False
+    for index in range(start, len(text)):
+        char = text[index]
+        if quoted:
+            escaped = not escaped and char == "\\"
+            quoted = escaped or char != '"'
+        elif char == '"':
+            quoted = True
+        elif char == "{":
+            depth += 1
+        elif char == "}":
+            depth -= 1
+            if depth == 0:
+                return index + 1
+    return len(text)
+
+
+def _drop_headers(text: str) -> str:
+    """Remove each Muse header, and the bare JSON object that follows it when there is no call-block wrapper."""
+    parts, position = [], 0
+    for match in _MUSE_HEADER.finditer(text):
+        if match.start() < position:
+            continue
+        parts.append(text[position:match.start()])
+        position = match.end()
+        body = position
+        while body < len(text) and text[body].isspace():
+            body += 1
+        if text.startswith("{", body):
+            position = _json_object_end(text, body)
+    parts.append(text[position:])
+    return "".join(parts)
+
+
 def strip_tool_markup(text: str) -> str:
     """A model that was not allowed to call may still write its call as text. Remove it from the saved answer (A1)."""
-    cleaned = _strip_control_tokens(_MUSE_HEADER.sub("", _MUSE_CALL_BLOCK.sub("", text)))
+    cleaned = _strip_control_tokens(_drop_headers(_MUSE_CALL_BLOCK.sub("", text)))
     return cleaned.strip() if cleaned != text else text
 
 

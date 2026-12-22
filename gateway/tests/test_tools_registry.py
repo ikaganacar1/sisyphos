@@ -4,6 +4,7 @@ import pytest
 
 from sisyphos_gateway.device_tools import OfferedTool
 from sisyphos_gateway.models import load_capabilities
+from sisyphos_gateway.toolrun import strip_tool_markup
 from sisyphos_gateway.tools import (REGISTRY, RESULT_LIMIT, ToolSpec, bound_result, by_wire, clean_result,
                                     schemas, summarize, valid_arguments)
 
@@ -96,3 +97,18 @@ def test_the_shipped_capabilities_offer_tools_on_the_measured_models():
     from sisyphos_gateway.config import PROJECT_ROOT
     caps = load_capabilities(PROJECT_ROOT / "capabilities.yaml")
     assert caps.tools == {"muse-fast": True, "qwen3.8-27b": True}
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("Pil %80. to=device_status<|message|>{}", "Pil %80."),
+    ("Bakıyorum <|channel|>commentary to=device_status<|message|>{}", "Bakıyorum"),
+    ("<|channel|>commentary to=device_status<|message|>", ""),
+    ('Tamam.\nto=device.status <|constrain|>json<|message|>{"a": {"b": "}"}, "c": 1} Devam.', "Tamam.\n Devam."),
+    ('x to=device_status<|message|><atem:function_calls><atem:invoke name="device_status"></atem:invoke>'
+     "</atem:function_calls>", "x"),
+    ("to=x<|message|>{\"cut\": ", ""),
+    ("Hedef to=5 olarak ayarlandı, to= işareti düz yazıdır.", "Hedef to=5 olarak ayarlandı, to= işareti düz yazıdır."),
+    ("Sonuç: {\"a\": 1}", "Sonuç: {\"a\": 1}"),
+])
+def test_strip_tool_markup_removes_headers_anywhere_with_their_bare_json_and_keeps_prose(text, expected):
+    assert strip_tool_markup(text) == expected
