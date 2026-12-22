@@ -120,14 +120,15 @@ def create_app(settings: Settings, *, upstream_transport=None, search=None, back
                 searxng = SearxngClient(settings.searxng_url)
                 reader = Reader()
                 provider = WebSearch(searxng, reader, upstream, catalog.capabilities, model_ready=catalog.is_ready)
+            device_tools = DeviceTools()
             runs = RunManager(store=store, bus=bus, upstream=upstream, catalog=catalog, settings=settings,
-                              search=provider or NullSearch())
+                              search=provider or NullSearch(), device_tools=device_tools)
             monitor = Monitor(upstream=upstream, store=store, bus=bus, settings=settings,
                               runs_active=lambda: runs.active_count)
             app.state.ctx = AppState(settings=settings, store=store, bus=bus,
                                      auth=DeviceAuth(store, settings.auth_cache_seconds), upstream=upstream,
                                      catalog=catalog, runs=runs, monitor=monitor,
-                                     device_tools=DeviceTools())
+                                     device_tools=device_tools)
             runs.recover()
             if background:
                 tasks = [asyncio.create_task(monitor.run()), asyncio.create_task(housekeeping(store, bus))]
