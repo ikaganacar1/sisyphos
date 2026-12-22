@@ -32,6 +32,9 @@ interface ConversationsBackend {
     fun lastMessages(): Flow<List<LastMessage>>
     fun activeRuns(): Flow<List<RunEntity>>
     suspend fun refresh()
+
+    /** The next older page, if there is one. */
+    suspend fun loadMore()
     suspend fun rename(id: String, title: String)
     suspend fun delete(id: String)
 }
@@ -44,6 +47,7 @@ class RepositoryConversationsBackend(
     override fun lastMessages() = db.messages().observeLastMessages()
     override fun activeRuns() = db.runs().observeActive()
     override suspend fun refresh() = repository.refresh()
+    override suspend fun loadMore() = repository.loadMore()
     override suspend fun rename(id: String, title: String) = repository.rename(id, title)
     override suspend fun delete(id: String) = repository.delete(id)
 }
@@ -118,6 +122,25 @@ class ConversationsViewModel(
                 errors.send(ListError.REFRESH)
             } finally {
                 refreshing.value = false
+            }
+        }
+    }
+
+    private var loadingMore = false
+
+    /** Called near the end of the list; one page at a time. A failure stays quiet: the next scroll asks again. */
+    fun loadMore() {
+        if (loadingMore) return
+        loadingMore = true
+        viewModelScope.launch {
+            try {
+                backend.loadMore()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // the pull-to-refresh and the next scroll are the retries
+            } finally {
+                loadingMore = false
             }
         }
     }
