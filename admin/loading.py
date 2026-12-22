@@ -178,7 +178,15 @@ class Startup:
 class Loading:
     def __init__(self):
         self.jobs = {}
+        self.stops = {}
         self.online = False
+
+    def expect_stop(self, model="*"):
+        """Record that the owner stopped one model, or all of them with "*"."""
+        self.stops[model] = time.time()
+
+    def stop_requested(self, model, since):
+        return max(self.stops.get(model, 0), self.stops.get("*", 0)) >= since
 
     def update(self, client, rows):
         states = {row["model"]: row["state"] for row in rows}
@@ -193,7 +201,7 @@ class Loading:
                     "ready"
                     if state in ("ready", "running")
                     else "stopped"
-                    if state in ("stopping", "stopped")
+                    if state in ("stopping", "stopped") or self.stop_requested(key, job.start)
                     else "failed"
                 )
         for row in rows:

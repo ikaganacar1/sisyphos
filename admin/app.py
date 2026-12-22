@@ -307,6 +307,8 @@ async def save_config(request: Request, change: Change):
     watch = await watch_reload(client)
     try:
         view, changed = await asyncio.to_thread(apply_change, change, request.app.state.telemetry)
+        if changed:
+            request.app.state.loading.expect_stop()
         reloaded = await reload_visible(client, watch) if changed and watch else None
     finally:
         if watch:
@@ -460,6 +462,7 @@ async def manage_model(request: Request, action: str, target: ModelAction):
     if action == "load":
         await router_request(request, "GET", f"/upstream/{model}/health")
     elif action == "unload":
+        request.app.state.loading.expect_stop(target.model)
         await router_request(request, "POST", f"/api/models/unload/{model}")
     else:
         raise HTTPException(404)
@@ -467,7 +470,8 @@ async def manage_model(request: Request, action: str, target: ModelAction):
 
 
 @app.post("/api/restart", dependencies=[Depends(mutation)])
-def restart():
+def restart(request: Request):
+    request.app.state.loading.expect_stop()
     try:
         subprocess.run(["/usr/bin/systemctl", "--no-ask-password", "restart", "llama-swap.service"],
                        check=True, capture_output=True, text=True, timeout=120)
@@ -609,6 +613,8 @@ async def switch_profile(request: Request, profile: Profile):
 async def router_control(request: Request, action: str):
     if action not in {"unload", "pause", "resume"}:
         raise HTTPException(404)
+    if action == "unload":
+        request.app.state.loading.expect_stop()
     await router_request(request, "POST", f"/api/models/{action}")
     return {"ok": True}
 
