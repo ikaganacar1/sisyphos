@@ -1,6 +1,7 @@
 package net.sisyphos.app.ui.tools
 
 import android.app.Application
+import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
@@ -36,6 +37,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
@@ -60,7 +62,11 @@ class ToolsScreenTest {
         settings = ToolSettings(store, registry)
         val vm = ToolsViewModel(registry, settings, FakeJournalDao())
         rule.setContent { SisyphosTheme { ToolsScreen(vm) { backed++ } } }
-        rule.waitUntil(20_000) { vm.state.value.tools.isNotEmpty() }
+        // The settings are read on another thread and handed to the main looper, which waitUntil alone does not run.
+        rule.waitUntil(20_000) {
+            shadowOf(Looper.getMainLooper()).idle()
+            vm.state.value.tools.isNotEmpty()
+        }
         rule.waitForIdle()
     }
 
