@@ -23,6 +23,7 @@ import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Switch
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -46,6 +47,8 @@ import java.util.Date
 fun ToolsScreen(viewModel: ToolsViewModel, onBack: () -> Unit) {
     val ui by viewModel.state.collectAsState()
     // Edge-to-edge window (MainActivity): a full-screen route keeps clear of the bars itself, as the chat screen does.
+    // The Surface gives the back arrow and the title the theme's content colour (outside one it is black).
+    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
     Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
@@ -83,6 +86,7 @@ fun ToolsScreen(viewModel: ToolsViewModel, onBack: () -> Unit) {
                 }
             }
         }
+    }
     }
 }
 
