@@ -18,9 +18,9 @@ from .ids import new_id
 from .prompt import MAX_IMAGES, Attachment, build_messages, fit_sources, source_budget
 from .store import DEFAULT_TITLE, TERMINAL_RUN_STATES, iso, utcnow
 from .toolcalls import ToolCallAssembler, assistant_echo
-from .toolrun import (LIMIT_EMPTY, NO_TOOL_MODEL, NO_TOOLS_OFFERED, RUNNING_DETAIL, WAITING_DETAIL, Outcome,
-                      ToolBroker, ToolSession, model_content, proposal_view, reason_from, strip_tool_markup,
-                      tool_message, with_final_rule)
+from .toolrun import (LIMIT_EMPTY, NO_TOOL_MODEL, NO_TOOLS_OFFERED, QUEUED_DETAIL, RUNNING_DETAIL, WAITING_DETAIL,
+                      Outcome, ToolBroker, ToolSession, model_content, proposal_view, reason_from,
+                      strip_tool_markup, tool_message, with_final_rule)
 from .tools import REGISTRY, bound_result, clean_result, summarize
 from .upstream import UpstreamError
 
@@ -250,6 +250,8 @@ class RunManager:
                 while info["tool_calls"]:
                     # waiting_tool: the gate is free for other runs while the phone answers (§11.6)
                     messages = messages + await self._tool_turn(run, session, info, progress)
+                    if not self.gate.free_for(run["model"]):  # the phone is no longer "waiting": say what is
+                        self._status(run, "queued", QUEUED_DETAIL)
                     async with self.gate.slot(run["model"]):
                         watcher = await self._prepare_model(run, load, progress)
                         info = await self._generate(run, messages, progress, watcher, session)

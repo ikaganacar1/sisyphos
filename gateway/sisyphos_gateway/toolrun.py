@@ -15,6 +15,7 @@ MAX_PROPOSALS = 5
 REASON_CHARS = 300
 WAITING_DETAIL = "Telefonda onay bekleniyor."
 RUNNING_DETAIL = "Telefon aracı çalışıyor."
+QUEUED_DETAIL = "Sırada bekliyor."
 NO_TOOL_MODEL = "Bu model telefon araçlarını desteklemiyor; araçsız cevap verilecek."
 NO_TOOLS_OFFERED = "Telefonda açık araç yok; araçsız cevap verilecek."
 LIMIT_EMPTY = "Model araç sınırına ulaştı ve cevap yazmadı."

@@ -672,3 +672,37 @@ def test_a_sensitive_ok_result_marks_the_answer_sensitive_origin(client, ctx, de
         wait_run(client, device["headers"], ids["run_id"])
     answer_row = ctx.store.get_message(ids["assistant_message_id"])
     assert answer_row["sensitive_origin"] is True and answer_row["tainted"] is False
+
+
+def stages(ctx, run_id):
+    return [(e["data"]["stage"], e["data"]["detail"]) for e in ctx.store.events_after(0, device_id=ALL_DEVICES)
+            if e["type"] == "run.status" and e["data"]["run_id"] == run_id]
+
+
+def test_a_run_that_waits_for_the_gate_after_the_phone_answered_says_so(client, ctx, device, fake):
+    fake.turns = [tool_turn(("c1", "device_status", "{}"))]  # then the plain reply, slowly
+    with phone(client, ctx, device):
+        _, ids = start(client, device)
+        proposal = pending(ctx, ids["run_id"])
+        other = new_conversation(client, device["headers"])
+        fake.delay = 0.4
+        busy = send(client, device["headers"], other["id"], client_msg_id="busy-0001", model="qwen3.8-27b").json()
+        eventually(lambda: ctx.runs.gate.busy_model == "qwen3.8-27b")
+        answer(client, device, ids["run_id"], proposal["id"], result={})
+        assert wait_run(client, device["headers"], ids["run_id"], timeout=10)["state"] == "done"
+        wait_run(client, device["headers"], busy["run_id"])
+    waiting = stages(ctx, ids["run_id"])
+    assert ("queued", "Sırada bekliyor.") in waiting
+    position = waiting.index(("queued", "Sırada bekliyor."))
+    assert waiting[position - 1][0] == "waiting_tool" and waiting[position + 1][0] == "generating"
+    assert waiting.count(("queued", "Sırada bekliyor.")) == 1
+
+
+def test_a_free_gate_publishes_nothing_extra_after_the_phone_answered(client, ctx, device, fake):
+    fake.turns = [tool_turn(("c1", "device_status", "{}")), text_turn("Bitti.")]
+    with phone(client, ctx, device):
+        _, ids = start(client, device)
+        answer(client, device, ids["run_id"], pending(ctx, ids["run_id"])["id"], result={})
+        assert wait_run(client, device["headers"], ids["run_id"])["state"] == "done"
+    assert [stage for stage, _ in stages(ctx, ids["run_id"])].count("queued") == 1  # the one at the start
+    assert ("queued", "Sırada bekliyor.") not in stages(ctx, ids["run_id"])
