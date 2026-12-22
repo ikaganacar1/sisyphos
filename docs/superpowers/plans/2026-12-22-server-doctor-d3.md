@@ -1,0 +1,40 @@
+# D3: doktor telefonda — uygulama planı
+
+**Amaç:** Sohbette "Sunucu" düğmesi açıkken yerel model, sunucunun ölçülmüş raporuyla ve doktorun üç salt okunur aracıyla cevap verir. Uyarılarda "Neden?" bu soruyu hazırlar. Model yokken rapor "Sunucu" ekranında durur. Tasarım: `docs/superpowers/specs/2026-12-22-server-doctor-design.md` §6–§8.
+
+**Yapı:** telefon → `server: true` → gateway raporu alır (model yüklenmeden önce) → `run.health` ile telefona gönderir → raporu isteme koyar → model araç çağırırsa gateway doktora sorar → cevap.
+
+## Sınırlar
+
+- `/api/v1` yalnız geriye uyumlu büyür. `server` göndermeyen bir isteğin modele giden baytları, parmak izi ve olayları bugünküyle aynıdır (altın dosyalar bunu tutar).
+- 11435 API'si, panel ve AURA'nın istekleri değişmez.
+- Sunucu aracı onay istemez, `tool_proposals`'a yazılmaz ve model kapısını bırakmaz. Bütçe telefon araçlarıyla ortaktır (5 tur, 5 çağrı).
+- Ham araç sonuçları saklanmaz ve telefona gitmez.
+- Doktor yoksa cevap doktorsuz verilir ve bu **kalıcı olarak** görünür; "sorun yok" gibi durmaz (K5).
+
+## Tasarımdan farklar
+
+1. **`findings` + `checks` yerine tek alan: `health`.** `{at, findings, unknown: [{name, reason}], checks: [string], error}` ya da `null`. Bakılamayan yerler ve doktorun olmaması da cevapla saklanmalı; ayrı iki alan bunu taşımıyordu.
+2. **Yeni olay `run.health`.** Bulgular cevaptan önce görünsün diye rapor alınınca, sonra her araçta yeniden gönderilir (`run.sources` gibi). Eski uygulama tanımadığı olayı atlar.
+3. **Kirlenme ve gizlilik raporla başlar, ilk araçla değil.** Rapordaki servis, süreç ve konteyner adlarını makinedeki başka programlar seçebilir. `server: true` olan ve raporu alınan her run `tainted` ve `sensitive_origin` olur: aynı mesajda telefon aracı istenirse onay sorulur, cevap web aramasına girmez.
+4. **Kod bloğundaki kopyala düğmesi bu cevaplarda çıkmaz.** Model günlük satırlarından etkilenmiş bir komut yazabilir; tek dokunuşla kopyalanan yalnız doktorun kendi önerisidir.
+
+## İşler: gateway
+
+1. **`doctor/client.py`:** eşzamansız `ask()`; iptal edilince bağlantıyı bırakır. Terminal komutunun eşzamanlı yolu aynı kalır.
+2. **`doctor/ask.py`:** kurallar girişten ayrılır, sohbet aynı kuralları kullanır. Terminal komutunun istemi değişmez.
+3. **`store.py`, şema 3:** `runs.server`, `messages.health`. Silinen sohbetin temizliği `health`'i de siler.
+4. **`tools.py` / `toolrun.py`:** `ToolSpec.where` (`phone` · `server`). Telefon sunucu aracı sunamaz, sunucu aracı da öneri olamaz. Argümanları doktor denetler.
+5. **`serverrun.py`:** rapor, `health` görünümü, Türkçe konu adları, bir aracın çalıştırılması.
+6. **`runs.py`:** `server` bayrağı, rapor kapıdan önce, sunucu turları kapının içinde. Karışık turda (telefon ve sunucu aracı birlikte) kapı bugünkü gibi bırakılır.
+7. **`GET /api/v1/server/health`:** rapor, modelsiz. Doktor yoksa 503 `server_doctor_unavailable`.
+8. **Birim dosyası:** `SupplementaryGroups=sisyphos-doctor`.
+9. **Canlı deneme:** worktree'den geçici gateway, gerçek doktor, `muse-fast` ve `qwen3.8-27b`.
+
+## İşler: Android
+
+1. Sözleşme: `server`, `health`, `run.health`, `/server/health`; Room göçü.
+2. Sohbet: "Sunucu" düğmesi, boş sohbette kısayol, cevabın üstünde bulgular, altında "Baktıkları" ve sabit uyarı. "Yeniden dene" bayrağı taşır.
+3. "Sunucu" ekranı: Sağlık bölümü (açılınca ve düğmeyle ölçer), uyarılarda ve bulgularda "Neden?".
+4. "Neden?" yeni sohbeti hazır soru ve açık düğmeyle açar; göndermek kullanıcıda kalır. Yanlış dokunuş model yüklemesin, soru değiştirilebilsin.
+5. Örnek veri, testler, emülatörde koyu/açık/büyük yazı.
