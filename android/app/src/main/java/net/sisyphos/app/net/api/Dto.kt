@@ -253,6 +253,8 @@ data class PostMessageRequest(
     val attachments: List<String> = emptyList(),
     /** Only sent when on (explicitNulls = false drops null): a request without tools stays byte-identical to P3. */
     val tools: Boolean? = null,
+    /** The text came from another app or was pasted. Only sent when true, so an older gateway sees the P4a frame. */
+    val external: Boolean? = null,
 )
 
 @Serializable

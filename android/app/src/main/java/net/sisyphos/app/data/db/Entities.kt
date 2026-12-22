@@ -50,6 +50,8 @@ data class MessageEntity(
     val web: Boolean = false,
     /** The `tools` flag of an outgoing message, kept for the retry. */
     val tools: Boolean = false,
+    /** The text came from another app or was pasted: it counts as untrusted for the tools taint (kept for the retry). */
+    val external: Boolean = false,
     /** `stop`, `length`, ... from `run.done`; the app says so when the answer was cut at the token limit. */
     @ColumnInfo(name = "finish_reason") val finishReason: String? = null,
 )

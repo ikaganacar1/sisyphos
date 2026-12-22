@@ -54,6 +54,15 @@ class LocalTaintTest {
     }
 
     @Test
+    fun aMessageFromAnotherAppTaints() = runTest {
+        fakes.history.markComplete("c1")
+        fakes.messages.upsert(
+            MessageEntity("1", "c1", "user", "x", "done", null, createdAt = "2026-12-22T10:00:00.1", external = true),
+        )
+        assertTrue(taint.isTainted("c1"))
+    }
+
+    @Test
     fun anIncompleteHistoryLoadsOlderPagesUntilComplete() = runTest {
         message("1")
         older = { id ->

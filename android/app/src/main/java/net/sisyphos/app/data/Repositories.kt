@@ -69,6 +69,7 @@ class ConversationsRepository(
     /** Reloads the first page into Room and drops local rows the server no longer lists inside that window. */
     suspend fun refresh() {
         val mark = createdSeq.get()
+        val before = conversations.stamps().associate { it.id to it.updatedAt }
         val page = api.conversations()
         // A conversation created here while the request was in flight is missing from the answer; it is not gone.
         val createdSince = created.filterValues { it > mark }.keys
@@ -83,7 +84,9 @@ class ConversationsRepository(
                 fresh.minOfOrNull { it.updatedAt }?.let { conversations.idsUpdatedSince(it) }.orEmpty()
             }
             // Never purge a conversation that holds a message the server has not accepted yet, or a new one.
-            val keep = messages.conversationIdsWithUnsent().toSet() + createdSince
+            // A row that changed here while the request was in flight (a reload of that chat) is newer than the answer.
+            val changed = conversations.stamps().filter { before[it.id] != it.updatedAt }.map { it.id }
+            val keep = messages.conversationIdsWithUnsent().toSet() + createdSince + changed
             val gone = window.filterNot { it in listed || it in keep }
             if (gone.isNotEmpty()) purge(gone)
         }
@@ -214,6 +217,7 @@ class ChatRepository(
         web: Boolean = false,
         attachments: List<String> = emptyList(),
         tools: Boolean = false,
+        external: Boolean = false,
     ): String {
         val key = newKey()
         messages.upsert(
@@ -229,6 +233,7 @@ class ChatRepository(
                 clientMsgId = key,
                 web = web,
                 tools = tools,
+                external = external,
             ),
         )
         dispatch(conversationId)
@@ -314,6 +319,7 @@ class ChatRepository(
             web = question.web || decodeSources(answer.sourcesJson).isNotEmpty(),
             attachments = decodeIds(question.attachmentsJson),
             tools = question.tools,
+            external = question.external,
         )
     }
 
@@ -332,7 +338,8 @@ class ChatRepository(
         val row = messages.get(pendingId) ?: return
         val key = row.clientMsgId ?: return
         val request = PostMessageRequest(
-            key, row.text, row.model, row.web, decodeIds(row.attachmentsJson), tools = if (row.tools) true else null,
+            key, row.text, row.model, row.web, decodeIds(row.attachmentsJson),
+            tools = if (row.tools) true else null, external = if (row.external) true else null,
         )
         messages.upsert(row.copy(status = LocalStatus.SENDING, errorCode = null, errorMessage = null))
         val response = post(row, request) ?: return

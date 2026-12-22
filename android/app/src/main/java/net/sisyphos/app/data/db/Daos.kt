@@ -16,6 +16,9 @@ data class LastMessage(
     val errorCode: String?,
 )
 
+/** One row of [ConversationDao.stamps]. */
+data class ConversationStamp(val id: String, val updatedAt: String)
+
 @Dao
 interface ConversationDao {
     @Query("SELECT * FROM conversations WHERE deleted = 0 ORDER BY updated_at DESC, id DESC")
@@ -26,6 +29,10 @@ interface ConversationDao {
 
     @Query("SELECT id FROM conversations")
     suspend fun allIds(): List<String>
+
+    /** Every row's `updated_at`, to tell which rows changed while a list request was in flight. */
+    @Query("SELECT id, updated_at AS updatedAt FROM conversations")
+    suspend fun stamps(): List<ConversationStamp>
 
     @Query("SELECT id FROM conversations WHERE updated_at >= :since")
     suspend fun idsUpdatedSince(since: String): List<String>
@@ -96,7 +103,7 @@ interface MessageDao {
     /** Messages that brought outside text into the conversation: web sources, attachments, a web send. */
     @Query(
         "SELECT COUNT(*) FROM messages WHERE conversation_id = :id " +
-            "AND (sources_json != '[]' OR attachments_json != '[]' OR web = 1)",
+            "AND (sources_json != '[]' OR attachments_json != '[]' OR web = 1 OR external = 1)",
     )
     suspend fun untrustedIn(id: String): Int
 
