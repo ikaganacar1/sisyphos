@@ -633,17 +633,25 @@ class RunManager:
         """Settle a pending proposal once (T8): the row and its tool.resolved in one transaction. False when it was
         settled already, or scrubbed together with its conversation."""
         with self._store.transaction():
-            if not self._store.resolve_proposal(proposal["id"], status=status, resolved_by=by,
-                                                summary=summary or status):
-                return False
-            event = self._store.append_event("tool.resolved", {"proposal_id": proposal["id"],
-                                                               "run_id": proposal["run_id"], "status": status},
-                                             device_id=proposal["device_id"])
+            event = self._settle_row(proposal, status, by, summary)
+        if event is None:
+            return False
         self._bus.deliver(event)
         return True
 
+    def _settle_row(self, proposal: dict, status: str, by: str = "gateway", summary: str | None = None) -> dict | None:
+        """The transactional part of _settle: the logged tool.resolved, to be delivered once the caller's transaction
+        has committed, or None when the proposal was not pending."""
+        if not self._store.resolve_proposal(proposal["id"], status=status, resolved_by=by,
+                                            summary=summary or status):
+            return None
+        return self._store.append_event("tool.resolved", {"proposal_id": proposal["id"], "run_id": proposal["run_id"],
+                                                          "status": status}, device_id=proposal["device_id"])
+
     def accept_tool_result(self, proposal: dict, status: str, result) -> None:
-        """POST /runs/{id}/tool-results (T9): the first answer wins and a repeat of it is accepted again."""
+        """POST /runs/{id}/tool-results (T9): the first answer wins and a repeat of it is accepted again.
+
+        The event is delivered and the waiting run woken only after the transaction has committed."""
         spec = REGISTRY.get(proposal["tool"])
         value = bound_result(clean_result(result)) if result is not None else None
         summary = summarize(status, value, sensitive=bool(spec and spec.sensitive))
@@ -651,10 +659,14 @@ class RunManager:
             current = self._store.get_proposal(proposal["id"])
             expired = current is not None and current["status"] == "pending" and current["expires_at"] <= utcnow()
             if expired:
-                self._settle(proposal, "timeout")  # the timer is late: settle it here, once
-            elif self._settle(proposal, status, by="device", summary=summary):
-                self._broker.resolve(proposal["id"], Outcome(status, value))  # raw value: memory only (T11)
-                return
+                event = self._settle_row(proposal, "timeout")  # the timer is late: settle it here, once
+            else:
+                event = self._settle_row(proposal, status, by="device", summary=summary)
+        if event is not None:
+            self._bus.deliver(event)
+        if not expired and event is not None:
+            self._broker.resolve(proposal["id"], Outcome(status, value))  # raw value: memory only (T11)
+            return
         if expired:
             self._broker.resolve(proposal["id"], Outcome("timeout"))
         elif current is not None and current["resolved_by"] == "device":
