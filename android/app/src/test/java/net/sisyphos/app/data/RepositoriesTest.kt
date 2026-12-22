@@ -43,7 +43,8 @@ class RepositoriesTest {
             now = { "2026-12-22T10:00:00Z" }, deleted = deleted,
         )
         convs = ConversationsRepository(
-            api, fakes.tx, fakes.conversations, fakes.messages, fakes.runs, fakes.journal, fakes.history, deleted,
+            api, fakes.tx, fakes.conversations, fakes.messages, fakes.runs, fakes.journal, fakes.history, fakes.drafts,
+            deleted,
         )
     }
 
@@ -496,6 +497,46 @@ class RepositoriesTest {
         assertNull(fakes.messages.get("u1"))
         assertNull(fakes.runs.get("r1"))
         assertEquals("yolda", fakes.drafts.get("")!!.text)
+        assertTrue(fakes.drafts.get("")!!.external)
+    }
+
+    @Test
+    fun aDeletionThatAlreadyMovedTheTextIsNotFollowedByASecondCopy() = runTest {
+        fakes.messages.upsert(
+            net.sisyphos.app.data.db.MessageEntity(
+                "K9", "c1", "user", "yolda", LocalStatus.SENDING, null, createdAt = "t", clientMsgId = "K9",
+            ),
+        )
+        server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+            // conversation.deleted is applied by the sink while the POST waits for its answer
+            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse {
+                kotlinx.coroutines.runBlocking {
+                    deleted.mark("c1")
+                    fakes.drafts.upsert(net.sisyphos.app.data.db.DraftEntity("", "yolda", false, 1))
+                    fakes.messages.deleteByConversation("c1")
+                }
+                return accepted()
+            }
+        }
+        chat.resend("K9")
+        assertEquals("yolda", fakes.drafts.get("")!!.text)
+        assertNull(fakes.messages.get("u1"))
+    }
+
+    @Test
+    fun aDraftMovesToTheNewChatWhenTheListShowsItsConversationIsGoneAndAnOwnDeleteDropsIt() = runTest {
+        fakes.conversations.upsert(net.sisyphos.app.data.db.ConversationEntity("c8", "a", null, "t", "t"))
+        fakes.conversations.upsert(net.sisyphos.app.data.db.ConversationEntity("c9", "b", null, "t", "t"))
+        fakes.drafts.upsert(net.sisyphos.app.data.db.DraftEntity("c8", "sildiğim sohbet", false, 1))
+        fakes.drafts.upsert(net.sisyphos.app.data.db.DraftEntity("c9", "yazdığım metin", true, 1))
+        server.enqueue(MockResponse().setResponseCode(204))
+        convs.delete("c8")
+        assertNull(fakes.drafts.get("c8"))
+        assertNull(fakes.drafts.get(""))
+        server.enqueue(MockResponse().setBody("""{"items":[],"next_cursor":null}"""))
+        convs.refresh() // c9 was deleted elsewhere while this phone was away
+        assertNull(fakes.drafts.get("c9"))
+        assertEquals("yazdığım metin", fakes.drafts.get("")!!.text)
         assertTrue(fakes.drafts.get("")!!.external)
     }
 

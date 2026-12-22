@@ -242,7 +242,8 @@ class AppContainer(context: Context, val keyProvider: KeyProvider = AndroidKeySt
     val alertsState = AlertsState()
     val conversations: ConversationsRepository by lazy {
         ConversationsRepository(
-            api, tx, db.conversations(), db.messages(), db.runs(), db.journal(), db.history(), deletedConversations,
+            api, tx, db.conversations(), db.messages(), db.runs(), db.journal(), db.history(), db.drafts(),
+            deletedConversations,
         )
     }
     val chat: ChatRepository by lazy {

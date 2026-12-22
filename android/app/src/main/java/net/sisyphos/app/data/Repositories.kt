@@ -58,6 +58,7 @@ class ConversationsRepository(
     private val runs: RunDao,
     private val journal: JournalDao,
     private val history: HistoryDao,
+    private val drafts: DraftDao,
     private val deleted: DeletedConversations = DeletedConversations(),
 ) {
     private val _nextCursor = MutableStateFlow<String?>(null)
@@ -73,12 +74,13 @@ class ConversationsRepository(
     suspend fun refresh() {
         val mark = createdSeq.get()
         val before = conversations.stamps().associate { it.id to it.updatedAt }
-        val page = api.conversations().let { p -> p.copy(items = p.items.filterNot { deleted.isDeleted(it.id) }) }
+        val page = api.conversations()
         // A conversation created here while the request was in flight is missing from the answer; it is not gone.
         val createdSince = created.filterValues { it > mark }.keys
         created.values.removeAll { it <= mark }
         tx.run {
-            val fresh = page.items.map { it.toEntity() }
+            // Asked inside the transaction: a deletion that commits just before it must not be undone.
+            val fresh = page.items.filterNot { deleted.isDeleted(it.id) }.map { it.toEntity() }
             conversations.upsertAll(fresh)
             val listed = fresh.map { it.id }.toSet()
             val window = if (page.nextCursor == null) {
@@ -91,6 +93,10 @@ class ConversationsRepository(
             val changed = conversations.stamps().filter { before[it.id] != it.updatedAt }.map { it.id }
             val keep = messages.conversationIdsWithUnsent().toSet() + createdSince + changed
             val gone = window.filterNot { it in listed || it in keep }
+            // Deleted elsewhere while this phone was away: what was typed there moves to the new chat.
+            for (id in gone) drafts.get(id)?.let {
+                drafts.append(NEW_CHAT_DRAFT, it.text, it.external, System.currentTimeMillis())
+            }
             if (gone.isNotEmpty()) purge(gone)
         }
         _nextCursor.value = page.nextCursor
@@ -100,7 +106,7 @@ class ConversationsRepository(
     suspend fun loadMore() {
         val cursor = _nextCursor.value ?: return
         val page = api.conversations(cursor)
-        conversations.upsertAll(page.items.filterNot { deleted.isDeleted(it.id) }.map { it.toEntity() })
+        tx.run { conversations.upsertAll(page.items.filterNot { deleted.isDeleted(it.id) }.map { it.toEntity() }) }
         _nextCursor.value = page.nextCursor
     }
 
@@ -143,6 +149,7 @@ class ConversationsRepository(
             runs.deleteByConversation(id)
             journal.deleteByConversation(id) // spec §11.8: Room too
             history.delete(id)
+            drafts.delete(id)
         }
     }
 }
@@ -198,9 +205,12 @@ class ChatRepository(
     }
 
     private suspend fun store(conversationId: String, detail: net.sisyphos.app.net.api.ConversationDetail): Boolean {
-        // A reload that was under way when the conversation was deleted elsewhere must not write it back.
-        if (deleted.isDeleted(conversationId)) return false
+        var stored = false
         tx.run {
+            // A reload that was under way when the conversation was deleted elsewhere must not write it back. Asked
+            // inside the transaction, so a deletion that commits just before it counts too.
+            if (deleted.isDeleted(conversationId)) return@run
+            stored = true
             conversations.upsert(detail.conversation.toEntity())
             if (!detail.hasMore) history.markComplete(conversationId)
             messages.upsertAll(detail.messages.map { it.toEntity(conversationId, messages.get(it.id)) })
@@ -222,7 +232,7 @@ class ChatRepository(
                 }
             }
         }
-        return detail.hasMore
+        return stored && detail.hasMore
     }
 
     /**
@@ -428,9 +438,12 @@ class ChatRepository(
      */
     private suspend fun commit(row: MessageEntity, response: PostMessageResponse): RunEntity? = tx.run {
         if (deleted.isDeleted(row.conversationId)) {
-            // Accepted, but the conversation was deleted meanwhile: it must not come back. The text is not lost.
-            messages.delete(row.id)
-            drafts.append(NEW_CHAT_DRAFT, row.text, row.external, System.currentTimeMillis())
+            // Accepted, but the conversation was deleted meanwhile: it must not come back. The text is not lost: the
+            // deletion moved it to the new chat's draft, unless this row was written after it.
+            if (messages.get(row.id) != null) {
+                messages.delete(row.id)
+                drafts.append(NEW_CHAT_DRAFT, row.text, row.external, System.currentTimeMillis())
+            }
             return@run null
         }
         messages.delete(row.id)
