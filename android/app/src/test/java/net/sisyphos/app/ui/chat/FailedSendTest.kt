@@ -34,6 +34,13 @@ class FailedSendTest {
     }
 
     @Test
+    fun onlyAMessageTheNetworkKeptBackSaysThatItGoesByItself() {
+        show("network", null)
+        rule.onNodeWithText("Sunucuya ulaşılamadı. Bağlantı gelince kendiliğinden gönderilir.").assertExists()
+        rule.onNodeWithText("Yeniden gönder").assertExists()
+    }
+
+    @Test
     fun aFinalRefusalIsNotOfferedAgain() {
         show("upload_not_found", "Ek bulunamadı.")
         rule.onNodeWithText("Yeniden gönder").assertDoesNotExist()

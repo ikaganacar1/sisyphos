@@ -188,11 +188,13 @@ private fun FailedSend(
     val refused = item.message.errorCode in FINAL_REFUSALS
     val reason = item.message.errorMessage?.takeIf { it.isNotBlank() }
         ?: stringResource(if (refused) R.string.chat_send_refused else R.string.chat_send_unreachable)
+    // What the network kept back goes by itself (ChatRepository.resumePending); the button is only for the impatient.
+    val later = if (item.message.errorCode == ChatRepository.NETWORK_ERROR) stringResource(R.string.chat_send_later) else null
     Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Column(horizontalAlignment = Alignment.End) {
             Text(stringResource(R.string.chat_send_failed), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.error)
             Text(
-                reason, Modifier.widthIn(max = 316.dp), style = MaterialTheme.typography.bodySmall,
+                listOfNotNull(reason, later).joinToString(" "), Modifier.widthIn(max = 316.dp), style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.End,
             )
         }

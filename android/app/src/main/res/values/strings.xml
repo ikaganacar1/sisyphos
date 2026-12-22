@@ -145,6 +145,7 @@
     <string name="chat_waiting">Bağlantı bekleniyor…</string>
     <string name="chat_send_refused">Sunucu bu mesajı kabul etmedi.</string>
     <string name="chat_send_unreachable">Sunucuya ulaşılamadı.</string>
+    <string name="chat_send_later">Bağlantı gelince kendiliğinden gönderilir.</string>
     <string name="chat_loading">Sohbet yükleniyor…</string>
     <string name="chat_load_failed">Sohbet yüklenemedi</string>
     <string name="chat_load_failed_body">Bağlantı kurulunca kendiliğinden yeniden denenir.</string>
