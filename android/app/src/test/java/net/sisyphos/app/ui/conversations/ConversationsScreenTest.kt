@@ -24,12 +24,18 @@ import org.robolectric.annotation.GraphicsMode
 private class ListBackend(count: Int) : ConversationsBackend {
     val list = MutableStateFlow((1..count).map { ConversationEntity("c$it", "Sohbet $it", "m", "2026-12-0${1 + it % 9}T10:00:00Z", "t") })
     var loadMores = 0
+    val cursor = MutableStateFlow<String?>(null)
     var refreshes = 0
     override fun conversations(): Flow<List<ConversationEntity>> = list
     override fun lastMessages(): Flow<List<LastMessage>> = MutableStateFlow(emptyList())
     override fun activeRuns(): Flow<List<RunEntity>> = MutableStateFlow(emptyList())
     override suspend fun refresh() { refreshes++ }
-    override suspend fun loadMore() { loadMores++ }
+    override suspend fun loadMore() {
+        loadMores++
+        // a page of conversations that are all cached already: the list does not change, the cursor moves on
+        cursor.value = cursor.value?.let { c -> if (c == "p3") null else "p${c.drop(1).toInt() + 1}" }
+    }
+    override val nextCursor: Flow<String?> = cursor
     override suspend fun rename(id: String, title: String) = Unit
     override suspend fun delete(id: String) = Unit
 }
@@ -51,6 +57,7 @@ class ConversationsScreenTest {
     @Test
     fun scrollingToTheEndOfALongListAsksForTheNextPage() {
         val backend = ListBackend(40)
+        backend.cursor.value = "p3"
         show(backend)
         assertTrue(backend.loadMores == 0)
         rule.onNode(hasScrollToIndexAction()).performScrollToIndex(40)
@@ -63,5 +70,15 @@ class ConversationsScreenTest {
         val backend = ListBackend(0)
         show(backend)
         rule.onNodeWithText("Henüz sohbet yok").assertExists()
+    }
+
+    @Test
+    fun theLoaderKeepsAskingWhileTheCursorMovesEvenIfTheListLooksTheSame() {
+        val backend = ListBackend(40)
+        backend.cursor.value = "p1"
+        show(backend)
+        rule.onNode(hasScrollToIndexAction()).performScrollToIndex(40)
+        repeat(20) { rule.waitForIdle(); rule.mainClock.advanceTimeBy(100) }
+        assertTrue("loadMore ${backend.loadMores} times", backend.loadMores == 3)
     }
 }
