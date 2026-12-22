@@ -34,12 +34,19 @@ class ProposalCardTest {
     }
 
     @Test
+    fun aCutArgumentSaysItWasCutAndAnUncutOneDoesNot() {
+        val lines = row(args = """{"long":"${"v".repeat(81)}","exact":"${"w".repeat(80)}"}""").toCard(registry).argsLines
+        assertEquals("long: ${"v".repeat(80)}…", lines[0])
+        assertEquals("exact: ${"w".repeat(80)}", lines[1])
+    }
+
+    @Test
     fun argumentLinesAreShortAndAtMostSix() {
         val args = (1..9).joinToString(",", "{", "}") { "\"k$it\":\"${"v".repeat(200)}\"" }
         val lines = row(args = args).toCard(registry).argsLines
         assertEquals(7, lines.size) // six lines and the ellipsis
         assertEquals("…", lines.last())
-        assertTrue(lines.take(6).all { it.length <= "k1: ".length + 80 })
+        assertTrue(lines.take(6).all { it.length <= "k1: ".length + 80 + 1 }) // 80 characters and the cut mark
         assertEquals(listOf("n: 5", "b: true"), row(args = """{"n":5,"b":true}""").toCard(registry).argsLines)
     }
 

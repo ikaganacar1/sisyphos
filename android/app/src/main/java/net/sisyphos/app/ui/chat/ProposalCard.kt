@@ -47,7 +47,7 @@ fun JournalEntity.toCard(registry: ToolRegistry): ProposalCard {
     val args = ProposalCoordinator.parseArgs(argsJson) ?: JsonObject(emptyMap())
     val lines = args.entries.map { (key, value) ->
         val text = (value as? JsonPrimitive)?.takeIf { it.isString }?.content ?: value.toString()
-        "$key: ${text.take(ARG_CHARS)}"
+        "$key: ${text.take(ARG_CHARS)}${if (text.length > ARG_CHARS) "…" else ""}"
     }
     val spec = registry.get(tool)
     return ProposalCard(
