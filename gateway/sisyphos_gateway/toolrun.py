@@ -6,6 +6,7 @@ import json
 import re
 from dataclasses import dataclass, field
 
+from .device_tools import OfferedTool
 from .prompt import FINAL_TOOLS_RULE, _SPECIAL_TOKEN, _neutralise
 from .toolcalls import ToolCall
 from .tools import REGISTRY, ToolSpec, by_wire, schemas, valid_arguments
@@ -74,14 +75,30 @@ class ToolSession:
     seen: set = field(default_factory=set)
 
     @classmethod
-    def open(cls, offered: dict) -> "ToolSession | None":
+    def open(cls, offered: dict, server: bool = False) -> "ToolSession | None":
+        """`offered` is what the phone offers; `server` adds the doctor's tools, which no phone can offer."""
         # One allowed set, name AND version, so what the model sees and what may be proposed cannot differ.
-        allowed = {name: tool for name, tool in offered.items()
-                   if name in REGISTRY and tool.version == REGISTRY[name].version}
+        allowed = {name: tool for name, tool in offered.items() if name in REGISTRY
+                   and REGISTRY[name].where == "phone" and tool.version == REGISTRY[name].version}
+        if server:
+            allowed.update({spec.name: OfferedTool(spec.name, spec.version, "auto")
+                            for spec in REGISTRY.values() if spec.where == "server"})
         tools = schemas(allowed)
         if not tools:
             return None
         return cls(offered=allowed, tools=tools)
+
+    def has(self, where: str) -> bool:
+        return any(REGISTRY[name].where == where for name in self.offered)
+
+    def without_server(self) -> "ToolSession | None":
+        """The doctor turned out not to be there: only what the phone offers is left, if anything."""
+        return ToolSession.open({name: tool for name, tool in self.offered.items() if REGISTRY[name].where == "phone"})
+
+    def stays_here(self, calls: list[ToolCall]) -> bool:
+        """The doctor can answer this turn alone: nobody has to decide anything, so the model gate is not given back."""
+        specs = [by_wire(call.name) for call in calls]
+        return self.has("server") and not any(spec is not None and spec.where == "phone" for spec in specs)
 
     def last_turn(self) -> bool:
         """The next model turn may not call: the last allowed turn, or any turn after the proposal budget (A1)."""
@@ -98,7 +115,8 @@ class ToolSession:
         spec = by_wire(call.name)
         if spec is None or spec.name not in self.offered:
             return None, "unknown_tool"
-        if not valid_arguments(spec.parameters, call.arguments):
+        # The doctor judges its own arguments and tells the model what is wrong with them.
+        if spec.where == "phone" and not valid_arguments(spec.parameters, call.arguments):
             return spec, "invalid_arguments"
         if self.proposals >= MAX_PROPOSALS:
             return spec, "limit"

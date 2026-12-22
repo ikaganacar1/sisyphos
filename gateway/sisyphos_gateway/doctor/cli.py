@@ -10,18 +10,12 @@ import sys
 from ..upstream import Upstream, UpstreamError
 from . import ask, client
 from .clean import printable
+from .report import CHECK_NAMES
 
 UPSTREAM = "http://127.0.0.1:11435"
 MODEL = "muse-fast"
 MARKS = {"critical": ("KRİTİK", "31"), "warning": ("UYARI", "33"), "info": ("BİLGİ", "36")}
 CAUTION = "Komut çalıştırmadan önce kontrol et: bu cevap, dışarıdan yazılabilen günlük satırları okunarak yazıldı."
-CHECK_NAMES = {"machine": "genel durum", "disks": "diskler", "disk_health": "disk sağlığı", "memory": "bellek",
-               "pressure": "yoğunluk", "processes": "süreçler", "failed_units": "servisler",
-               "own_units": "Sisyphos servisleri", "panel": "panel", "restarts": "yeniden başlamalar", "links": "ağ kartları",
-               "network_manager": "ağ yöneticisi", "routing": "ağ yolu", "names": "ad çözme", "driver_errors": "ağ sürücüleri", "gpus": "ekran kartları", "models": "modeller",
-               "containers": "konteynerler", "updates": "güncellemeler", "clock": "saat", "oom_kills": "bellek taşması",
-               "disk_errors": "disk hataları",
-               "gpu_errors": "ekran kartı hataları"}
 
 
 def paint(text: str, code: str, color: bool) -> str:

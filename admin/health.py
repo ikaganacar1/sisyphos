@@ -11,7 +11,7 @@ import os
 SOCKET = os.getenv("SISYPHOS_DOCTOR_SOCKET", "/run/sisyphos-doctor/doctor.sock")
 TIMEOUT = 35.0  # the doctor's own process is stopped after 30 s
 MAX_ANSWER = 1024 * 1024
-# The doctor's own words (gateway/sisyphos_gateway/doctor/cli.py; a test compares the two).
+# The doctor's own words (gateway/sisyphos_gateway/doctor/report.py; a test compares the two).
 CHECK_NAMES = {"machine": "genel durum", "disks": "diskler", "disk_health": "disk sağlığı", "memory": "bellek",
                "pressure": "yoğunluk", "processes": "süreçler", "failed_units": "servisler",
                "own_units": "Sisyphos servisleri", "panel": "panel", "restarts": "yeniden başlamalar",

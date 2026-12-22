@@ -36,6 +36,12 @@ def test_the_gateway_runs_unprivileged_on_its_socket_from_the_current_release():
     assert "SISYPHOS_SEARXNG=http://127.0.0.1:8890" in gateway["Environment"]
 
 
+def test_the_gateway_may_open_the_doctors_socket_and_its_group_is_made_first():
+    assert unit("sisyphos-gateway.service")["SupplementaryGroups"] == ["sisyphos-doctor"]
+    script = SCRIPT.read_text()
+    assert script.index("--shell /usr/sbin/nologin sisyphos-doctor") < script.index('step "Switch to release')
+
+
 def test_the_edge_unit_and_the_install_script_agree():
     script = SCRIPT.read_text()
     edge = unit("sisyphos-edge.service")

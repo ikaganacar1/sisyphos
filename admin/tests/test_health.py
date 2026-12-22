@@ -182,7 +182,7 @@ def test_a_failed_measurement_is_not_kept(doctor):
 def test_the_names_are_the_doctors_own():
     from health import CHECK_NAMES
 
-    tree = ast.parse((ROOT / "gateway/sisyphos_gateway/doctor/cli.py").read_text())
+    tree = ast.parse((ROOT / "gateway/sisyphos_gateway/doctor/report.py").read_text())
     own = next(ast.literal_eval(line.value) for line in tree.body
                if isinstance(line, ast.Assign) and line.targets[0].id == "CHECK_NAMES")
     assert CHECK_NAMES == own

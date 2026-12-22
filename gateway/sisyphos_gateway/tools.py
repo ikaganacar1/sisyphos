@@ -1,4 +1,4 @@
-"""What the model may call on the phone (spec §4, plan P4a T1, T2, T10, T11).
+"""What the model may call: on the phone (spec §4, plan P4a T1, T2, T10, T11) and on this server (doctor D3).
 
 The gateway owns what the model sees (function name, description, schema). The phone owns risk, permissions and
 execution, and decides on its own; `risk` here only feeds the proposal event and the gateway's timeout.
@@ -8,6 +8,7 @@ import json
 import math
 from dataclasses import dataclass
 
+from .doctor.tools import SCHEMAS as DOCTOR_TOOLS
 from .prompt import _strip_control_tokens
 
 RESULT_LIMIT = 16 * 1024  # bytes of compact UTF-8 JSON (spec §11.9)
@@ -26,6 +27,7 @@ class ToolSpec:
     parameters: dict  # JSON schema of the arguments (an object)
     untrusted: bool = False  # results carry outside text: the rest of the run is tainted (spec §11.1)
     sensitive: bool = False  # results carry personal data: the answer is sensitive_origin (spec §11.4)
+    where: str = "phone"  # phone: proposed to the device; server: the doctor answers, nobody is asked
 
 
 REGISTRY: dict[str, ToolSpec] = {spec.name: spec for spec in (
@@ -37,6 +39,9 @@ REGISTRY: dict[str, ToolSpec] = {spec.name: spec for spec in (
              "Telefonun saat dilimini ve yerel saatini okur. Kullanıcı kendi yerel saatini ya da saat dilimini "
              "sorarsa kullan.",
              EMPTY_OBJECT),
+    # Log lines are written by whoever can write a log, and they describe the owner's own machine.
+    *(ToolSpec(name, name.replace(".", "_"), 1, "low", text, parameters, untrusted=True, sensitive=True, where="server")
+      for name, (text, parameters) in DOCTOR_TOOLS.items()),
 )}
 
 

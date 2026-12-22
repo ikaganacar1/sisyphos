@@ -51,6 +51,7 @@ CREATE TABLE IF NOT EXISTS messages (
     created_at TEXT NOT NULL,
     tainted INTEGER NOT NULL DEFAULT 0,
     sensitive_origin INTEGER NOT NULL DEFAULT 0,
+    health TEXT,
     UNIQUE (device_id, client_msg_id)
 );
 CREATE INDEX IF NOT EXISTS messages_conversation ON messages (conversation_id);
@@ -68,6 +69,7 @@ CREATE TABLE IF NOT EXISTS runs (
     usage TEXT,
     finish_reason TEXT,
     tools INTEGER NOT NULL DEFAULT 0,
+    server INTEGER NOT NULL DEFAULT 0,
     device_id TEXT,
     created_at TEXT NOT NULL,
     finished_at TEXT
@@ -126,7 +128,7 @@ CREATE INDEX IF NOT EXISTS tool_proposals_conversation ON tool_proposals (conver
 """
 
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 
 def _add_missing_columns(conn: sqlite3.Connection, table: str, columns: dict[str, str]) -> None:
@@ -157,7 +159,13 @@ def _migrate_to_2(conn: sqlite3.Connection) -> None:
                  "AND id IN (SELECT assistant_message_id FROM runs WHERE web = 1)")
 
 
-MIGRATIONS = [(1, _migrate_to_1), (2, _migrate_to_2)]  # (target version, step), in ascending order
+def _migrate_to_3(conn: sqlite3.Connection) -> None:
+    """D3: the doctor's findings an answer was written with, and the runs that asked for them."""
+    _add_missing_columns(conn, "messages", {"health": "TEXT"})
+    _add_missing_columns(conn, "runs", {"server": "INTEGER NOT NULL DEFAULT 0"})
+
+
+MIGRATIONS = [(1, _migrate_to_1), (2, _migrate_to_2), (3, _migrate_to_3)]  # (target version, step), in ascending order
 ALL_DEVICES = object()  # events_after(): every event, device-scoped ones included (tests, maintenance)
 
 
@@ -319,8 +327,8 @@ class Store:
         return cursor.rowcount == 1
 
     def purge_deleted_conversations(self, deleted_before: str) -> int:
-        """Of conversations deleted before the cutoff, blank the title and the text and sources of their messages, and
-        drop their run.* events. The rows stay, so a replayed client_msg_id still finds its ids. Returns how many
+        """Of conversations deleted before the cutoff, blank the title and the text, sources and findings of their messages,
+        and drop their run.* events. The rows stay, so a replayed client_msg_id still finds its ids. Returns how many
         conversations had anything left to remove; a conversation that is not deleted is never touched.
 
         A blank title marks a conversation as done. The event log has no index on run ids, so it is scanned once for
@@ -332,7 +340,7 @@ class Store:
             if not due:
                 return 0
             ids = (json.dumps(due),)
-            self._exec("UPDATE messages SET text = '', sources = '[]' "
+            self._exec("UPDATE messages SET text = '', sources = '[]', health = NULL "
                        "WHERE conversation_id IN (SELECT value FROM json_each(?))", ids)
             self._exec("DELETE FROM events WHERE type LIKE 'run.%' AND json_extract(data, '$.run_id') IN "
                        "(SELECT id FROM runs WHERE conversation_id IN (SELECT value FROM json_each(?)))", ids)
@@ -350,6 +358,7 @@ class Store:
         row["attachments"] = json.loads(row["attachments"])
         row["tainted"] = bool(row["tainted"])
         row["sensitive_origin"] = bool(row["sensitive_origin"])
+        row["health"] = json.loads(row["health"]) if row["health"] else None
         return row
 
     def add_message(self, conversation_id: str, role: str, text: str, *, model: str | None = None,
@@ -359,7 +368,7 @@ class Store:
         message = {"id": new_id(), "conversation_id": conversation_id, "role": role, "text": text,
                    "model": model, "status": status, "sources": [], "attachments": list(attachments),
                    "device_id": device_id, "client_msg_id": client_msg_id, "request_hash": request_hash,
-                   "created_at": utcnow(), "tainted": bool(tainted), "sensitive_origin": False}
+                   "created_at": utcnow(), "tainted": bool(tainted), "sensitive_origin": False, "health": None}
         self._exec(
             "INSERT INTO messages (id, conversation_id, role, text, model, status, sources, attachments, "
             "device_id, client_msg_id, request_hash, created_at, tainted) "
@@ -387,7 +396,7 @@ class Store:
 
     def update_message(self, message_id: str, *, text: str | None = None, status: str | None = None,
                        sources: list | None = None, tainted: bool | None = None,
-                       sensitive_origin: bool | None = None) -> None:
+                       sensitive_origin: bool | None = None, health: dict | None = None) -> None:
         fields, params = [], []
         if text is not None:
             fields.append("text = ?")
@@ -404,6 +413,9 @@ class Store:
         if sensitive_origin is not None:
             fields.append("sensitive_origin = ?")
             params.append(int(sensitive_origin))
+        if health is not None:
+            fields.append("health = ?")
+            params.append(json.dumps(health, ensure_ascii=False))
         if fields:
             params.append(message_id)
             self._exec(f"UPDATE messages SET {', '.join(fields)} WHERE id = ?", params)
@@ -416,21 +428,23 @@ class Store:
             return None
         row["web"] = bool(row["web"])
         row["tools"] = bool(row["tools"])
+        row["server"] = bool(row["server"])
         row["usage"] = json.loads(row["usage"]) if row["usage"] else None
         return row
 
     def create_run(self, *, conversation_id: str, user_message_id: str, assistant_message_id: str,
-                   model: str, web: bool, tools: bool = False, device_id: str | None = None) -> dict:
+                   model: str, web: bool, tools: bool = False, server: bool = False,
+                   device_id: str | None = None) -> dict:
         run = {"id": new_id(), "conversation_id": conversation_id, "user_message_id": user_message_id,
                "assistant_message_id": assistant_message_id, "model": model, "web": bool(web),
-               "tools": bool(tools), "device_id": device_id, "state": "queued", "stage": "queued",
+               "tools": bool(tools), "server": bool(server), "device_id": device_id, "state": "queued", "stage": "queued",
                "error_code": None, "error_message": None,
                "usage": None, "finish_reason": None, "created_at": utcnow(), "finished_at": None}
         self._exec(
             "INSERT INTO runs (id, conversation_id, user_message_id, assistant_message_id, model, web, state, "
-            "stage, tools, device_id, created_at) VALUES (?, ?, ?, ?, ?, ?, 'queued', 'queued', ?, ?, ?)",
+            "stage, tools, server, device_id, created_at) VALUES (?, ?, ?, ?, ?, ?, 'queued', 'queued', ?, ?, ?, ?)",
             (run["id"], conversation_id, user_message_id, assistant_message_id, model, int(bool(web)),
-             int(bool(tools)), device_id, run["created_at"]),
+             int(bool(tools)), int(bool(server)), device_id, run["created_at"]),
         )
         return run
 

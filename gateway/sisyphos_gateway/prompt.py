@@ -115,7 +115,8 @@ def render_sources(sources) -> str:
     return "\n\n".join(blocks)
 
 
-def _system_prompt(today: date | None, has_sources: bool, has_documents: bool, tools: bool = False) -> str:
+def _system_prompt(today: date | None, has_sources: bool, has_documents: bool, tools: bool = False,
+                   server: str = "") -> str:
     system = SYSTEM_PROMPT.format(today=(today or date.today()).isoformat())
     if has_sources:
         system += "\n\n" + SOURCES_RULE
@@ -123,6 +124,8 @@ def _system_prompt(today: date | None, has_sources: bool, has_documents: bool, t
         system += "\n\n" + DOCUMENTS_RULE
     if tools:
         system += "\n\n" + TOOLS_RULE
+    if server:
+        system += "\n\n" + server
     return system
 
 
@@ -136,7 +139,7 @@ def _text_with_documents(user_text: str, documents) -> str:
 
 
 def source_budget(user_text: str, attachments=(), budget_tokens: int = 24_000, history_reserve: int = 4_000,
-                  today: date | None = None, history_documents=()) -> int:
+                  today: date | None = None, history_documents=(), server: str = "") -> int:
     """Tokens left for source blocks after the system prompt, the user text, documents, images and a history reserve.
 
     `history_documents` are the documents of earlier turns: what they need (at most HISTORY_DOCUMENTS_RESERVE) is
@@ -147,7 +150,7 @@ def source_budget(user_text: str, attachments=(), budget_tokens: int = 24_000, h
     history_documents = list(history_documents)
     reserve = history_reserve + min(HISTORY_DOCUMENTS_RESERVE,
                                     sum(estimate_tokens(_block(document)) for document in history_documents))
-    used = (estimate_tokens(_system_prompt(today, True, bool(documents) or bool(history_documents)))
+    used = (estimate_tokens(_system_prompt(today, True, bool(documents) or bool(history_documents), server=server))
             + estimate_tokens(_text_with_documents(user_text, documents))
             + IMAGE_TOKEN_ALLOWANCE * len(images) + reserve)
     return max(0, budget_tokens - used)
@@ -235,11 +238,12 @@ def _image_parts(images) -> list[dict]:
 
 def build_messages(history: list[dict], user_text: str, attachments=(), sources=(),
                    budget_tokens: int = 24_000, today: date | None = None, tools: bool = False,
-                   history_files: bool = True) -> list[dict]:
+                   history_files: bool = True, server: str = "") -> list[dict]:
     """The chat messages of a run. A history entry may carry `files` (Attachments of its turn): they come back in the
     same user turn, with what the budget leaves after the history texts, newest turn first (documents that do not fit
     are cut or replaced by a short note; images cost IMAGE_TOKEN_ALLOWANCE each, MAX_IMAGES in total). Without
-    `history_files` every old document is only its note and old images are left out."""
+    `history_files` every old document is only its note and old images are left out. `server` is the doctor's section of
+    the system message."""
     documents = [a for a in attachments if a.kind != "image"]
     text = _text_with_documents(user_text, documents)
     if sources:
@@ -247,7 +251,7 @@ def build_messages(history: list[dict], user_text: str, attachments=(), sources=
     images = [a for a in attachments if a.kind == "image" and a.image]
     content = [{"type": "text", "text": text}, *_image_parts(images)] if images else text
     history_documents = any(f.kind != "image" for m in history for f in m.get("files") or ())
-    system = _system_prompt(today, bool(sources), bool(documents) or history_documents, tools)
+    system = _system_prompt(today, bool(sources), bool(documents) or history_documents, tools, server)
     remaining = budget_tokens - estimate_tokens(system) - estimate_tokens(text) - IMAGE_TOKEN_ALLOWANCE * len(images)
     if remaining < 0:
         raise ApiError(413, "context_too_large", "Mesaj ve ekler modelin bağlam sınırını aşıyor.")
@@ -278,7 +282,7 @@ def build_messages(history: list[dict], user_text: str, attachments=(), sources=
                 entry["images"].append(picture)
                 allowed_images -= 1
                 remaining -= IMAGE_TOKEN_ALLOWANCE
-    system = _system_prompt(today, bool(sources), bool(documents) or any(e["docs"] for e in kept), tools)
+    system = _system_prompt(today, bool(sources), bool(documents) or any(e["docs"] for e in kept), tools, server)
     return [{"role": "system", "content": system},
             *({"role": e["role"], "content": _history_content(e)} for e in kept),
             {"role": "user", "content": content}]

@@ -258,7 +258,7 @@ def user_version(path):
 
 def test_fresh_database_gets_the_current_version(tmp_path):
     Store(tmp_path / "db.sqlite").close()
-    assert user_version(tmp_path / "db.sqlite") == SCHEMA_VERSION == 2
+    assert user_version(tmp_path / "db.sqlite") == SCHEMA_VERSION == 3
 
 
 def test_old_database_is_migrated(tmp_path):
@@ -268,7 +268,7 @@ def test_old_database_is_migrated(tmp_path):
     assert "request_hash" in columns(path, "messages") and "finish_reason" in columns(path, "runs")
     assert {"tainted", "sensitive_origin"} <= columns(path, "messages")
     assert {"tools", "device_id"} <= columns(path, "runs") and "device_id" in columns(path, "events")
-    assert user_version(path) == 2
+    assert user_version(path) == 3
     conversation = store.create_conversation()
     message = store.add_message(conversation["id"], "user", "x", request_hash="h")
     run = store.create_run(conversation_id=conversation["id"], user_message_id=message["id"],
@@ -283,7 +283,7 @@ def test_migration_is_idempotent(tmp_path):
     old_database(path)
     Store(path).close()
     Store(path).close()
-    assert user_version(path) == 2
+    assert user_version(path) == 3
 
 
 def test_database_newer_than_the_gateway_is_refused(tmp_path):
@@ -323,7 +323,7 @@ def test_version_1_database_gains_the_p4a_columns(tmp_path):
     conn.executescript(V1_SCHEMA)
     conn.close()
     store = Store(path)
-    assert user_version(path) == 2
+    assert user_version(path) == 3
     message = store.get_message("m1")
     assert message["tainted"] is False and message["sensitive_origin"] is False
     assert store.events_after(0, device_id=ALL_DEVICES) == [{"seq": 1, "ts": "2026-12-01T00:00:00.000Z", "type": "old", "data": {}}]
@@ -511,3 +511,22 @@ def test_stale_uploads_reads_the_messages_once_not_once_per_upload(store):
     [statement] = [s for s in statements if "FROM uploads" in s]
     plan = " ".join(row["detail"] for row in store._all("EXPLAIN QUERY PLAN " + statement))
     assert "SUBQUERY" in plan and "CORRELATED" not in plan
+
+
+def test_version_2_database_gains_the_doctors_columns(tmp_path):
+    path = tmp_path / "db.sqlite"
+    store = Store(path)
+    conversation = store.create_conversation()
+    message = store.add_message(conversation["id"], "assistant", "eski cevap")
+    store.close()
+    conn = sqlite3.connect(path)
+    conn.executescript("ALTER TABLE messages DROP COLUMN health; ALTER TABLE runs DROP COLUMN server; PRAGMA user_version = 2;")
+    conn.close()
+    store = Store(path)
+    assert user_version(path) == 3 and store.get_message(message["id"])["health"] is None
+    store.update_message(message["id"], health={"at": None, "error": "x"})
+    assert store.get_message(message["id"])["health"] == {"at": None, "error": "x"}
+    run = store.create_run(conversation_id=conversation["id"], user_message_id="u", assistant_message_id=message["id"],
+                           model="m", web=False, server=True)
+    assert run["server"] is True and store.get_run(run["id"])["server"] is True
+    store.close()

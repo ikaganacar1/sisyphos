@@ -132,7 +132,7 @@ def test_message_views_carry_the_taint_but_not_the_sensitive_origin(client, devi
     detail = client.get(f"/api/v1/conversations/{conversation['id']}", headers=device["headers"]).json()
     for message in detail["messages"]:
         assert set(message) == {"id", "role", "text", "model", "status", "sources", "attachments", "created_at",
-                                "text_length", "run_id", "error", "tainted"}
+                                "text_length", "run_id", "error", "tainted", "health"}
 
 
 def test_request_hash_with_external_differs_and_false_is_the_old_value():

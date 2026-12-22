@@ -20,6 +20,14 @@ XID = re.compile(r"NVRM: Xid \(([^)]{1,40})\): (\d{1,4})\b")
 KILLED = re.compile(r"out of memory: killed process", re.IGNORECASE)  # the whole machine, or one container's limit
 DISK_TROUBLE = re.compile(r"\bI/O error\b|critical medium error|EXT4-fs error|\bnvme\d+: .{0,80}\b(?:timeout|resetting|is down)\b",
                           re.IGNORECASE)
+# What the owner reads when a check could not be made.
+CHECK_NAMES = {"machine": "genel durum", "disks": "diskler", "disk_health": "disk sağlığı", "memory": "bellek",
+               "pressure": "yoğunluk", "processes": "süreçler", "failed_units": "servisler",
+               "own_units": "Sisyphos servisleri", "panel": "panel", "restarts": "yeniden başlamalar",
+               "links": "ağ kartları", "network_manager": "ağ yöneticisi", "routing": "ağ yolu", "names": "ad çözme",
+               "driver_errors": "ağ sürücüleri", "gpus": "ekran kartları", "models": "modeller",
+               "containers": "konteynerler", "updates": "güncellemeler", "clock": "saat", "oom_kills": "bellek taşması",
+               "disk_errors": "disk hataları", "gpu_errors": "ekran kartı hataları"}
 
 
 def _driver_errors() -> list[dict]:

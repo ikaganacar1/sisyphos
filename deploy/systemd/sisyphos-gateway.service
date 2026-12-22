@@ -7,6 +7,8 @@ Wants=network-online.target
 Type=exec
 User=sisyphos
 Group=sisyphos
+# Opens the server doctor's socket (read-only diagnosis for questions about the server).
+SupplementaryGroups=sisyphos-doctor
 Environment=SISYPHOS_STATE=/var/lib/sisyphos-gateway
 Environment=SISYPHOS_UDS=/run/sisyphos-gateway/gateway.sock
 Environment=SISYPHOS_CAPABILITIES=/etc/sisyphos/capabilities.yaml

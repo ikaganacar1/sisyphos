@@ -12,10 +12,13 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from .device_tools import DeviceTools
+from .doctor import client as doctor
+from .doctor.ask import chat_section, chat_section_without_report
 from .errors import ApiError
 from .gate import ModelGate
 from .ids import new_id
 from .prompt import MAX_IMAGES, Attachment, build_messages, fit_sources, source_budget
+from .serverrun import NO_SERVER_TOOLS, READING, describe, health, no_health
 from .store import DEFAULT_TITLE, TERMINAL_RUN_STATES, iso, utcnow
 from .toolcalls import ToolCallAssembler, assistant_echo
 from .toolrun import (LIMIT_EMPTY, NO_TOOL_MODEL, NO_TOOLS_OFFERED, QUEUED_DETAIL, RUNNING_DETAIL, WAITING_DETAIL,
@@ -42,11 +45,11 @@ def title_from(text: str) -> str:
 
 
 def request_hash(conversation_id: str, text: str, model: str | None, web: bool, attachments: list[str],
-                 tools: bool = False, external: bool = False) -> str:
+                 tools: bool = False, external: bool = False, server: bool = False) -> str:
     """Fingerprint of everything a send request asks for; a replay must match it exactly.
 
-    `tools` and `external` enter only when true, so the fingerprint of a request without them never changed
-    (plan P4a T14).
+    `tools`, `external` and `server` enter only when true, so the fingerprint of a request without them never
+    changed (plan P4a T14).
     """
     fields = {"conversation_id": conversation_id, "text": text, "model": model, "web": bool(web),
               "attachments": list(attachments)}
@@ -54,6 +57,8 @@ def request_hash(conversation_id: str, text: str, model: str | None, web: bool, 
         fields["tools"] = True
     if external:
         fields["external"] = True
+    if server:
+        fields["server"] = True
     canonical = json.dumps(fields, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return hashlib.sha256(canonical.encode()).hexdigest()
 
@@ -96,9 +101,9 @@ class RunManager:
 
     async def submit(self, *, conversation: dict, device: dict, client_msg_id: str, text: str,
                      model: str | None, web: bool, attachment_ids: list[str],
-                     tools: bool = False, external: bool = False) -> dict:
+                     tools: bool = False, external: bool = False, server: bool = False) -> dict:
         """Create the turn. Returns {run_id, user_message_id, assistant_message_id}."""
-        fingerprint = request_hash(conversation["id"], text, model, web, attachment_ids, tools, external)
+        fingerprint = request_hash(conversation["id"], text, model, web, attachment_ids, tools, external, server)
         replayed = self.replay(conversation["id"], device, client_msg_id, fingerprint, text)
         if replayed:
             return replayed
@@ -122,7 +127,7 @@ class RunManager:
                                                     status="pending")
                 run = self._store.create_run(conversation_id=conversation["id"], user_message_id=user["id"],
                                              assistant_message_id=assistant["id"], model=chosen, web=web, tools=tools,
-                                             device_id=device["id"])
+                                             server=server, device_id=device["id"])
                 self._store.update_conversation(conversation["id"], title=title)
         except sqlite3.IntegrityError:
             # A concurrent request with the same client_msg_id committed first (we awaited above).
@@ -176,7 +181,8 @@ class RunManager:
         return {"id": run["id"], "conversation_id": run["conversation_id"], "user_message_id": run["user_message_id"],
                 "assistant_message_id": run["assistant_message_id"], "model": run["model"], "state": run["state"],
                 "stage": run["stage"], "text_so_far": message["text"], "text_length": len(message["text"]),
-                "finish_reason": run["finish_reason"], "sources": message["sources"], "error": error,
+                "finish_reason": run["finish_reason"], "sources": message["sources"], "health": message["health"],
+                "error": error,
                 "pending_proposals": pending}
 
     @staticmethod
@@ -244,9 +250,13 @@ class RunManager:
             self._status(run, "queued", " ".join(notes))
             lock = self._conversation_locks.setdefault(run["conversation_id"], asyncio.Lock())
             async with lock:  # held for the whole run, also while the phone decides (§11.6)
+                # Before the gate: the report must not count this run's own model load (doctor spec, K2).
+                report = await self._server_report(run, progress) if run["server"] else None
+                if run["server"] and report is None:
+                    session = session.without_server() if session is not None else None
                 async with self.gate.slot(run["model"]):
                     watcher = await self._prepare_model(run, load, progress)
-                    messages, without_files = await self._first_prompt(run, progress, session)
+                    messages, without_files = await self._first_prompt(run, progress, session, report)
                     try:
                         info = await self._generate(run, messages, progress, watcher, session)
                     except UpstreamError as exc:
@@ -259,6 +269,7 @@ class RunManager:
                             session.turns -= 1  # the refused turn was not one
                         messages = without_files()
                         info = await self._generate(run, messages, progress, watcher, session)
+                    messages, info = await self._doctor_turns(run, messages, info, progress, session)
                 while info["tool_calls"]:
                     # waiting_tool: the gate is free for other runs while the phone answers (§11.6)
                     messages = messages + await self._tool_turn(run, session, info, progress)
@@ -267,6 +278,7 @@ class RunManager:
                     async with self.gate.slot(run["model"]):
                         watcher = await self._prepare_model(run, load, progress)
                         info = await self._generate(run, messages, progress, watcher, session)
+                        messages, info = await self._doctor_turns(run, messages, info, progress, session)
             answer = self._answer(progress, session)
             # A tool run's earlier turns may have written a preamble; only the last turn can be the answer.
             last_turn = answer if session is None else strip_tool_markup(info["text"])
@@ -310,15 +322,45 @@ class RunManager:
 
     def _open_session(self, run: dict, notes: list[str]) -> ToolSession | None:
         """The run's tools, fixed now (T4); None for a plain run, also when tools were asked for but cannot be had."""
-        if not run["tools"]:
+        if not run["tools"] and not run["server"]:
             return None
         if not self._catalog.supports_tools(run["model"]):
-            notes.append(NO_TOOL_MODEL)
+            notes.extend([NO_TOOL_MODEL] * run["tools"] + [NO_SERVER_TOOLS] * run["server"])
             return None
-        session = ToolSession.open(self._device_tools.offered(run["device_id"]))
-        if session is None:
+        session = ToolSession.open(self._device_tools.offered(run["device_id"]) if run["tools"] else {},
+                                   server=run["server"])
+        if run["tools"] and (session is None or not session.has("phone")):
             notes.append(NO_TOOLS_OFFERED)
         return session
+
+    async def _server_report(self, run: dict, progress: dict) -> dict | None:
+        """The doctor's report for this question, saved with the answer and sent to the phone before any answer text.
+        None when the doctor cannot be asked; that is saved as well, and the run goes on without it."""
+        self._status(run, "reading", READING)
+        try:
+            report = await doctor.ask_report(self._settings.doctor_socket)
+        except doctor.DoctorUnavailable as exc:
+            LOG.warning("run %s: %s", run["id"], exc)
+            self._publish_health(run, progress, no_health(str(exc)))
+            return None
+        # From the report on, not from the first tool result: others on this machine choose the names in it.
+        progress["tainted"] = progress["sensitive"] = True
+        self._publish_health(run, progress, health(report))
+        return report
+
+    def _publish_health(self, run: dict, progress: dict, value: dict) -> None:
+        progress["health"] = value
+        self._store.update_message(run["assistant_message_id"], health=value)
+        self._bus.publish("run.health", {**self._event_ids(run), "health": value})
+
+    async def _doctor_turns(self, run: dict, messages: list[dict], info: dict, progress: dict,
+                            session: ToolSession | None) -> tuple[list[dict], dict]:
+        """Turns that call only the doctor are answered at once and with the gate held: nobody has to decide, and the
+        model stays loaded. Returns the prompt so far and the last turn's info."""
+        while info["tool_calls"] and session.stays_here(info["tool_calls"]):
+            messages = messages + await self._tool_turn(run, session, info, progress)
+            info = await self._generate(run, messages, progress, None, session)
+        return messages, info
 
     @staticmethod
     def _answer(progress: dict, session: ToolSession | None) -> str:
@@ -342,7 +384,8 @@ class RunManager:
         load["watcher"] = watcher
         return watcher
 
-    async def _first_prompt(self, run: dict, progress: dict, session: ToolSession | None = None):
+    async def _first_prompt(self, run: dict, progress: dict, session: ToolSession | None = None,
+                            report: dict | None = None):
         """History, web sources and attachments of the run's first model turn. Also settles the run's taint (T12)
         and sensitive origin (T13) from what enters the context.
 
@@ -351,18 +394,23 @@ class RunManager:
         user = self._store.get_message(run["user_message_id"])
         history = answered_turns(self._store.list_messages(run["conversation_id"], before=user["id"],
                                                            limit=HISTORY_LIMIT))
-        progress["tainted"] = bool(run["web"] or user["tainted"] or any(m["tainted"] for m in history))
-        progress["sensitive"] = any(m["sensitive_origin"] for m in history)
+        progress["tainted"] = progress.get("tainted", False) or bool(run["web"] or user["tainted"] or any(m["tainted"] for m in history))
+        progress["sensitive"] = progress.get("sensitive", False) or any(m["sensitive_origin"] for m in history)
         searchable = [m for m in history if not m["sensitive_origin"]]  # phone data never reaches SearXNG (§11.4)
         sources = await self._gather_sources(run, user, searchable) if run["web"] else []
         attachments = [self._attachment(upload_id) for upload_id in user["attachments"]]
         remembered = self._remembered(history, run["model"])
+        phone, server = session is not None and session.has("phone"), ""
+        if run["server"]:  # after the search: what the doctor says never enters a query (doctor spec §6.3)
+            server = (chat_section(report, tools=session is not None and session.has("server")) if report is not None
+                      else chat_section_without_report(progress["health"]["error"]))
         if sources:
             documents = [f for m in remembered for f in m.get("files", ()) if f.kind != "image"]
-            sources = fit_sources(sources, source_budget(user["text"], attachments, history_documents=documents))
+            sources = fit_sources(sources, source_budget(user["text"], attachments, history_documents=documents,
+                                                         server=server))
         def build(files: bool = True) -> list[dict]:
-            return build_messages(remembered, user["text"], attachments, sources, tools=session is not None,
-                                  history_files=files)
+            return build_messages(remembered, user["text"], attachments, sources, tools=phone,
+                                  history_files=files, server=server)
 
         messages = build()
         if sources:  # only what the model sees, and only once the prompt could be built
@@ -585,12 +633,31 @@ class RunManager:
                 replies.append(tool_message(call, model_content(None, problem)))
                 continue
             session.count(spec, call)
-            outcome = await self._ask_phone(run, session, spec, call, reason_from(info["text"]), progress)
+            outcome = (await self._ask_doctor(run, spec, call, progress) if spec.where == "server" else
+                       await self._ask_phone(run, session, spec, call, reason_from(info["text"]), progress))
             if outcome.status == "ok":
                 progress["tainted"] = progress["tainted"] or spec.untrusted
                 progress["sensitive"] = progress["sensitive"] or spec.sensitive
             replies.append(tool_message(call, model_content(outcome)))
         return [assistant_echo(info["text"], info["tool_calls"]), *replies]
+
+    async def _ask_doctor(self, run: dict, spec, call, progress: dict) -> Outcome:
+        """One read-only look at this server. The raw result lives only in the prompt; the phone learns what was
+        looked at, and only when it could be."""
+        looked = describe(spec.name, call.arguments if isinstance(call.arguments, dict) else {})
+        self._status(run, "reading", f"{READING[:-1]}: {looked}.")
+        try:
+            result = await doctor.ask({"op": "tool", "name": spec.name, "arguments": call.arguments},
+                                      self._settings.doctor_socket)
+        except doctor.DoctorUnavailable as exc:
+            return Outcome("failed", {"error": str(exc)})
+        result = bound_result(clean_result(result))
+        if "error" in result:
+            return Outcome("failed", result)
+        shown = progress["health"]
+        if looked not in shown["checks"]:
+            self._publish_health(run, progress, {**shown, "checks": [*shown["checks"], looked]})
+        return Outcome("ok", result)
 
     async def _ask_phone(self, run, session, spec, call, reason: str, progress: dict) -> Outcome:
         """One proposal, from the row to its outcome. Exactly one of REST, timeout, cancel or shutdown settles it."""

@@ -2,6 +2,8 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
+from .doctor.client import SOCKET as DOCTOR_SOCKET
+
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -20,6 +22,7 @@ class Settings:
     busy_retry_seconds: float = 5.0
     busy_retry_limit: int = 12
     searxng_url: str | None = None
+    doctor_socket: str = DOCTOR_SOCKET
     tool_auto_seconds: float = 30.0  # how long the gateway waits for an auto tool (T6); not read from the environment
     tool_ask_seconds: float = 180.0  # ... and for one the user must approve
 
@@ -39,4 +42,5 @@ class Settings:
             capabilities_file=Path(os.getenv("SISYPHOS_CAPABILITIES", str(PROJECT_ROOT / "capabilities.yaml"))),
             model_disk=Path(os.getenv("SISYPHOS_MODEL_DISK", "/mnt/2tb_ssd/gguf_models")),
             searxng_url=os.getenv("SISYPHOS_SEARXNG") or None,
+            doctor_socket=os.getenv("SISYPHOS_DOCTOR") or DOCTOR_SOCKET,
         )
