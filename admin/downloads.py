@@ -1,10 +1,11 @@
 import asyncio
 import json
+import os
 import re
 import shutil
 import sys
 import time
-from contextlib import closing
+from contextlib import closing, suppress
 from pathlib import Path, PurePosixPath
 from urllib.parse import urlsplit
 from uuid import uuid4
@@ -18,6 +19,31 @@ def file_size(path):
         return path.stat().st_size if path.is_file() else 0
     except FileNotFoundError:
         return 0
+
+
+def remove_incomplete(dest, root):
+    """Delete huggingface_hub's *.incomplete leftovers under one download target.
+
+    Stays inside that target and never follows a link: a link named *.incomplete
+    is removed itself, what it points to is left alone.
+    """
+    try:
+        if dest.is_symlink() or not dest.is_dir() or not dest.resolve().is_relative_to(root.resolve()):
+            return
+    except OSError:
+        return
+    for folder, _, files in os.walk(dest, followlinks=False):
+        for name in files:
+            if name.endswith(".incomplete"):
+                with suppress(OSError):
+                    os.unlink(os.path.join(folder, name))
+
+
+def target_of(root, repo, revision):
+    if not REPO.fullmatch(repo) or not re.fullmatch(r"[a-f0-9]{40}", revision):
+        return None
+    owner, name = repo.split("/")
+    return root / f"{owner}--{name}" / revision
 
 
 def normalize_repo(repo):
@@ -98,6 +124,9 @@ class Downloads:
         for job in self.list():
             if job["status"] in {"queued", "running"}:
                 self.update({**job, "status": "interrupted"})
+                # The old process died without cleaning up after itself.
+                if dest := target_of(self.root, job.get("repo", ""), job.get("revision", "")):
+                    remove_incomplete(dest, self.root)
 
     def update(self, job):
         with closing(self.storage.connect()) as db, db:
@@ -143,6 +172,8 @@ class Downloads:
             dest.parent.chmod(0o755)
             dest.mkdir(exist_ok=True)
             dest.chmod(0o755)
+            # Each attempt gets a new temporary name, so an old leftover would only be counted, never resumed.
+            remove_incomplete(dest, self.root)
             args = [str(Path(sys.executable).with_name("hf")), "download", job["repo"],
                     "--revision", job["revision"], "--local-dir", str(dest), "--max-workers", "4"]
             if job["backend"] == "llama-server":
@@ -182,6 +213,7 @@ class Downloads:
                 except TimeoutError:
                     self.process.kill()
                     await self.process.wait()
+            remove_incomplete(dest, self.root)
             raise
         except (OSError, RuntimeError) as exc:
             job.update(status="failed", error=str(exc), speed=0)
