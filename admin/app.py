@@ -301,12 +301,18 @@ def apply_change(change, store):
 
 
 async def watch_reload(client):
-    """llama-swap ends its event stream when it starts a reload, so keep one open across the save."""
+    """llama-swap ends its event stream when it starts a reload, so keep one open across the save.
+
+    None when there is no such stream: an error answer ends too, and must not pass for a reload."""
     try:
         async with asyncio.timeout(2):
-            return await client.send(client.build_request("GET", "/api/events"), stream=True)
+            response = await client.send(client.build_request("GET", "/api/events"), stream=True)
     except (TimeoutError, httpx.HTTPError):
         return None
+    if response.status_code == 200 and response.headers.get("content-type", "").startswith("text/event-stream"):
+        return response
+    await response.aclose()
+    return None
 
 
 async def reload_visible(client, watch):
@@ -336,7 +342,8 @@ async def save_config(request: Request, change: Change):
         view, changed = await asyncio.to_thread(apply_change, change, request.app.state.telemetry)
         if changed:
             request.app.state.loading.expect_stop()
-        reloaded = await reload_visible(client, watch) if changed and watch else None
+        # None: nothing changed, nothing to wait for. False: saved, but the reload could not be confirmed.
+        reloaded = (await reload_visible(client, watch) if watch else False) if changed else None
     finally:
         if watch:
             await watch.aclose()

@@ -66,3 +66,11 @@ def test_waiting_holds_neither_the_lock_nor_the_event_loop(panel):
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     worker.join(10)
     assert result["response"].json()["reloaded"] is True
+
+
+def test_an_error_answer_instead_of_the_event_stream_is_not_a_reload(panel):
+    """The error body ends at once and /running answers, which looked like a finished reload."""
+    panel.fake.events_status = 502
+    response = put(panel)
+    assert response.status_code == 200 and response.json()["ttl"] == 120  # saved
+    assert response.json()["reloaded"] is False

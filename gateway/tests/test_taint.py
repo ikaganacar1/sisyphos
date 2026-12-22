@@ -125,13 +125,14 @@ def test_an_answer_after_sensitive_context_is_sensitive_origin(client, device, c
     assert flags(ctx, ids)[2] is True
 
 
-def test_message_views_do_not_expose_the_flags(client, device, ctx):
+def test_message_views_carry_the_taint_but_not_the_sensitive_origin(client, device, ctx):
+    """The phone's own check needs the taint for history it did not write itself; sensitive_origin is the gateway's."""
     conversation = new_conversation(client, device["headers"])
     finish(client, device, conversation["id"], 1)
     detail = client.get(f"/api/v1/conversations/{conversation['id']}", headers=device["headers"]).json()
     for message in detail["messages"]:
         assert set(message) == {"id", "role", "text", "model", "status", "sources", "attachments", "created_at",
-                                "text_length", "run_id", "error"}
+                                "text_length", "run_id", "error", "tainted"}
 
 
 def test_request_hash_with_external_differs_and_false_is_the_old_value():

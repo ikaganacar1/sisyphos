@@ -63,6 +63,7 @@ class Fake:
         self.events_opened = threading.Event()
         self.reloads = True
         self.reload_delay = 0.0
+        self.events_status = 200
         self.activity = []
 
 
@@ -88,6 +89,9 @@ def config_signature():
 
 @upstream.get("/api/events")
 async def events():
+    if fake.events_status != 200:
+        return JSONResponse({"error": "no events"}, fake.events_status)
+
     async def stream():
         states = [{"id": row["model"], "state": row["state"]} for row in fake.running]
         snapshot = {"operation": "snapshot", **({"requests": fake.inflight} if fake.inflight else {})}

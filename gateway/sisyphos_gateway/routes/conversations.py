@@ -20,7 +20,7 @@ def conversation_view(conversation: dict) -> dict:
 
 def message_view(message: dict, run: dict | None = None) -> dict:
     view = {key: message[key] for key in ("id", "role", "text", "model", "status", "sources", "attachments",
-                                          "created_at")}
+                                          "created_at", "tainted")}
     view["text_length"] = len(message["text"])
     failed = (run is not None and message["role"] == "assistant" and run["state"] in ("error", "cancelled")
               and run["error_code"])
