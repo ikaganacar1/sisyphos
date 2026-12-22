@@ -3888,6 +3888,29 @@ git add docs/superpowers/plans/2026-12-22-p4a-phone-tools-core.md
 git commit -m "docs(p4a): live test results"
 ```
 
+### Task 12 results (2026-12-22, night run)
+
+Throwaway stack from the worktree: a fresh PKI, nginx on 10.10.10.10:25585, the gateway on a scratch socket, the panel (muse-fast, cold-loaded by the first run) and SearXNG read-only. Emulator `Medium_Phone_API_36.1`, debug build, paired as `emu-p4a` through the debug `qr` extra. The live gateway, edge and `/etc` were not touched. The gateway log shows no traceback over the whole test.
+
+| Scenario | Result |
+|---|---|
+| A: "Pilim kaç?", auto | No card; the stage line showed "Telefon aracı bekleniyor"; the answer was "Piliniz %64 ve şarj olmuyor." Row: `device.status ok auto forced_ask=0`, window 30 s. |
+| B: after a web search, forced ask | Card with "Cihaz durumu", "Düşük risk", the note "Bu öneri web sayfası veya ek okunduktan sonra geldi." and both buttons; no notification while on screen. Row `forced_ask=1`, `decision=ask`, window 180 s. "İzin ver" → row `ok`, answer with battery, Wi-Fi and ringer. |
+| C: deny | Row `denied`; the model said it could not read the battery because access was denied; the phone's history says "Reddedildi". |
+| D: "Sor" + timeout | Card, no notification while on screen; after HOME one notification on channel `tools` ("Sisyphos telefonunda bir işlem yapmak istiyor", `ONLY_ALERT_ONCE`, private on the lock screen). After 185 s: notification gone, row `timeout`, run `done` with an answer that does not claim to know the time, no card left. |
+| Device scoping | Every `tool.proposal` / `tool.resolved` row in `events` has a `device_id` (4 + 4). |
+
+A and B were run again after both review-fix rounds were merged (battery 57 %): same results.
+
+Bugs found and fixed:
+- `d5aebbd` fix(p3): a share went into an older new-chat screen still on the back stack instead of the new chat opened for it. Each share now carries a serial on the new chat's route (`ShareInbox`).
+- `494c7ee` fix(p4a): the Araçlar screen had no Surface, so its back arrow and title were drawn black on the dark background.
+- `45219b1` (review round 2, B5): the Araçlar screen drew under the status bar.
+- Test harness, not product: `pair.run_add` starts the enroll worker with `python -I`, which imports the venv's (main repo's) package, whose `Store` knows only schema 1 and refuses the v2 scratch database ("Eşleştirme dinleyicisi başlamadı"). The live run overrode `pair.worker_argv` to start the worktree's `enroll` module. In a real install the gateway and the worker come from the same `/opt` tree, so this does not affect deployment; but the plan's claim that "P4a does not change enroll.py, so it is fine" was wrong because the worker opens the store.
+- Gateway suite, pre-existing since P2 (`06096da`): `test_a_failing_prctl_makes_the_child_exit_with_sandbox_failed` called `extract.main()` in-process, which put the extractor's rlimits (10 s CPU, 1.5 GiB, 32 files) on pytest itself; the kernel SIGKILLed the suite once its CPU time passed 10 s. P4a's extra tests pushed it over.
+
+Not covered live: a second paired device (covered by the gateway tests), a gateway restart with a pending proposal, a process death in `executing`, the `sync.reset` recovery path, the critical-tool paths (no critical tool in P4a), qwen3.8-27b (muse-fast only), and the real phone.
+
 ---
 
 ## Self-review (by the plan author)
@@ -3931,6 +3954,10 @@ git commit -m "docs(p4a): live test results"
 ## Review history
 
 - 2026-12-22: plan written (this commit). Not reviewed yet. Task 11 records the reviews of the code.
+- 2026-12-22, Task 11 Step 1 (mechanical): `admin/` unchanged; goldens only from Task 1 (`97940eb`) and never edited since; enroll/pki/deploy unchanged; no key or address in the diff.
+- 2026-12-22, Android review (Sonnet): Fix first, no critical. Major: a replayed, already timed-out proposal got a fresh window; the deadline was not checked on recovery or after a slow taint check; network I/O under one global mutex. Minor: uncaught exceptions in launched steps, a tool disabled while its card was open still ran, notifications left after unpair, re-alerting on background, expired cards stayed, no forced-ask note for local taint. All fixed (`419a263`…`10d36be`, merge `b831a1d`); duplicate/rate ordering left as is (the gateway blocks duplicates per run).
+- 2026-12-22, gateway review (Sonnet) and Astra (read-only, whole diff): both "Fix first", no critical. Fixed in `5664808`…`1b947d3` (merge `ac043dc`): deep JSON in arguments, hello and the result body; version-mismatched tools could be proposed; no taint backfill for pre-P4a messages; the deadline relied on the timer only; a pending row could leak after an exception; an empty final turn after a preamble ended `done`; A1 stripping only on the success path; stripper leftovers; uncapped name/id; deleting a conversation left the phone's card open; an unsafe `events_after` default; `pending_proposals` now carry `server_time`. Android side of Astra's review fixed in `4a1ab21`…`45219b1` (merge `3063a7e`): one final authorization for execution and recovery, an auto approval ends when the policy is no longer auto, proposals missed across `sync.reset` are recovered from `pending_proposals`, the quota survives "Geçmişi sil", insets. Retention contract written down as A2. Not changed: the `sensitive_origin` filter scope (only the flagged messages).
+- 2026-12-22, Task 12: see "Task 12 results". Final counts: gateway 723 passed, Android 391 passed.
 
 ## Amendments
 
