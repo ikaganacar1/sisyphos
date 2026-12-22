@@ -55,6 +55,10 @@ class RoomEventSinkTest {
         }
 
         override suspend fun onSyncReset() = fakes.history.clear()
+        override fun afterSyncReset() {
+            toolCalls += "afterReset"
+        }
+
         override fun process(proposalId: String) {
             toolCalls += "process:$proposalId"
         }
@@ -458,5 +462,11 @@ class RoomEventSinkTest {
         feed(5, "sync.reset", """{"latest_seq":40}""")
         assertFalse(fakes.history.isComplete("c1"))
         assertEquals(40L, sink.lastSeq())
+    }
+
+    @Test
+    fun syncResetAsksTheToolSideToRecoverMissedProposalsAfterTheCommit() = runTest {
+        feed(5, "sync.reset", """{"latest_seq":40}""")
+        assertTrue("afterReset" in toolCalls)
     }
 }

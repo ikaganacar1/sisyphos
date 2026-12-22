@@ -159,6 +159,8 @@ data class ToolProposalData(
     val reason: String = "",
     @SerialName("expires_at") val expiresAt: String = "",
     @SerialName("forced_ask") val forcedAsk: Boolean = false,
+    /** The gateway's clock when a REST run view was built (same format as [expiresAt]); absent on events. */
+    @SerialName("server_time") val serverTime: String? = null,
 )
 
 /** `tool.resolved`: ok, denied, failed, unsupported, timeout, unavailable or cancelled. */

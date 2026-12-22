@@ -88,6 +88,7 @@ class RoomEventSink(
             sync.upsert(SyncEntity(lastSeq = latestSeq, needsResync = true))
             tools.onSyncReset()
         }
+        tools.afterSyncReset()
         background { resync() }
     }
 

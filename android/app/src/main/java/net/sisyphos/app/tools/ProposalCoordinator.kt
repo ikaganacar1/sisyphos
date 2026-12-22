@@ -23,6 +23,7 @@ import kotlinx.serialization.json.put
 import net.sisyphos.app.data.db.HistoryDao
 import net.sisyphos.app.data.db.JournalDao
 import net.sisyphos.app.data.db.JournalEntity
+import net.sisyphos.app.data.db.RunDao
 import net.sisyphos.app.net.api.ApiException
 import net.sisyphos.app.net.api.ApiJson
 import net.sisyphos.app.net.api.ToolResultApi
@@ -38,6 +39,7 @@ import net.sisyphos.app.net.events.ToolResolvedData
 class ProposalCoordinator(
     private val journal: JournalDao,
     private val history: HistoryDao,
+    private val runs: RunDao,
     private val registry: ToolRegistry,
     private val settings: suspend () -> Map<String, ToolSetting>,
     private val permitted: (ToolSpec) -> Boolean,
@@ -103,7 +105,39 @@ class ProposalCoordinator(
 
     override fun resolved(proposalId: String) = notifier.cancel(proposalId)
 
-    override fun onConnected() = resume()
+    override fun onConnected() {
+        resume()
+        recoverMissed()
+    }
+
+    override fun afterSyncReset() = recoverMissed()
+
+    /**
+     * A proposal that arrived while the cursor jumped (`sync.reset`) or the socket was down has no journal row, so
+     * no card, and the gateway would wait out its window. Ask for every run this phone still knows as open (one
+     * request each, bounded by Room) and record what the gateway lists as pending but the journal lacks. The window
+     * is the gateway's own `expires_at − server_time`, as the event path uses `expires_at − ts`.
+     */
+    fun recoverMissed() {
+        scope.launch {
+            guarded {
+                for (run in runs.active()) {
+                    val view = try {
+                        api.run(run.id)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        continue // offline or an API error: the next connect asks again
+                    }
+                    for (proposal in view.pendingProposals) {
+                        if (journal.get(proposal.proposalId) != null) continue
+                        val conversationId = run.conversationId.takeIf { it.isNotBlank() } ?: proposal.conversationId
+                        if (record(proposal, proposal.serverTime.orEmpty(), conversationId)) process(proposal.proposalId)
+                    }
+                }
+            }
+        }
+    }
 
     /** At start and on every connect: finish what a restart, a lost answer or an offline phone left open. */
     fun resume() {

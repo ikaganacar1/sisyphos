@@ -14,6 +14,9 @@ interface ToolEvents {
     /** Inside the sync.reset transaction: events were skipped, so no history can be called complete (T19). */
     suspend fun onSyncReset()
 
+    /** After the sync.reset commit: proposals skipped by the cursor jump must be fetched again (plan P4a B3). */
+    fun afterSyncReset() = Unit
+
     /** After the commit. */
     fun process(proposalId: String)
     fun resolved(proposalId: String)
