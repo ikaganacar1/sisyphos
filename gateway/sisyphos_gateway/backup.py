@@ -328,8 +328,11 @@ def _systemctl(*arguments: str) -> bool:
 
 
 def _identity(item: dict) -> tuple[int, int]:
+    """Names, because numbers differ between machines; a bare number (a container's user) had no name to begin with."""
+    owner, group = item["owner"], item["group"]
     try:
-        return pwd.getpwnam(item["owner"]).pw_uid, grp.getgrnam(item["group"]).gr_gid
+        return (int(owner) if owner.isdigit() else pwd.getpwnam(owner).pw_uid,
+                int(group) if group.isdigit() else grp.getgrnam(group).gr_gid)
     except KeyError as exc:
         raise BackupError(f"Bu makinede {item['owner']}:{item['group']} yok; önce kurulum betiklerini çalıştırın.") from exc
 

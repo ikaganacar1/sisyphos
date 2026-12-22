@@ -42,9 +42,11 @@ Modeller, sanal ortamlar ve kod girmez: hepsi yeniden indirilir ya da depodadır
 
 ## Sonuçlar (2026-12-22)
 
-- **Yazıldı ve test edildi; sunucuya henüz kurulmadı.** Testler: gateway 1147, panel 100.
+- **2026-12-22 akşamı sunucuya kuruldu.** Testler: gateway 1151, panel 100.
 - Testlerin bulduğu gerçek hatalar: bozuk sıkıştırma hatası yakalanmıyordu (bozuk yedek sessiz çökerdi); arşivin son baytları okunmuyordu.
 - Router'ın kullanımdaki veritabanı (WAL) salt okunur bir dosya sisteminden kopyalandı: 15.271 kayıt, bütünlük tamam, yanına dosya yazılmadı.
 - Kod on yerden bilerek bozuldu; ikisi önce kaçtı, testler sağlamlaştırıldı.
-- **Kurulumda görülecek:** ilk yedek kurulum sırasında alınır; betik sonucu yazar. Ardından bir bölümün geri yüklemesi gerçek arşivle geçici bir klasöre denenir.
-
+- **Kurulumda çıkan iki hata, ikisi de gerçek yedekle görüldü ve testle düzeltildi:**
+  - Panelin veritabanı WAL kipinde ve çoğu zaman kapalı; salt okunur ortamda SQLite onu açamıyordu, ilk yedek alınamadı. Kimsenin açmadığı veritabanı artık dosya olarak, değişmediği denetlenerek kopyalanıyor.
+  - SearXNG'nin grubu ana makinede adsız bir numara; geri yükleme isim aradığı için `gateway` bölümü geri konamıyordu.
+- **Gerçek yedekten geri yükleme** (geçici klasöre, dört bölüm): 42 dosya canlılarla birebir aynı, sahip ve izinler aynı, üç veritabanı sağlam. Yedek 0,9 MB.

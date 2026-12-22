@@ -320,6 +320,18 @@ def test_an_unknown_owner_is_told_before_anything_is_touched(machine, tmp_path, 
     assert (machine[0] / GATEWAY[1:]).exists() and not (tmp_path / "aside").exists()
 
 
+def test_an_owner_that_is_only_a_number_here_comes_back_as_that_number(machine, tmp_path, monkeypatch):
+    """The SearXNG container's group has no name on the host: its files carry a bare number."""
+    real = backup.grp.getgrgid
+    monkeypatch.setattr(backup.grp, "getgrgid", lambda number: (_ for _ in ()).throw(KeyError(number)))
+    archive, _ = take(machine)
+    monkeypatch.setattr(backup.grp, "getgrgid", real)
+    given = []
+    backup.restore(archive, "gateway", root=machine[0], replaced=tmp_path / "aside", systemctl=Systemd([]),
+                   own=lambda path, uid, gid: given.append((uid, gid)), now=NOW)
+    assert set(given) == {(os.getuid(), os.getgid())}
+
+
 def test_what_was_missing_in_the_backup_is_not_taken_away(machine, tmp_path):
     root, _ = machine
     (root / "etc/systemd/system/llama-swap.service").unlink()
