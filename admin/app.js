@@ -431,6 +431,11 @@ function renderLibrary() {
       const heading = node("div", null, "model-title");
       const state = stateOf(model.name);
       heading.append(node("h3", model.name), badge(state));
+      if (model.tuned) {
+        const tuned = node("span", "Canlı ayar", "state");
+        tuned.title = "Bu modelin istekleri, istemcinin gönderdiği değerlerin üzerine canlı ayarlarla çalışır.";
+        heading.append(tuned);
+      }
       const location = node("p", model.path || model.cmd);
       location.title = model.path || model.cmd;
       text.append(heading, location);
@@ -553,6 +558,15 @@ function showConfig(data) {
   window.dispatchEvent(new Event("models-changed"));
 }
 
+// llama-swap reloads after every save: it stops all models and cuts running answers.
+async function confirmReload() {
+  let impact;
+  try { impact = await api("config/impact"); } catch { return true; }
+  if (!impact.loaded && !impact.inflight) return true;
+  return confirm("Kaydetmek llama-swap’ı yeniden yükler. " + impact.loaded + " model yüklü, " + impact.inflight
+    + " istek çalışıyor. Modeller durdurulur ve süren yanıtlar yarıda kesilir. Yine de kaydedilsin mi?");
+}
+
 async function save(action, payload) {
   if (!config) throw new Error("Yapılandırma yükleniyor.");
   if (configSaving) throw new Error("Bir kayıt işlemi sürüyor.");
@@ -561,10 +575,13 @@ async function save(action, payload) {
   configSaving = true;
   syncRawEditor();
   try {
+    if (!await confirmReload()) throw new Error("Kayıt iptal edildi.");
     const revised = await api("config", "PUT", {revision, action, payload});
     if (action === "raw") rawBase = undefined;
     showConfig(revised);
-    tell("Yapılandırma kaydedildi.");
+    tell(revised.reloaded === false
+      ? "Yapılandırma kaydedildi. Yeniden yükleme henüz görünmedi, birkaç saniye sonra durumu kontrol edin."
+      : "Yapılandırma kaydedildi.");
     overview();
   } finally {
     configSaving = false;
@@ -1036,6 +1053,8 @@ async function setTuning(values) {
   try {
     if (!values || Array.isArray(values) || typeof values !== "object") throw new Error("JSON bir nesne olmalı.");
     const result = await api("tuning", "PUT", {model: selection.model.name, values});
+    selection.model.tuned = Object.keys(result).length > 0;
+    renderLibrary();
     renderTuning(result);
     tell("Yeni isteklere uygulanacak.");
   } catch (error) { $("drawer-error").textContent = error.message; }

@@ -104,6 +104,10 @@ def main():
     if args.verified_vllm:
         data["store"] = {"path": "/var/lib/llama-swap/activity.sqlite"}
     data["captureBuffer"] = 0
+    # Without this llama-swap answers every browser origin with "*" on :11345. Only its
+    # own pages are listed. llama-swap sends no CORS headers to other origins, but it still
+    # runs their simple requests, so this does not replace binding to a private address.
+    data["security"] = {"cors": {"allowedOrigins": ["http://127.0.0.1:11345", "http://localhost:11345"]}}
     data["models"] = models
     # llama-swap puts ungrouped models in its default single-model swap group.
     print(dump(yaml, data), end="")

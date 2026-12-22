@@ -219,7 +219,6 @@ async function startLab(event) {
     labStatus(isPreview ? "Örnek veri" : "Tamamlandı", "ready");
     labRuns.unshift(run);
     labRuns.length = Math.min(labRuns.length, 8);
-    labHistory();
   } catch (error) {
     run.duration = performance.now() - start;
     labMetrics(run);
@@ -230,6 +229,8 @@ async function startLab(event) {
     inputs.forEach(el => { el.disabled = false; });
     $("lab-run").disabled = false;
     $("lab-stop").disabled = true;
+    // Draw the table only now: while labAbort is set its "Yanıtı aç" buttons are disabled.
+    labHistory();
   }
 }
 
