@@ -23,6 +23,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import net.sisyphos.app.debug.DebugSeed
 import net.sisyphos.app.data.AlertsState
 import net.sisyphos.app.data.ApiRestRefresher
 import net.sisyphos.app.data.ChatRepository
@@ -318,7 +319,7 @@ class AppContainer(context: Context, val keyProvider: KeyProvider = AndroidKeySt
         )
     }
 
-    val connectionState: StateFlow<ConnectionState> get() = events.state
+    val connectionState: StateFlow<ConnectionState> get() = DebugSeed.connection ?: events.state
 
     // ---- pairing ----
 

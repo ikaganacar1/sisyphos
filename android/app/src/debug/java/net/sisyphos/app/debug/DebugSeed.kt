@@ -3,7 +3,12 @@ package net.sisyphos.app.debug
 import android.content.Intent
 import java.time.Instant
 import java.time.temporal.ChronoUnit
+import kotlin.math.cos
+import kotlin.math.roundToInt
+import kotlin.math.sin
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.withContext
 import net.sisyphos.app.AppContainer
 import net.sisyphos.app.data.db.ConversationEntity
@@ -11,11 +16,16 @@ import net.sisyphos.app.data.db.LocalStatus
 import net.sisyphos.app.data.db.MessageEntity
 import net.sisyphos.app.data.db.RunEntity
 import net.sisyphos.app.data.encodeSources
+import net.sisyphos.app.net.api.EndpointKind
+import net.sisyphos.app.net.api.GpuDto
 import net.sisyphos.app.net.api.ModelCapabilities
 import net.sisyphos.app.net.api.ModelDto
 import net.sisyphos.app.net.api.ModelLoading
 import net.sisyphos.app.net.api.ModelsResponse
+import net.sisyphos.app.net.api.MonitorSnapshot
+import net.sisyphos.app.net.api.RunningModel
 import net.sisyphos.app.net.api.SourceDto
+import net.sisyphos.app.net.events.ConnectionState
 
 /**
  * Debug builds only: `adb shell am start -n net.sisyphos.app/.MainActivity --ei seed 1 [--es open seed-c1]` fills
@@ -23,7 +33,43 @@ import net.sisyphos.app.net.api.SourceDto
  * an emulator that cannot pair. The release source set has a no-op object of the same name.
  */
 object DebugSeed {
-    fun requested(intent: Intent?): Boolean = intent?.extras?.get("seed")?.toString() == "1"
+    /** Sample data instead of a server, for the whole process: the screens then never ask the network. */
+    @Volatile
+    var active: Boolean = false
+        private set
+
+    private val connected = MutableStateFlow<ConnectionState>(ConnectionState.Connected(EndpointKind.LAN))
+    val connection: StateFlow<ConnectionState>? get() = connected.takeIf { active }
+
+    fun requested(intent: Intent?): Boolean = (intent?.extras?.get("seed")?.toString() == "1").also {
+        if (it) active = true
+        if (it && intent?.getStringExtra("link") == "off") {
+            connected.value = ConnectionState.Offline(System.currentTimeMillis() - 540_000)
+        }
+    }
+
+    private var step = 0
+
+    /** Two cards at work, a little different at every call, so that the drawing of the load can be watched. */
+    fun monitor(): MonitorSnapshot? {
+        if (!active) return null
+        step++
+        fun wave(phase: Double, low: Double, high: Double) =
+            low + (high - low) * (0.5 + 0.5 * sin(step * 0.55 + phase) * cos(step * 0.21 + phase * 2))
+        return MonitorSnapshot(
+            gpus = listOf(
+                GpuDto(0, "NVIDIA GeForce RTX 3090", wave(0.4, 58.0, 71.0).roundToInt().toDouble(), 21_840.0, 24_576.0,
+                    wave(0.0, 34.0, 97.0).roundToInt().toDouble(), wave(0.2, 180.0, 312.0).roundToInt().toDouble()),
+                GpuDto(1, "NVIDIA GeForce RTX 3090", wave(1.3, 49.0, 63.0).roundToInt().toDouble(), 20_310.0, 24_576.0,
+                    wave(1.7, 18.0, 82.0).roundToInt().toDouble(), wave(1.1, 120.0, 268.0).roundToInt().toDouble()),
+            ),
+            running = listOf(RunningModel("muse-fast", "ready")),
+            gatewayInflight = 1,
+            routerOnline = true,
+            diskFreeBytes = 795_000_000_000,
+            sampledAt = Instant.now().toString(),
+        )
+    }
 
     fun openId(intent: Intent?): String? = intent?.getStringExtra("open")
 

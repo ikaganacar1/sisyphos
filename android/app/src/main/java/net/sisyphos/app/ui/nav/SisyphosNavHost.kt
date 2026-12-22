@@ -111,7 +111,7 @@ fun SisyphosNavHost(container: AppContainer, debugQr: String?) {
     val paired by container.paired.collectAsState()
     LaunchedEffect(paired) {
         // "Eşleştirmeyi kaldır" (or any other unpair): leave every screen of the wiped session.
-        if (!paired) {
+        if (!paired && !seeded) {
             val route = nav.currentDestination?.route
             if (route != null && route != Routes.PAIRING && route != Routes.REPAIR) nav.navigate(Routes.PAIRING) { popUpTo(0) }
         }

@@ -33,6 +33,7 @@ import kotlinx.coroutines.delay
 import net.sisyphos.app.AppContainer
 import net.sisyphos.app.R
 import net.sisyphos.app.data.ActiveAlert
+import net.sisyphos.app.debug.DebugSeed
 import net.sisyphos.app.net.api.AlertLevel
 import net.sisyphos.app.net.api.EndpointKind
 import net.sisyphos.app.net.api.GpuDto
@@ -53,7 +54,7 @@ import kotlin.math.roundToInt
 private class ServerVmFactory(private val container: AppContainer) : ViewModelProvider.Factory {
     @Suppress("UNCHECKED_CAST")
     override fun <T : ViewModel> create(modelClass: Class<T>): T = ServerViewModel(
-        fetch = { container.monitor.refresh() },
+        fetch = { DebugSeed.monitor() ?: container.monitor.refresh() },
         alerts = container.alertsState.alerts,
         connection = container.connectionState,
     ) as T

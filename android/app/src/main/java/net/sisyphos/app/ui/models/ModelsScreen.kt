@@ -32,6 +32,7 @@ import androidx.lifecycle.ViewModelProvider
 import net.sisyphos.app.AppContainer
 import net.sisyphos.app.R
 import net.sisyphos.app.data.ModelInfo
+import net.sisyphos.app.debug.DebugSeed
 import net.sisyphos.app.net.api.ModelState
 import net.sisyphos.app.net.events.ConnectionState
 import net.sisyphos.app.net.api.EndpointKind
@@ -47,7 +48,7 @@ private class ModelsVmFactory(private val container: AppContainer) : ViewModelPr
     override fun <T : ViewModel> create(modelClass: Class<T>): T = ModelsViewModel(
         models = container.modelsState.models,
         defaults = container.modelsState.defaults,
-        refresh = { container.models.refresh() },
+        refresh = { if (!DebugSeed.active) container.models.refresh() },
         action = { name, verb -> container.api.modelAction(name, verb) },
         inflight = { container.monitor.refresh().gatewayInflight },
     ) as T

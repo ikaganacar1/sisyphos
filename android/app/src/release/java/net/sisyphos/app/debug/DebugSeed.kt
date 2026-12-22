@@ -1,10 +1,20 @@
 package net.sisyphos.app.debug
 
 import android.content.Intent
+import kotlinx.coroutines.flow.StateFlow
 import net.sisyphos.app.AppContainer
+import net.sisyphos.app.net.api.MonitorSnapshot
+import net.sisyphos.app.net.events.ConnectionState
 
 /** Release counterpart of the debug-only sample data hook: never reads the intent, never seeds. */
 object DebugSeed {
+    /** Sample data instead of a server: never in a release. */
+    const val active: Boolean = false
+
+    val connection: StateFlow<ConnectionState>? = null
+
+    fun monitor(): MonitorSnapshot? = null
+
     @Suppress("UNUSED_PARAMETER")
     fun requested(intent: Intent?): Boolean = false
 
