@@ -2800,10 +2800,10 @@ git commit -m "fix(panel): do not write every request to the journal" -m "Co-Aut
 - [x] **Step 2: Run everything**
 
 Run: `cd gateway && .venv/bin/python -m pytest -q -p no:cacheprovider`
-Expected: `1014 passed`
+Expected: `1069 passed`
 
 Run from the repository root: the panel suite, `python -m pytest -q -p no:cacheprovider admin/tests`, with an environment that has `admin/requirements.txt` and pytest.
-Expected: `76 passed` (nothing in `admin/` changed)
+Expected: `80 passed`
 
 Run: `bash -n deploy/install-gateway.sh && bash -n deploy/check-doctor.sh && git status --short`
 Expected: no output except `README.md`
@@ -2900,5 +2900,14 @@ Write what was measured into the section "Results" of this plan, update the spec
 Smaller ones, all fixed: raw model-server text on the terminal, invalid Unicode from the model, a silent `nmcli` failure, a broken `resolvectl` reported as DNS down, memory kills inside containers, busy processes that have been up for weeks, wrong matches in the disk topic, kernel disk errors missing from the report, Ctrl-C, the probe's lost error text, a useless unit setting. `--no-access-log` is gone again: the panel has no login, so its log lines are the only record of who used it. Only successful reads are dropped now (`admin/app.py`).
 
 The code was then broken in 31 ways, among them all those the reviewer had found untested; the tests catch every one. Gateway suite 1059 passed, panel suite 79 passed. The real Xid event of 14 December is found when the window is widened to it.
+
+**Second look by the same reviewer:** all eight closed; eight installer paths run with the test fakes, the gateway was running after each. Three gaps and four small things were left and are closed now, each with a test that failed first:
+
+- NVMe timeouts and resets are warnings too, so the disk rule and the disk topic read that level.
+- The client stops at the end of the answer's line. A reader stuck on a dead disk cannot be killed and would have kept the connection open until the client gave up on a complete report.
+- "DNS down" needs a second, local question to `resolvectl` that works. Otherwise it is `unknown`.
+- A broken byte in the question, an `nmcli` failure in the network topic, the full list of program-related Xids from NVIDIA's table, and an untested line. Opening the panel (`GET /`) keeps its log line.
+
+Gateway suite 1069 passed, panel suite 80 passed.
 
 **Task 10:** (not done)
