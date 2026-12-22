@@ -149,7 +149,7 @@ fun SisyphosNavHost(container: AppContainer, debugQr: String?) {
             val vm: ToolsViewModel = viewModel(
                 factory = ToolsViewModel.Factory(container.toolRegistry, container.toolSettings, container.db.journal()),
             )
-            ToolsScreen(vm) { nav.popBackStack() }
+            ToolsScreen(vm) { nav.backToMain() }
         }
         composable(
             Routes.CHAT,
@@ -185,10 +185,15 @@ fun SisyphosNavHost(container: AppContainer, debugQr: String?) {
             // The entry is reused when a notification opens another chat (launchSingleTop), and with it everything
             // rememberSaveable holds: keyed by the conversation, one chat's draft and dialogs can never show in another.
             key(id, shareSerial) {
-                ChatScreen(vm, connection) { nav.popBackStack() }
+                ChatScreen(vm, connection) { nav.backToMain() }
             }
         }
     }
+}
+
+/** Back to the main screen; a second tap during the pop animation finds it already there and does nothing. */
+private fun NavHostController.backToMain() {
+    popBackStack(Routes.MAIN, inclusive = false)
 }
 
 @Composable

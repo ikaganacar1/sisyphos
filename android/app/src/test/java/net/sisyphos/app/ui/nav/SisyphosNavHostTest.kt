@@ -8,6 +8,8 @@ import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.cancel
@@ -78,5 +80,19 @@ class SisyphosNavHostTest {
         rule.onNodeWithContentDescription("Gönder").assertIsNotEnabled()
         open("A")
         assertEquals("A icin gizli taslak", typed())
+    }
+
+    @Test
+    fun aQuickDoubleTapOnBackLeavesTheChatListNotABlankScreen() {
+        open("A")
+        rule.mainClock.autoAdvance = false
+        val back = rule.onNodeWithContentDescription("Sohbetlere dön")
+        back.performClick()
+        back.performClick() // the second tap lands while the first pop is still animating
+        rule.mainClock.autoAdvance = true
+        rule.waitForIdle()
+        // the list, with its bottom bar, is what is left
+        rule.onNodeWithText("Ayarlar").assertExists()
+        rule.onNodeWithText("Sohbet A").assertExists()
     }
 }
