@@ -35,6 +35,7 @@ class FakeUpstream:
                       "total": "24576", "utilization": "3", "temperature": "43", "power": "25.5"}]
         self.loading_items: list[dict] = []
         self.requests: list[dict] = []
+        self.raw_requests: list[bytes] = []
         self.actions: list[tuple[str, str]] = []
         self.app = self._build()
 
@@ -85,7 +86,9 @@ class FakeUpstream:
 
         @app.post("/v1/chat/completions")
         async def chat(request: Request):
-            body = await request.json()
+            raw = await request.body()
+            self.raw_requests.append(raw)  # the exact bytes, for the golden tests (plan P4a T15)
+            body = json.loads(raw)
             self.requests.append(body)
             if self.busy_times > 0:
                 self.busy_times -= 1

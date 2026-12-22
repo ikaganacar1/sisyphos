@@ -265,7 +265,7 @@ def user_version(path):
 
 def test_fresh_database_gets_the_current_version(tmp_path):
     Store(tmp_path / "db.sqlite").close()
-    assert user_version(tmp_path / "db.sqlite") == SCHEMA_VERSION == 1
+    assert user_version(tmp_path / "db.sqlite") == SCHEMA_VERSION == 2
 
 
 def test_old_database_is_migrated(tmp_path):
@@ -273,7 +273,9 @@ def test_old_database_is_migrated(tmp_path):
     old_database(path)
     store = Store(path)
     assert "request_hash" in columns(path, "messages") and "finish_reason" in columns(path, "runs")
-    assert user_version(path) == 1
+    assert {"tainted", "sensitive_origin"} <= columns(path, "messages")
+    assert {"tools", "device_id"} <= columns(path, "runs") and "device_id" in columns(path, "events")
+    assert user_version(path) == 2
     conversation = store.create_conversation()
     message = store.add_message(conversation["id"], "user", "x", request_hash="h")
     run = store.create_run(conversation_id=conversation["id"], user_message_id=message["id"],
@@ -288,7 +290,7 @@ def test_migration_is_idempotent(tmp_path):
     old_database(path)
     Store(path).close()
     Store(path).close()
-    assert user_version(path) == 1
+    assert user_version(path) == 2
 
 
 def test_database_newer_than_the_gateway_is_refused(tmp_path):
@@ -299,3 +301,115 @@ def test_database_newer_than_the_gateway_is_refused(tmp_path):
     conn.close()
     with pytest.raises(RuntimeError, match="older than its database"):
         Store(path)
+
+
+V1_SCHEMA = """
+CREATE TABLE conversations (id TEXT PRIMARY KEY, title TEXT NOT NULL, model TEXT, created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL, deleted_at TEXT);
+CREATE TABLE messages (seq INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, conversation_id TEXT NOT NULL,
+    role TEXT NOT NULL, text TEXT NOT NULL, model TEXT, status TEXT NOT NULL, sources TEXT NOT NULL DEFAULT '[]',
+    attachments TEXT NOT NULL DEFAULT '[]', device_id TEXT, client_msg_id TEXT, request_hash TEXT,
+    created_at TEXT NOT NULL, UNIQUE (device_id, client_msg_id));
+CREATE TABLE runs (id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL, user_message_id TEXT NOT NULL,
+    assistant_message_id TEXT NOT NULL, model TEXT NOT NULL, web INTEGER NOT NULL, state TEXT NOT NULL,
+    stage TEXT NOT NULL, error_code TEXT, error_message TEXT, usage TEXT, finish_reason TEXT,
+    created_at TEXT NOT NULL, finished_at TEXT);
+CREATE TABLE events (seq INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL, type TEXT NOT NULL, data TEXT NOT NULL);
+INSERT INTO conversations VALUES ('c1', 'Yeni sohbet', NULL, '2026-12-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z',
+    NULL);
+INSERT INTO messages (id, conversation_id, role, text, status, created_at)
+    VALUES ('m1', 'c1', 'user', 'eski', 'done', '2026-12-01T00:00:00.000Z');
+INSERT INTO events (ts, type, data) VALUES ('2026-12-01T00:00:00.000Z', 'old', '{}');
+PRAGMA user_version = 1;
+"""
+
+
+def test_version_1_database_gains_the_p4a_columns(tmp_path):
+    path = tmp_path / "db.sqlite"
+    conn = sqlite3.connect(path)
+    conn.executescript(V1_SCHEMA)
+    conn.close()
+    store = Store(path)
+    assert user_version(path) == 2
+    message = store.get_message("m1")
+    assert message["tainted"] is False and message["sensitive_origin"] is False
+    assert store.events_after(0) == [{"seq": 1, "ts": "2026-12-01T00:00:00.000Z", "type": "old", "data": {}}]
+    assert store.pending_proposals("r1") == []
+    store.close()
+
+
+def test_message_taint_flags_round_trip(store):
+    conversation = store.create_conversation()
+    message = store.add_message(conversation["id"], "user", "x", tainted=True)
+    assert store.get_message(message["id"])["tainted"] is True
+    store.update_message(message["id"], sensitive_origin=True)
+    stored = store.get_message(message["id"])
+    assert stored["tainted"] is True and stored["sensitive_origin"] is True
+
+
+def test_run_tools_and_device_round_trip(store):
+    conversation = store.create_conversation()
+    run = store.create_run(conversation_id=conversation["id"], user_message_id="u", assistant_message_id="a",
+                           model="m", web=False, tools=True, device_id="d1")
+    stored = store.get_run(run["id"])
+    assert stored["tools"] is True and stored["device_id"] == "d1"
+
+
+def test_scoped_events_are_filtered_per_device(store):
+    store.append_event("all", {})
+    scoped = store.append_event("mine", {"n": 1}, device_id="A")
+    store.append_event("theirs", {}, device_id="B")
+    assert scoped["device_id"] == "A"
+    assert [e["type"] for e in store.events_after(0, device_id="A")] == ["all", "mine"]
+    assert [e["type"] for e in store.events_after(0, device_id=None)] == ["all"]
+    every = store.events_after(0)
+    assert [e["type"] for e in every] == ["all", "mine", "theirs"]
+    assert "device_id" not in every[0] and every[2]["device_id"] == "B"
+
+
+def proposal(**overrides):
+    base = {"id": "p1", "run_id": "r1", "conversation_id": "c1", "device_id": "A", "tool": "device.status",
+            "tool_call_id": "call_1", "args": {}, "risk": "low", "reason": "", "forced_ask": False,
+            "decision": "auto", "created_at": "2026-12-22T10:00:00.000Z", "expires_at": "2026-12-22T10:00:30.000Z"}
+    return {**base, **overrides}
+
+
+def test_proposal_round_trip_and_pending_list(store):
+    store.add_proposal(proposal(args={"x": "ğ"}, forced_ask=True))
+    stored = store.get_proposal("p1")
+    assert stored["args"] == {"x": "ğ"} and stored["forced_ask"] is True and stored["status"] == "pending"
+    assert [p["id"] for p in store.pending_proposals("r1")] == ["p1"]
+    assert [p["id"] for p in store.all_pending_proposals()] == ["p1"]
+
+
+def test_resolve_proposal_is_compare_and_set(store):
+    store.add_proposal(proposal())
+    assert store.resolve_proposal("p1", status="ok", resolved_by="device", summary="{}") is True
+    assert store.resolve_proposal("p1", status="timeout", resolved_by="gateway", summary="timeout") is False
+    stored = store.get_proposal("p1")
+    assert (stored["status"], stored["resolved_by"], stored["summary"]) == ("ok", "device", "{}")
+    assert stored["resolved_at"] is not None and store.pending_proposals("r1") == []
+
+
+def test_scrub_removes_only_that_conversations_tool_rows_and_events(store):
+    keep, drop = store.create_conversation(), store.create_conversation()
+    for conversation, run_id in ((keep, "rk"), (drop, "rd")):
+        store._exec("INSERT INTO runs (id, conversation_id, user_message_id, assistant_message_id, model, web, "
+                    "state, stage, created_at) VALUES (?, ?, 'u', 'a', 'm', 0, 'done', 'done', 'now')",
+                    (run_id, conversation["id"]))
+        store.add_proposal(proposal(id=f"p-{run_id}", run_id=run_id, conversation_id=conversation["id"]))
+        store.append_event("tool.proposal", {"proposal_id": f"p-{run_id}", "run_id": run_id}, device_id="A")
+        store.append_event("run.delta", {"run_id": run_id, "text": "x"})
+    assert store.scrub_conversation_tools(drop["id"]) == 1
+    assert store.get_proposal("p-rd") is None and store.get_proposal("p-rk") is not None
+    assert [(e["type"], e["data"]["run_id"]) for e in store.events_after(0)] == [
+        ("tool.proposal", "rk"), ("run.delta", "rk"), ("run.delta", "rd")]
+
+
+def test_rolled_back_proposal_leaves_no_trace(store):
+    with pytest.raises(RuntimeError):
+        with store.transaction():
+            store.add_proposal(proposal())
+            store.append_event("tool.proposal", {"run_id": "r1"}, device_id="A")
+            raise RuntimeError("boom")
+    assert store.get_proposal("p1") is None and store.events_after(0) == []
