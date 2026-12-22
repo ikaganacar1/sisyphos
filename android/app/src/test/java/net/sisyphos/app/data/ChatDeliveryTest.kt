@@ -218,4 +218,67 @@ class ChatDeliveryTest {
         assertFalse(fakes.runs.active().any())
         assertNotNull(fakes.messages.get("a1"))
     }
+
+    // ---- order of queued messages ----
+
+    private fun queued(id: String, conversation: String, at: String) = sendingRow(id).copy(
+        conversationId = conversation, text = "text-$id", createdAt = at,
+    )
+
+    private fun postedTexts(count: Int): List<String> =
+        List(count) { server.takeRequest(5, TimeUnit.SECONDS)!!.body.readUtf8() }
+
+    @Test
+    fun queuedMessagesOfOneConversationGoOutOneAtATimeOldestFirst() {
+        fakes.messages.rows.value = mapOf(
+            "K1" to queued("K1", "c1", "2026-12-22T10:00:00.000Z"),
+            "K2" to queued("K2", "c1", "2026-12-22T10:00:00.001Z"),
+        )
+        // the first answer is slow: with parallel sends the second POST would overtake it
+        server.enqueue(accepted().setBodyDelay(300, TimeUnit.MILLISECONDS))
+        server.enqueue(MockResponse().setResponseCode(202)
+            .setBody("""{"run_id":"r2","user_message_id":"u2","assistant_message_id":"a2"}"""))
+        runBlocking { chat(scope).resumePending() }
+        val bodies = postedTexts(2)
+        assertTrue(bodies[0], bodies[0].contains("text-K1"))
+        assertTrue(bodies[1], bodies[1].contains("text-K2"))
+        eventually { fakes.messages.rows.value["u2"] != null }
+    }
+
+    @Test
+    fun aMessageThatFailedOnTheNetworkHoldsBackOnlyTheLaterOnesOfItsConversation() {
+        fakes.messages.rows.value = mapOf(
+            "K1" to queued("K1", "c1", "2026-12-22T10:00:00.000Z"),
+            "K2" to queued("K2", "c1", "2026-12-22T10:00:00.001Z"),
+            "K3" to queued("K3", "c2", "2026-12-22T10:00:00.002Z"),
+        )
+        // conversation c1 has no network: its POSTs fail with an IOException before they leave the phone
+        api = SisyphosApi(
+            OkHttpClient.Builder().addInterceptor { chain ->
+                if (chain.request().url.encodedPath.contains("/c1/")) throw java.io.IOException("offline")
+                chain.proceed(chain.request())
+            }.build(),
+        ) { server.url("/") }
+        server.enqueue(MockResponse().setResponseCode(202)
+            .setBody("""{"run_id":"r3","user_message_id":"u3","assistant_message_id":"a3"}"""))
+        runBlocking { chat(scope).resumePending() }
+        eventually { fakes.messages.rows.value["u3"] != null && fakes.messages.rows.value["K1"]!!.status == LocalStatus.SEND_FAILED }
+        Thread.sleep(100)
+        assertEquals(LocalStatus.SENDING, fakes.messages.rows.value["K2"]!!.status) // never posted past K1
+        assertEquals(1, server.requestCount) // only K3 reached the server
+    }
+
+    @Test
+    fun aRefusedMessageDoesNotHoldBackTheNextOne() {
+        fakes.messages.rows.value = mapOf(
+            "K1" to queued("K1", "c1", "2026-12-22T10:00:00.000Z"),
+            "K2" to queued("K2", "c1", "2026-12-22T10:00:00.001Z"),
+        )
+        server.enqueue(MockResponse().setResponseCode(409).setBody("""{"error":{"code":"conversation_busy","message":"Meşgul"}}"""))
+        server.enqueue(MockResponse().setResponseCode(202)
+            .setBody("""{"run_id":"r2","user_message_id":"u2","assistant_message_id":"a2"}"""))
+        runBlocking { chat(scope).resumePending() }
+        eventually { fakes.messages.rows.value["u2"] != null }
+        assertEquals(LocalStatus.SEND_FAILED, fakes.messages.rows.value["K1"]!!.status)
+    }
 }
