@@ -64,7 +64,7 @@ The rules come first because they define which measurements are needed. They are
 - Modify: `gateway/sisyphos_gateway/monitor.py`
 - Test: `gateway/tests/test_doctor_rules.py`
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 `gateway/tests/test_doctor_rules.py`:
 
@@ -207,12 +207,12 @@ def test_the_worst_comes_first():
     assert [f["severity"] for f in found] == ["critical", "warning", "info"]
 ````
 
-- [ ] **Step 2: Run it and see it fail**
+- [x] **Step 2: Run it and see it fail**
 
 Run: `cd gateway && .venv/bin/python -m pytest -q -p no:cacheprovider tests/test_doctor_rules.py tests/test_monitor.py`
 Expected: FAIL with `ModuleNotFoundError: No module named 'sisyphos_gateway.doctor'`
 
-- [ ] **Step 3: Write the implementation**
+- [x] **Step 3: Write the implementation**
 
 `gateway/sisyphos_gateway/limits.py`:
 
@@ -422,11 +422,11 @@ def judge(facts: dict) -> list[dict]:
  
 ````
 
-- [ ] **Step 4: Run it and see it pass**
+- [x] **Step 4: Run it and see it pass**
 
 Run the command of Step 2. Expected: `42 passed`
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ````bash
 git add gateway/sisyphos_gateway/limits.py gateway/sisyphos_gateway/doctor/__init__.py gateway/sisyphos_gateway/doctor/rules.py gateway/sisyphos_gateway/monitor.py gateway/tests/test_doctor_rules.py
@@ -443,7 +443,7 @@ Everything that leaves the system passes through these three files: `run` (no sh
 - Create: `gateway/sisyphos_gateway/doctor/journal.py`
 - Test: `gateway/tests/test_doctor_text.py`
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 `gateway/tests/test_doctor_text.py`:
 
@@ -567,12 +567,12 @@ def test_run_reports_missing_failing_and_slow_commands_without_a_shell(monkeypat
     assert not given.get("shell") and given["stdin"] is subprocess.DEVNULL and "LD_PRELOAD" not in given["env"]
 ````
 
-- [ ] **Step 2: Run it and see it fail**
+- [x] **Step 2: Run it and see it fail**
 
 Run: `cd gateway && .venv/bin/python -m pytest -q -p no:cacheprovider tests/test_doctor_text.py`
 Expected: FAIL with `ImportError: cannot import name 'journal' from 'sisyphos_gateway.doctor'`
 
-- [ ] **Step 3: Write the implementation**
+- [x] **Step 3: Write the implementation**
 
 `gateway/sisyphos_gateway/doctor/system.py`:
 
@@ -742,11 +742,11 @@ def kernel_errors(hours: int = 24, *extra: str, this_boot: bool = False) -> list
     return entries("--dmesg", boot, *extra, hours=hours, level="error", limit=5000)[0]
 ````
 
-- [ ] **Step 4: Run it and see it pass**
+- [x] **Step 4: Run it and see it pass**
 
 Run the command of Step 2. Expected: `26 passed`
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ````bash
 git add gateway/sisyphos_gateway/doctor/system.py gateway/sisyphos_gateway/doctor/clean.py gateway/sisyphos_gateway/doctor/journal.py gateway/tests/test_doctor_text.py
@@ -762,7 +762,7 @@ A reader that fails lands in `unknown` and never hides the others. The report ho
 - Create: `gateway/sisyphos_gateway/doctor/report.py`
 - Test: `gateway/tests/test_doctor_facts.py`
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 `gateway/tests/test_doctor_facts.py`:
 
@@ -875,12 +875,12 @@ def test_the_report_never_carries_log_text(monkeypatch):
     assert "PLANTED" not in json.dumps(found)
 ````
 
-- [ ] **Step 2: Run it and see it fail**
+- [x] **Step 2: Run it and see it fail**
 
 Run: `cd gateway && .venv/bin/python -m pytest -q -p no:cacheprovider tests/test_doctor_facts.py`
 Expected: FAIL with `ImportError: cannot import name 'facts' from 'sisyphos_gateway.doctor'`
 
-- [ ] **Step 3: Write the implementation**
+- [x] **Step 3: Write the implementation**
 
 `gateway/sisyphos_gateway/doctor/facts.py`:
 
@@ -1209,11 +1209,11 @@ def build(readers: dict | None = None) -> dict:
                         "disks": found.get("disks"), "gpus": found.get("gpus"), "models": found.get("models")}}
 ````
 
-- [ ] **Step 4: Run it and see it pass**
+- [x] **Step 4: Run it and see it pass**
 
 Run the command of Step 2. Expected: `9 passed`
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ````bash
 git add gateway/sisyphos_gateway/doctor/facts.py gateway/sisyphos_gateway/doctor/report.py gateway/tests/test_doctor_facts.py
@@ -1228,7 +1228,7 @@ Arguments are judged here, inside the doctor, so a caller cannot widen them. `se
 - Create: `gateway/sisyphos_gateway/doctor/tools.py`
 - Test: `gateway/tests/test_doctor_tools.py`
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 `gateway/tests/test_doctor_tools.py`:
 
@@ -1315,12 +1315,12 @@ def test_the_schemas_are_closed():
     assert all(schema["additionalProperties"] is False for _, schema in tools.SCHEMAS.values())
 ````
 
-- [ ] **Step 2: Run it and see it fail**
+- [x] **Step 2: Run it and see it fail**
 
 Run: `cd gateway && .venv/bin/python -m pytest -q -p no:cacheprovider tests/test_doctor_tools.py`
 Expected: FAIL with `ImportError: cannot import name 'tools' from 'sisyphos_gateway.doctor'`
 
-- [ ] **Step 3: Write the implementation**
+- [x] **Step 3: Write the implementation**
 
 `gateway/sisyphos_gateway/doctor/tools.py`:
 
@@ -1491,11 +1491,11 @@ def call(name, arguments) -> dict:
         return {"error": f"okunamadı: {exc}"}
 ````
 
-- [ ] **Step 4: Run it and see it pass**
+- [x] **Step 4: Run it and see it pass**
 
 Run the command of Step 2. Expected: `28 passed`
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ````bash
 git add gateway/sisyphos_gateway/doctor/tools.py gateway/tests/test_doctor_tools.py
@@ -1512,7 +1512,7 @@ systemd starts one `serve` process per connection, so nothing keeps state and a 
 - Create: `gateway/sisyphos_gateway/doctor/probe.py`
 - Test: `gateway/tests/test_doctor_socket.py`
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 `gateway/tests/test_doctor_socket.py`:
 
@@ -1589,12 +1589,12 @@ def test_the_probe_takes_no_input():
     assert probe.COMMAND[:2] == ("/usr/bin/docker", "ps") and "sys.argv" not in Path(probe.__file__).read_text()
 ````
 
-- [ ] **Step 2: Run it and see it fail**
+- [x] **Step 2: Run it and see it fail**
 
 Run: `cd gateway && .venv/bin/python -m pytest -q -p no:cacheprovider tests/test_doctor_socket.py`
 Expected: FAIL with `ImportError: cannot import name 'client' from 'sisyphos_gateway.doctor'`
 
-- [ ] **Step 3: Write the implementation**
+- [x] **Step 3: Write the implementation**
 
 `gateway/sisyphos_gateway/doctor/serve.py`:
 
@@ -1731,11 +1731,11 @@ if __name__ == "__main__":
     main()
 ````
 
-- [ ] **Step 4: Run it and see it pass**
+- [x] **Step 4: Run it and see it pass**
 
 Run the command of Step 2. Expected: `10 passed`
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ````bash
 git add gateway/sisyphos_gateway/doctor/serve.py gateway/sisyphos_gateway/doctor/client.py gateway/sisyphos_gateway/doctor/probe.py gateway/tests/test_doctor_socket.py
@@ -1752,7 +1752,7 @@ The report is measured before the model loads and goes into the system message. 
 - Modify: `gateway/pyproject.toml`
 - Test: `gateway/tests/test_doctor_talk.py`
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 `gateway/tests/test_doctor_talk.py`:
 
@@ -1922,12 +1922,12 @@ def test_the_question_and_the_options_in_any_order(monkeypatch, argv, question, 
     assert cli.main(argv) == 0 and seen == [(question, model)]
 ````
 
-- [ ] **Step 2: Run it and see it fail**
+- [x] **Step 2: Run it and see it fail**
 
 Run: `cd gateway && .venv/bin/python -m pytest -q -p no:cacheprovider tests/test_doctor_talk.py`
 Expected: FAIL with `ImportError: cannot import name 'ask' from 'sisyphos_gateway.doctor'`
 
-- [ ] **Step 3: Write the implementation**
+- [x] **Step 3: Write the implementation**
 
 `gateway/sisyphos_gateway/doctor/ask.py`:
 
@@ -2158,11 +2158,11 @@ if __name__ == "__main__":
  requires = ["setuptools>=69"]
 ````
 
-- [ ] **Step 4: Run it and see it pass**
+- [x] **Step 4: Run it and see it pass**
 
 Run the command of Step 2. Expected: `15 passed`
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ````bash
 git add gateway/sisyphos_gateway/doctor/ask.py gateway/sisyphos_gateway/doctor/cli.py gateway/pyproject.toml gateway/tests/test_doctor_talk.py
@@ -2183,7 +2183,7 @@ Each release carries its own unit files, with the owner's name filled in. After 
 - Test: `gateway/tests/test_doctor_deploy.py`
 - Test (modify): `gateway/tests/test_deploy.py`
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 `gateway/tests/test_doctor_deploy.py`:
 
@@ -2333,12 +2333,12 @@ def test_the_sandbox_check_uses_the_installed_units_own_settings():
  
 ````
 
-- [ ] **Step 2: Run it and see it fail**
+- [x] **Step 2: Run it and see it fail**
 
 Run: `cd gateway && .venv/bin/python -m pytest -q -p no:cacheprovider tests/test_doctor_deploy.py tests/test_deploy.py`
 Expected: FAIL with `FileNotFoundError: [Errno 2] No such file or directory: '…/deploy/systemd/sisyphos-doctor@.service'`
 
-- [ ] **Step 3: Write the implementation**
+- [x] **Step 3: Write the implementation**
 
 `deploy/systemd/sisyphos-doctor.socket`:
 
@@ -2665,11 +2665,11 @@ if [[ ${BASH_SOURCE[0]} == "$0" ]]; then main "$@"; exit $?; fi
  
 ````
 
-- [ ] **Step 4: Run it and see it pass**
+- [x] **Step 4: Run it and see it pass**
 
 Run the command of Step 2. Expected: `112 passed`
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ````bash
 git add deploy/systemd/sisyphos-doctor.socket deploy/systemd/sisyphos-doctor@.service deploy/systemd/sisyphos-doctor-probe.service deploy/systemd/sisyphos-doctor-probe.timer deploy/check-doctor.sh deploy/install-gateway.sh gateway/tests/test_doctor_deploy.py gateway/tests/test_deploy.py
@@ -2684,7 +2684,7 @@ Measured on 2026-12-22: 15 173 of the newest 20 000 journal lines were the panel
 - Modify: `llama-swap-admin.service`
 - Test (modify): `gateway/tests/test_deploy.py`
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 `gateway/tests/test_deploy.py`:
 
@@ -2706,12 +2706,12 @@ Measured on 2026-12-22: 15 173 of the newest 20 000 journal lines were the panel
      for name in ("NoNewPrivileges", "PrivateTmp", "PrivateDevices", "ProtectHome", "ProtectKernelTunables",
 ````
 
-- [ ] **Step 2: Run it and see it fail**
+- [x] **Step 2: Run it and see it fail**
 
 Run: `cd gateway && .venv/bin/python -m pytest -q -p no:cacheprovider tests/test_deploy.py -k panel`
 Expected: FAIL with `AssertionError: assert '--no-access-log' in 'ExecStart=/opt/llama-swap-admin/venv/bin/uvicorn app:app --host 0.0.0.0 --port 11435 --no-proxy-headers --timeout-graceful-shutdown 3'`
 
-- [ ] **Step 3: Write the implementation**
+- [x] **Step 3: Write the implementation**
 
 `llama-swap-admin.service`:
 
@@ -2729,11 +2729,11 @@ Expected: FAIL with `AssertionError: assert '--no-access-log' in 'ExecStart=/opt
  NoNewPrivileges=yes
 ````
 
-- [ ] **Step 4: Run it and see it pass**
+- [x] **Step 4: Run it and see it pass**
 
 Run the command of Step 2. Expected: `12 passed, 90 deselected`
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ````bash
 git add llama-swap-admin.service gateway/tests/test_deploy.py
@@ -2745,7 +2745,7 @@ git commit -m "fix(panel): do not write every request to the journal" -m "Co-Aut
 **Files:**
 - Modify: `README.md`
 
-- [ ] **Step 1: Describe the doctor in the README**
+- [x] **Step 1: Describe the doctor in the README**
 
 ````diff
 --- a/README.md
@@ -2796,7 +2796,7 @@ git commit -m "fix(panel): do not write every request to the journal" -m "Co-Aut
  
 ````
 
-- [ ] **Step 2: Run everything**
+- [x] **Step 2: Run everything**
 
 Run: `cd gateway && .venv/bin/python -m pytest -q -p no:cacheprovider`
 Expected: `1014 passed`
@@ -2807,7 +2807,7 @@ Expected: `76 passed` (nothing in `admin/` changed)
 Run: `bash -n deploy/install-gateway.sh && bash -n deploy/check-doctor.sh && git status --short`
 Expected: no output except `README.md`
 
-- [ ] **Step 3: Commit**
+- [x] **Step 3: Commit**
 
 ````bash
 git add README.md
@@ -2871,8 +2871,17 @@ Write what was measured into the section "Results" of this plan, update the spec
 ## Self-review
 
 - **Spec coverage:** findings (§6.1) Tasks 1 and 3; tools (§6.2) Task 4; security (§6.3) Tasks 2, 4, 5 and 7; terminal (§7) Task 6; architecture and rollback (§5) Task 7; journal noise (§4) Task 8; sandbox and live tests (§10) Task 10. Taint, `sensitive_origin` and the contract (§8) belong to D3.
-- **Known limits:** the sources have been read as Kağan's user, not yet from inside the sandbox (Task 10, Step 2 decides); a finding needs a rule, so an unforeseen kind of trouble appears only when the model looks at the journal; masking of secrets is best effort.
+- **Known limits:** the sources have been read from inside the sandbox settings as Kağan's user, not yet as the service user (Task 10, Step 2 decides); a finding needs a rule, so an unforeseen kind of trouble appears only when the model looks at the journal; masking of secrets is best effort.
 
 ## Results
 
-(Filled in by Task 10.)
+**Tasks 1 to 9, 2026-12-22** (branch `doctor`, nothing installed):
+
+- Every task failed first and passed afterwards with the expected counts. Gateway suite 1014 passed, panel suite 76 passed.
+- The code was then broken on purpose in 24 places. The tests caught 23. The gap (the network tool could have asked about earlier boots) is closed: `test_the_network_check_brings_the_drivers_own_errors` now also checks `--boot=0`, the only difference from the code in this plan.
+- The package installs into a fresh environment, `sisyphos-doctor` is on its path, and the service side loads no third-party package.
+- The service ran with the unit's own settings as a user service (`systemd-run --user`, `PrivateUsers=yes`): the report and the seven topics tried answered in full, only the container list was missing because its timer is not installed. `check-doctor.sh`'s list passed except "reach the internet", because systemd applies `IPAddressDeny` only for root.
+- **Still open for Task 10:** the same as the user `sisyphos-doctor`, the IP filter, the container list, and "start a system service" (here it was refused only because the unit does not exist).
+- **Still open before Task 10:** the independent review (Task 9, Step 4).
+
+**Task 10:** (not done)
