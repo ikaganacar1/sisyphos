@@ -780,6 +780,30 @@ class ChatViewModelTest {
     }
 
     @Test
+    fun whatWaitedIsNotPutIntoANewChatTheOwnerIsAlreadyTypingIn() {
+        stored("", "bekleyen")
+        backend.loadGate = kotlinx.coroutines.CompletableDeferred()
+        val vm = vm(null)
+        vm.setDraft("yeni soru")
+        backend.loadGate!!.complete(Unit)
+        assertEquals("yeni soru", vm.state.value.draft)
+        assertEquals("bekleyen", backend.drafts[""]!!.text) // it waits for the next new chat
+        later(600)
+        assertEquals(listOf("yeni soru"), backend.newDrafts())
+    }
+
+    @Test
+    fun theSameWordsTypedAgainRightAfterASendAreStored() {
+        val (store, vm) = dying("c1")
+        vm.setDraft("evet")
+        vm.send()
+        assertNull(backend.drafts["c1"])
+        vm.setDraft("evet") // before the next periodic write
+        store.clear()
+        assertEquals("evet", backend.drafts["c1"]!!.text)
+    }
+
+    @Test
     fun whenAFailedTextCannotBeWrittenItIsStillWhereItWasTyped() {
         val (store, vm) = dying(null)
         backend.createGate = kotlinx.coroutines.CompletableDeferred()

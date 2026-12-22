@@ -444,7 +444,13 @@ class ChatViewModel(
             return
         }
         persisted = Draft(stored.text, 0, stored.external)
-        // Typed before the read came back: the stored text stays in front of it, nothing is overwritten.
+        if (key == newChatKey && draft.value.text.isNotEmpty() && draft.value.text != stored.text) {
+            // The owner is typing already: what waited goes back to wait for the next new chat.
+            if (runCatching { backend.moveDraft(key, LEFTOVER_DRAFT, stored.text, stored.external) }.isSuccess) persisted = Draft()
+            schedulePersist()
+            return
+        }
+        // Typed before the read came back: this conversation's own text stays in front of it, nothing is overwritten.
         draft.update { cur ->
             when {
                 cur.text.isEmpty() -> Draft(stored.text, cur.version + 1, stored.external)
@@ -606,6 +612,7 @@ class ChatViewModel(
                 try {
                     // The draft goes in the same transaction that stores the pending row (never both, never neither).
                     backend.send(id, text, model, webOn, files, toolsOn, external, typedIn, sentDraft)
+                    persisted = Draft() // the store no longer holds it: the same words typed again are a new draft
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
