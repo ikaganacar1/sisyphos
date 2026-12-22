@@ -3,6 +3,8 @@ package net.sisyphos.app.ui.conversations
 import android.app.Application
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.assertHasClickAction
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performScrollToIndex
 import kotlinx.coroutines.flow.Flow
@@ -80,5 +82,11 @@ class ConversationsScreenTest {
         rule.onNode(hasScrollToIndexAction()).performScrollToIndex(40)
         repeat(20) { rule.waitForIdle(); rule.mainClock.advanceTimeBy(100) }
         assertTrue("loadMore ${backend.loadMores} times", backend.loadMores == 3)
+    }
+
+    @Test
+    fun theNewChatButtonHasANameForAScreenReader() {
+        show(ListBackend(3))
+        rule.onNodeWithContentDescription("Yeni sohbet").assertHasClickAction()
     }
 }

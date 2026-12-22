@@ -129,7 +129,7 @@ fun ConversationsScreen(
             containerColor = MaterialTheme.colorScheme.primary,
             contentColor = MaterialTheme.colorScheme.onPrimary,
             shape = RoundedCornerShape(16.dp),
-            icon = { Icon(Icons.Outlined.Edit, contentDescription = null, modifier = Modifier.size(20.dp)) },
+            icon = { Icon(Icons.Outlined.Edit, contentDescription = stringResource(R.string.chats_new), modifier = Modifier.size(20.dp)) },
             text = { Text(stringResource(R.string.chats_new), fontWeight = FontWeight.SemiBold) },
         )
         SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(bottom = 88.dp))
