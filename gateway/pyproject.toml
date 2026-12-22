@@ -21,6 +21,7 @@ dev = ["pytest>=8", "anyio>=4"]
 [project.scripts]
 sisyphos-gateway = "sisyphos_gateway.main:run"
 sisyphos-pair = "sisyphos_gateway.pair:main"
+sisyphos-doctor = "sisyphos_gateway.doctor.cli:main"
 
 [build-system]
 requires = ["setuptools>=69"]

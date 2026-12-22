@@ -1,0 +1,11 @@
+[Unit]
+Description=Sisyphos doctor: refresh the container list
+ConditionPathExists=/opt/sisyphos-gateway/current/doctor-units
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=5min
+AccuracySec=30s
+
+[Install]
+WantedBy=timers.target

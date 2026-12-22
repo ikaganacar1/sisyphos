@@ -82,6 +82,7 @@ def _judge(part: dict, index: int, finish_reason: str | None) -> ToolCall:
         return ToolCall(call_id, name, raw, {})
     try:
         value = json.loads(raw)
+        json.dumps(value, ensure_ascii=False).encode()  # a lone surrogate can be neither stored nor sent back
     except (ValueError, RecursionError):  # RecursionError: absurdly deep nesting
         return broken("invalid_json")
     if not isinstance(value, dict):
