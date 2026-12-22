@@ -11,7 +11,7 @@ class JournalStateTest {
     fun everyMoveFollowsTheTable() {
         assertEquals(emptySet<JournalState>(), sources(JournalState.RECEIVED))
         assertEquals(setOf(JournalState.RECEIVED), sources(JournalState.APPROVED))
-        assertEquals(setOf(JournalState.RECEIVED), sources(JournalState.DENIED))
+        assertEquals(setOf(JournalState.RECEIVED, JournalState.APPROVED), sources(JournalState.DENIED))
         assertEquals(setOf(JournalState.RECEIVED, JournalState.APPROVED, JournalState.EXECUTED), sources(JournalState.EXPIRED))
         assertEquals(setOf(JournalState.APPROVED), sources(JournalState.EXECUTING))
         assertEquals(setOf(JournalState.EXECUTING), sources(JournalState.EXECUTED))

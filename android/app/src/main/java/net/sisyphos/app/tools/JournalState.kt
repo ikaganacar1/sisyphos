@@ -9,10 +9,14 @@ enum class JournalState(val wire: String) {
     val isTerminal: Boolean get() = this == REPORTED || this == DENIED || this == EXPIRED || this == UNCERTAIN
 
     companion object {
-        /** The only moves there are (spec §11.3); every write is a compare-and-set over the sources of its target. */
+        /**
+         * The only moves there are (spec §11.3); every write is a compare-and-set over the sources of its target.
+         * APPROVED → DENIED is an addition to the spec's table: a tool the owner disabled while its card was open
+         * (or between the approval and the run) is refused at the last moment instead of executed.
+         */
         val MOVES: Map<JournalState, Set<JournalState>> = mapOf(
             RECEIVED to setOf(APPROVED, DENIED, EXPIRED),
-            APPROVED to setOf(EXECUTING, EXPIRED),
+            APPROVED to setOf(EXECUTING, EXPIRED, DENIED),
             EXECUTING to setOf(EXECUTED, UNCERTAIN),
             EXECUTED to setOf(REPORTED, EXPIRED),
         )

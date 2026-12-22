@@ -170,6 +170,31 @@ class ProposalCoordinatorTest {
     }
 
     @Test
+    fun aToolDisabledWhileItsCardIsOpenIsDeniedOnApprove() = runTest {
+        settings = settings + ("device.status" to ToolSetting(true, Policy.ASK))
+        val c = coordinator()
+        c.receive(proposal())
+        advanceUntilIdle()
+        settings = settings + ("device.status" to ToolSetting(false, Policy.ASK))
+        c.approve("P1")
+        advanceUntilIdle()
+        assertEquals(JournalState.DENIED.wire, row().state)
+        assertEquals("denied", api.posted.single().second.status)
+        assertEquals(0, probe.reads)
+    }
+
+    @Test
+    fun aToolDisabledAfterApprovalButBeforeExecutingIsDenied() = runTest {
+        seed("P1", "device.status", "approved", run = "R1")
+        settings = settings + ("device.status" to ToolSetting(false, Policy.AUTO))
+        coordinator().resume()
+        advanceUntilIdle()
+        assertEquals(JournalState.DENIED.wire, row().state)
+        assertEquals("denied", api.posted.single().second.status)
+        assertEquals(0, probe.reads)
+    }
+
+    @Test
     fun denyOnTheCardReportsDenied() = runTest {
         settings = settings + ("device.status" to ToolSetting(true, Policy.ASK))
         val c = coordinator()

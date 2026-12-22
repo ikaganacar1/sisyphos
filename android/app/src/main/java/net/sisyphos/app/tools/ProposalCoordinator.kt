@@ -200,6 +200,12 @@ class ProposalCoordinator(
         }
     }
 
+    /** The policy as it is now: only a `Deny` matters here, the owner's own approval already settled "ask". */
+    private suspend fun recheckPolicy(row: JournalEntity, spec: ToolSpec): Decision.Deny? =
+        PolicyEngine.decide(
+            spec = spec, setting = settings()[row.tool], hasPermissions = permitted(spec), tainted = false,
+        ) as? Decision.Deny
+
     /** The checks after the decision (T18): arguments, the loop breaker, the hourly quota. */
     private suspend fun refusal(row: JournalEntity, spec: ToolSpec): String? {
         val args = parseArgs(row.argsJson) ?: return "invalid_arguments"
@@ -226,6 +232,14 @@ class ProposalCoordinator(
             true -> Unit
         }
         if (expireIfLate(row)) return // the window may have closed during taint() or the check above
+        // A tool switched off (or its permission revoked) since the decision is never run, whoever approved it.
+        val deny = recheckPolicy(row, spec)
+        if (deny != null) {
+            val moved = journal.moveTo(id, JournalState.DENIED, clock(), decision = DECISION_DENY,
+                                       reportStatus = deny.status)
+            if (moved) report(id)
+            return
+        }
         // EXECUTING is on disk before the tool runs: a crash in between can never run it twice unnoticed (§11.3).
         if (!journal.moveTo(id, JournalState.EXECUTING, clock())) return
         runTool(row, spec)
