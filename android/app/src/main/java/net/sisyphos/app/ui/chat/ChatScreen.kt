@@ -57,6 +57,9 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import kotlinx.coroutines.flow.filter
@@ -370,21 +373,31 @@ private fun MessageList(
     LaunchedEffect(list) {
         snapshotFlow { follow && list.canScrollForward && list.layoutInfo.visibleItemsInfo.isNotEmpty() }
             .filter { it }
-            .collect { list.scrollToEnd(newestIndex) }
+            .collect {
+                // A finger on the list pre-empts the move (a cancellation): that ends this move, not the collector.
+                try {
+                    list.scrollToEnd(newestIndex)
+                } catch (e: CancellationException) {
+                    currentCoroutineContext().ensureActive()
+                }
+            }
     }
     LaunchedEffect(resized) {
         if (follow) list.scrollToEnd(newestIndex)
     }
-    // Only the owner's own finger decides: after a drag or a fling, follow if it ended at the end.
+    // Only the owner's own scrolling decides: a real move towards older text ends following, getting back to the end
+    // starts it again. Touching the list, or text growing under a resting finger, never ends it.
     val tracker = remember(list) {
         object : NestedScrollConnection {
             override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
-                if (source == NestedScrollSource.UserInput) follow = !list.canScrollForward
+                if (source == NestedScrollSource.UserInput) {
+                    if (consumed.y > 0f) follow = false else if (!list.canScrollForward) follow = true
+                }
                 return Offset.Zero
             }
 
             override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
-                follow = !list.canScrollForward
+                if (!list.canScrollForward) follow = true
                 return Velocity.Zero
             }
         }
@@ -432,8 +445,11 @@ private fun MessageList(
     LaunchedEffect(nearStart, state.hasMore) { if (nearStart && state.hasMore) onLoadOlder() }
     // A new newest message: opening the chat, an answer starting, or the owner's own message (which always goes
     // to the end, wherever they were reading).
+    var lastSeen by rememberSaveable { mutableStateOf<String?>(null) }
     LaunchedEffect(last.key) {
-        if (last is ChatItem.User) follow = true
+        // Only a message of the owner that this screen has not shown before takes them to the end (not a rotation).
+        if (last is ChatItem.User && last.key != lastSeen) follow = true
+        lastSeen = last.key
         if (follow) list.scrollToEnd(lastIndex)
     }
     LazyColumn(
