@@ -96,6 +96,7 @@ async def delete_conversation(conversation_id: str, state=Depends(app_state), _=
         if not state.store.delete_conversation(conversation_id):
             raise ApiError(404, "conversation_not_found", "Sohbet bulunamadı.")
         state.store.scrub_conversation_tools(conversation_id)  # proposal args really go (spec §11.8)
+    state.bus.publish("conversation.deleted", {"conversation_id": conversation_id})  # after the commit
     return Response(status_code=204)
 
 

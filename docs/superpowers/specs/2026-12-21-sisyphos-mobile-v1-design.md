@@ -140,6 +140,7 @@ Zarf: `{"seq": 123, "ts": "...", "type": "...", "data": {...}}`. `seq` sunucu ge
 | `model.loading` | `{name, state: loading·ready·failed·unloaded·unknown, stage, elapsed_s}` (panelin `/api/loading` kayıtlarından, aşama değiştikçe; `stage` Türkçe ve gösterilebilir) |
 | `monitor.alert` · `monitor.resolved` | `{alert_id, level: warning·critical, title, body}` (ek alanlar: `rule, subject, opened_at, resolved_at`) |
 | `conversation.updated` | `{conversation_id}` (başlık, model değişimi, yeni mesaj) |
+| `conversation.deleted` | `{conversation_id}`. Sohbet silindikten (commit) sonra tüm cihazlara yayınlanır; başka bir cihaz sohbeti listesinden kaldırır. Bilinmeyen türleri yok sayan eski uygulamalar etkilenmez. |
 | `sync.reset` | `{latest_seq}`. İstenen `last_seq` artık günlükte yok, REST'ten yeniden yükle. Canlı akış `latest_seq`'ten sonra devam eder. |
 
 **Telefondan sunucuya:** Bağlanınca ilk çerçeve, 10 sn içinde: `{"type": "hello", "data": {"last_seq": <0 ya da pozitif tam sayı>, "app_version": "..."}}`. Yeni istemci `last_seq` olarak `GET /hello`'daki `latest_seq`'i gönderir. `hello`'dan sonraki istemci çerçeveleri v1'de yok sayılır. Ping için WebSocket ping çerçeveleri kullanılır (25 sn). Çerçeve en fazla 64 KiB.
