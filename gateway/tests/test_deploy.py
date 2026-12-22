@@ -123,8 +123,10 @@ def test_the_logrotate_file_is_installed():
 
 
 def test_the_install_script_never_does_the_cutover():
-    # The doctor is local and read-only, so the script may start it; the gateway, the edge and the firewall never.
-    script = "\n".join(line for line in SCRIPT.read_text().splitlines() if "sisyphos-doctor" not in line)
+    # The doctor and the nightly backup are local and change nothing that runs, so the script may start them; the
+    # gateway, the edge and the firewall never.
+    script = "\n".join(line for line in SCRIPT.read_text().splitlines()
+                       if "sisyphos-doctor" not in line and "sisyphos-backup.timer" not in line)
     for forbidden in ("ufw ", "docker ", "systemctl enable", "systemctl start"):
         assert forbidden not in script
 
@@ -431,7 +433,7 @@ SHA_NEW = "b" * 40
 GATEWAY_FAKES = r'''
 T="$FAKE_T"; mkdir -p "$T"
 PREFIX="$T/opt"; ETC="$T/etc"; STATE="$T/state"; UNIT_DIR="$T/units"; LOGROTATE_FILE="$T/logrotate/sisyphos-edge"
-PAIR_LINK="$T/pair"; SOCKET="$T/gateway.sock"; SRC="$T/src"; PROBE_SECONDS=1; PROBE_SLEEP=0
+PAIR_LINK="$T/pair"; BACKUP_DIR="$T/disk/backup"; BACKUP_LINK="$T/backup-link"; SOCKET="$T/gateway.sock"; SRC="$T/src"; PROBE_SECONDS=1; PROBE_SLEEP=0
 sleep() { :; }
 as_service() { "$@"; }  # the real one is `runuser -u sisyphos --`, which needs root
 [[ -n ${REAL_RECONCILE:-} ]] || { reconcile_devices() { return 0; }; list_devices_of() { echo "(stub)"; }; }

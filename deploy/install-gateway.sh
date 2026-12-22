@@ -44,6 +44,9 @@ EDGE_URL=https://127.0.0.1:25565/  # a client without a certificate gets HTTP 40
 PAIR_LINK=/usr/local/sbin/sisyphos-pair
 DOCTOR_LINK=/usr/local/bin/sisyphos-doctor
 DOCTOR_UNITS=(sisyphos-doctor.socket sisyphos-doctor@.service sisyphos-doctor-probe.service sisyphos-doctor-probe.timer)
+BACKUP_LINK=/usr/local/sbin/sisyphos-backup
+BACKUP_UNITS=(sisyphos-backup.service sisyphos-backup.timer)
+BACKUP_DIR=/mnt/2tb_ssd/sisyphos-backup  # on another disk than the system; the unit and the command name it too
 PROBE_SECONDS=30  # how long a started gateway has to answer on its socket
 PROBE_SLEEP=1
 SRC=""
@@ -312,6 +315,33 @@ doctor_follows() {
     if [[ -n $unknown ]]; then say "install-gateway: the doctor could not read:"; say "$unknown"; fi
 }
 
+backup_off() {  # the current release has no backup command; what was backed up stays
+    local name
+    [[ -e $UNIT_DIR/sisyphos-backup.timer ]] || return 0
+    systemctl disable --now sisyphos-backup.timer || true
+    for name in "${BACKUP_UNITS[@]}"; do rm -f "$UNIT_DIR/$name"; done
+    rm -f "$BACKUP_LINK"
+    systemctl daemon-reload
+    note "This release has no nightly backup; the installed one is switched off. The backups in $BACKUP_DIR stay."
+}
+
+# Follows the current release like the doctor does, and like it never decides over the gateway. The first backup is
+# taken right away, so that a disk or a permission that is wrong shows now and not tomorrow.
+backup_follows() {
+    local units="$PREFIX/current/backup-units" name
+    if [[ ! -d $units ]]; then backup_off; return 0; fi
+    step "Nightly backup"
+    if [[ -d $(dirname "$BACKUP_DIR") && ! -e $BACKUP_DIR ]]; then install -d -m 0700 -o root -g root "$BACKUP_DIR" || return 1; fi
+    for name in "${BACKUP_UNITS[@]}"; do install -m 0644 "$units/$name" "$UNIT_DIR/$name" || return 1; done
+    ln -sfn "$PREFIX/current/bin/sisyphos-backup" "$BACKUP_LINK" || return 1
+    systemctl daemon-reload || return 1
+    systemctl enable --now sisyphos-backup.timer || return 1
+    if ! "$BACKUP_LINK" now; then
+        say "install-gateway: no backup could be taken; look at: journalctl -u sisyphos-backup -n 50 --no-pager"
+        return 1
+    fi
+}
+
 release_is_good() {  # $1 = release link (releases/<sha>): see the header for how the two rules combine
     if [[ -f $PREFIX/$1/.good ]]; then return 0; fi
     if [[ $2 == true ]] && gateway_answers; then touch "$PREFIX/$1/.good"; return 0; fi
@@ -320,7 +350,7 @@ release_is_good() {  # $1 = release link (releases/<sha>): see the header for ho
 
 switch_release() {  # $1 = sha; the release, PKI and staged configuration are ready
     local sha="$1" name previous running=false switching=false edge_changed=false edge_prev="" edge_ok=true
-    local keep="" older="" doctor_ok=true
+    local keep="" older="" doctor_ok=true backup_ok=true
     previous="$(readlink "$PREFIX/current" 2>/dev/null || true)"
     if [[ -n $previous && $previous != "releases/$sha" ]]; then switching=true; fi
     if gateway_wanted; then running=true; fi
@@ -355,6 +385,7 @@ switch_release() {  # $1 = sha; the release, PKI and staged configuration are re
     systemctl daemon-reload
     if [[ $running == true ]]; then systemctl restart sisyphos-gateway; STOPPED=false; fi
     refresh_edge "$edge_prev" "$edge_changed" || edge_ok=false
+    backup_follows || backup_ok=false  # before the doctor: it reads the backup's record
     doctor_follows || doctor_ok=false  # before the probe: a dead gateway is when the doctor is needed
     note ""
     note "Installed release $sha (previous: ${previous:-none})."
@@ -371,11 +402,12 @@ switch_release() {  # $1 = sha; the release, PKI and staged configuration are re
     fi
     [[ $edge_ok == true ]] || die "the release is installed, but the edge needs attention (see above)"
     [[ $doctor_ok == true ]] || die "the release is installed and the gateway is not affected, but the doctor needs attention (see above)"
+    [[ $backup_ok == true ]] || die "the release is installed and the gateway is not affected, but the nightly backup needs attention (see above)"
 }
 
 rollback_release() {
     local release file name running=false answer saved staged reconcile_status edge_changed=false edge_prev="" edge_ok=true
-    local doctor_ok=true
+    local doctor_ok=true backup_ok=true
     [[ -f $PREFIX/rollback/release ]] || die "there is no rollback bundle in $PREFIX/rollback; nothing to roll back to"
     release="$(<"$PREFIX/rollback/release")"
     [[ $release =~ ^releases/[0-9a-f]{40}$ && -f $PREFIX/$release/.complete ]] \
@@ -451,6 +483,7 @@ rollback_release() {
     systemctl daemon-reload
     if [[ $running == true ]]; then systemctl restart sisyphos-gateway; STOPPED=false; fi
     refresh_edge "$edge_prev" "$edge_changed" || edge_ok=false
+    backup_follows || backup_ok=false  # before the doctor: it reads the backup's record
     doctor_follows || doctor_ok=false  # before the probe: a dead gateway is when the doctor is needed
     note ""
     note "Rolled back to $release."
@@ -462,6 +495,7 @@ rollback_release() {
     fi
     [[ $edge_ok == true ]] || die "rolled back, but the edge needs attention (see above)"
     [[ $doctor_ok == true ]] || die "rolled back, but the doctor needs attention (see above)"
+    [[ $backup_ok == true ]] || die "rolled back, but the nightly backup needs attention (see above)"
 }
 
 main() {
@@ -531,6 +565,14 @@ main() {
         local name
         for name in "${DOCTOR_UNITS[@]}"; do
             sed "s/@OWNER@/$OWNER/" "$SRC/deploy/systemd/$name" > "$target/doctor-units/$name"
+        done
+        local home
+        home="$(getent passwd "$OWNER" | cut -d: -f6)"
+        [[ $home =~ ^/[A-Za-z0-9._/-]+$ ]] || die "the home folder of $OWNER has a name a unit file cannot hold"
+        "$target/bin/python" -I -c "import sisyphos_gateway.backup"
+        install -d -m 0755 "$target/backup-units"
+        for name in "${BACKUP_UNITS[@]}"; do
+            sed "s|@OWNER_HOME@|$home|" "$SRC/deploy/systemd/$name" > "$target/backup-units/$name"
         done
         touch "$target/.complete"
     fi

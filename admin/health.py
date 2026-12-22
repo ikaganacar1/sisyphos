@@ -17,7 +17,7 @@ CHECK_NAMES = {"machine": "genel durum", "disks": "diskler", "disk_health": "dis
                "own_units": "Sisyphos servisleri", "panel": "panel", "restarts": "yeniden başlamalar",
                "links": "ağ kartları", "network_manager": "ağ yöneticisi", "routing": "ağ yolu", "names": "ad çözme",
                "driver_errors": "ağ sürücüleri", "gpus": "ekran kartları", "models": "modeller",
-               "containers": "konteynerler", "updates": "güncellemeler", "clock": "saat", "oom_kills": "bellek taşması",
+               "containers": "konteynerler", "updates": "güncellemeler", "clock": "saat", "backup": "yedek", "oom_kills": "bellek taşması",
                "disk_errors": "disk hataları", "gpu_errors": "ekran kartı hataları"}
 
 

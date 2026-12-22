@@ -22,7 +22,7 @@ HEALTHY = {
     "containers": [{"name": "web", "state": "running", "status": "Up 2 days (healthy)"},
                    {"name": "old", "state": "exited", "status": "Exited (143) 4 months ago"}],
     "updates": {"packages": 0, "reboot_since": None}, "clock": {"synchronized": True}, "oom_kills": 0,
-    "gpu_errors": {"incidents": 0, "codes": [], "last": None},
+    "gpu_errors": {"incidents": 0, "codes": [], "last": None}, "backup": {"hours": 20.0, "error": None, "missing": []},
 }
 
 
@@ -84,6 +84,23 @@ def test_a_busy_process_must_be_busy_now_and_for_long_and_not_ours(changes, expe
     process = {"name": "kwin", "pid": 5, "unit": "session-5.scope", "cores_now": 1.0, "cores_average": 0.5,
                "hours": 400.0, "memory_mb": 100, "own": False, **changes}
     assert ids(processes=[process]).get("busy_process:kwin:5") == expected
+
+
+@pytest.mark.parametrize("state, title, words", [
+    ({"hours": 72.0, "error": None, "missing": []}, None, ""),
+    ({"hours": 73.0, "error": None, "missing": []}, "Yedek eskidi", "3 gün önce"),
+    ({"hours": 5.0, "error": "Yedek diski bağlı değil.", "missing": []}, "Yedek alınamadı", "Yedek diski bağlı değil. Son sağlam yedek 5 saat önce."),
+    ({"hours": None, "error": "x", "missing": []}, "Yedek alınamadı", "hiç alınmadı"),
+    ({"hours": 5.0, "error": None, "missing": ["/etc/sisyphos"]}, "Yedek eksik", "/etc/sisyphos"),
+    (None, None, "")])  # not read: that is said under "unknown", not here
+def test_backup(state, title, words):
+    found = [f for f in judge({**copy.deepcopy(HEALTHY), "backup": state}) if f["id"] == "backup"]
+    assert [f["title"] for f in found] == ([title] if title else [])
+    assert not found or words in found[0]["evidence"] and found[0]["severity"] == "warning"
+
+
+def test_a_failed_backup_is_told_once():
+    assert ids(failed_units=["sisyphos-backup.service"], backup={"hours": 5.0, "error": "x", "missing": []}) == {"backup": "warning"}
 
 
 def test_decimals_are_written_the_turkish_way():

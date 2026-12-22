@@ -1,0 +1,41 @@
+[Unit]
+Description=Sisyphos: back up what cannot be made again, and read it back
+ConditionPathExists=/opt/sisyphos-gateway/current/backup-units
+After=local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/sisyphos-gateway/current/bin/sisyphos-backup run
+# The Android signing key is in the owner's home; the installer fills it in.
+Environment=SISYPHOS_OWNER_HOME=@OWNER_HOME@
+StateDirectory=sisyphos-backup
+StateDirectoryMode=0755
+UMask=0077
+Nice=10
+IOSchedulingClass=idle
+MemoryMax=1G
+TimeoutStartSec=30min
+# It reads everything it names, whoever owns it, and writes to its own two folders only. Not an error when the backup
+# disk is missing: the command then says so in its record, which the doctor reads.
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH
+ProtectSystem=strict
+ReadWritePaths=-/mnt/2tb_ssd/sisyphos-backup
+ProtectHome=tmpfs
+BindReadOnlyPaths=-@OWNER_HOME@/.config/sisyphos-android
+PrivateNetwork=yes
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictAddressFamilies=AF_UNIX
+LockPersonality=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service

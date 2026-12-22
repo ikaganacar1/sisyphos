@@ -14,6 +14,7 @@ from .system import TimedOut, Unreadable, read, run
 
 PANEL = "http://127.0.0.1:11435"
 PROBE_FILE = Path("/run/sisyphos-doctor-probe/docker.json")
+BACKUP_STATUS = Path("/var/lib/sisyphos-backup/status.json")
 PROBE_MAX_AGE = 15 * 60
 OVERVIEW_MAX_AGE = 2 * 60
 OWN_UNITS = ("llama-swap.service", "llama-swap-admin.service", "sisyphos-gateway.service", "sisyphos-edge.service")
@@ -258,6 +259,18 @@ def updates() -> dict:
     since = marker.stat().st_mtime if marker.exists() else None
     return {"packages": sum("/" in line for line in out.splitlines()),
             "reboot_since": time.strftime("%Y-%m-%d", time.localtime(since)) if since else None}
+
+
+def backup() -> dict:
+    """What the nightly backup wrote about itself (sisyphos_gateway/backup.py)."""
+    try:
+        status = json.loads(read(BACKUP_STATUS))
+        good = status["good_at"]
+        return {"hours": None if good is None else round((time.time() - good) / 3600, 1),
+                "error": None if status["error"] is None else clean(status["error"], 160),
+                "missing": [clean(path, 80) for path in status["missing"]][:10]}
+    except (ValueError, KeyError, TypeError) as exc:
+        raise Unreadable("yedek kaydı bozuk") from exc
 
 
 def clock() -> dict:

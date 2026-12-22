@@ -18,6 +18,8 @@ SWAP_FULL_PCT = 5.0
 BUSY_NOW, BUSY_AVERAGE, BUSY_HOURS = 0.9, 0.3, 1.0
 RESTARTS = 3
 DRIVER_ERRORS = 10
+BACKUP_HOURS = 3 * 24
+BACKUP_UNIT = "sisyphos-backup.service"  # when it fails, the finding about the backup says more
 BUSY_CPU_HOURS = 1.0
 # Xids whose immediate action in NVIDIA's catalogue (read 2026-12-22) is RESTART_APP or IGNORE, and 45 and 109, which have
 # their own such steps. Left out: 92, 121, 157 and 176 (go to support) and 94 (a memory error). All others are about the
@@ -110,7 +112,8 @@ def _processes(facts) -> list[Finding]:
 def _services(facts) -> list[Finding]:
     found = [Finding(f"service_failed:{unit}", "warning", f"{unit} çalışmıyor", "systemd servisi `failed` gösteriyor.",
                      "Servisin son hatalarına bak, nedenini anlamadan yeniden başlatma.")
-             for unit in facts.get("failed_units") or () if unit not in (facts.get("own_units") or {})]
+             for unit in facts.get("failed_units") or ()
+             if unit not in (facts.get("own_units") or {}) and unit != BACKUP_UNIT]
     found += [Finding(f"own_service:{unit}", "critical", f"Sisyphos servisi çalışmıyor: {unit}", f"Durumu: {state}.",
                       "Servisin günlüğüne bak.")
               for unit, state in (facts.get("own_units") or {}).items() if state not in ("active", "reloading")]
@@ -187,8 +190,29 @@ def _upkeep(facts) -> list[Finding]:
     return found
 
 
+def _backup(facts) -> list[Finding]:
+    state = facts.get("backup")
+    if state is None:
+        return []
+    if state["error"]:
+        last = "Sağlam yedek hiç alınmadı." if state["hours"] is None else f"Son sağlam yedek {_ago(state['hours'])} önce."
+        return [Finding("backup", "warning", "Yedek alınamadı", f"{state['error']} {last}",
+                        "Yedek diskinin bağlı olduğuna bak, sonra terminalde sudo sisyphos-backup now ile yeniden dene.")]
+    if state["hours"] is not None and state["hours"] > BACKUP_HOURS:
+        return [Finding("backup", "warning", "Yedek eskidi", f"Son sağlam yedek {_ago(state['hours'])} önce.",
+                        "sisyphos-backup.timer çalışıyor mu bak.")]
+    if state["missing"]:
+        return [Finding("backup", "warning", "Yedek eksik", f"Yedeğe girmeyen: {', '.join(state['missing'])}.",
+                        "Bu dosya ya da klasör taşındıysa haber ver, silindiyse geri koy.")]
+    return []
+
+
+def _ago(hours: float) -> str:
+    return f"{hours:.0f} saat" if hours < 48 else f"{hours / 24:.0f} gün"
+
+
 def judge(facts: dict) -> list[dict]:
     """Every finding, worst first. A fact that is missing (unreadable) simply yields nothing here."""
     found = [finding for rule in (_services, _disks, _disk_health, _memory, _gpus, _network, _processes, _containers,
-                                  _upkeep) for finding in rule(facts)]
+                                  _upkeep, _backup) for finding in rule(facts)]
     return [asdict(finding) for finding in sorted(found, key=lambda f: (ORDER[f.severity], f.id))]

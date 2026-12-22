@@ -1,0 +1,12 @@
+[Unit]
+Description=Sisyphos: nightly backup
+ConditionPathExists=/opt/sisyphos-gateway/current/backup-units
+
+[Timer]
+OnCalendar=*-*-* 04:30
+RandomizedDelaySec=10min
+# A machine that was off at night makes up for it after the next start.
+Persistent=true
+
+[Install]
+WantedBy=timers.target

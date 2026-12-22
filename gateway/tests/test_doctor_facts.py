@@ -225,3 +225,17 @@ def test_the_report_never_carries_log_text(monkeypatch):
     found = report.build({**readers, "links": facts.links})
     assert {f["id"] for f in found["findings"]} == {"net_mismatch:wlp1s0", "service_flapping:x.service"}
     assert "PLANTED" not in json.dumps(found)
+
+
+def test_the_backups_own_record_is_read(tmp_path, monkeypatch):
+    file = tmp_path / "status.json"
+    monkeypatch.setattr(facts, "BACKUP_STATUS", file)
+    with pytest.raises(Unreadable):  # no backup yet, or none installed: "could not look", never "fine"
+        facts.backup()
+    file.write_text(json.dumps({"at": 1, "good_at": time.time() - 7200, "error": None, "missing": ["/etc/x\n"], "file": "f"}))
+    assert facts.backup() == {"hours": 2.0, "error": None, "missing": ["/etc/x"]}
+    file.write_text(json.dumps({"at": 1, "good_at": None, "error": "Yer yok.", "missing": []}))
+    assert facts.backup() == {"hours": None, "error": "Yer yok.", "missing": []}
+    file.write_text("{")
+    with pytest.raises(Unreadable):
+        facts.backup()

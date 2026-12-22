@@ -14,6 +14,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from .auth import DeviceAuth
 from .config import Settings
 from .device_tools import DeviceTools
+from .doctorwatch import DoctorWatch
 from .errors import ApiError
 from .events import EventBus
 from .models import ModelCatalog, load_capabilities
@@ -138,7 +139,9 @@ def create_app(settings: Settings, *, upstream_transport=None, search=None, back
                                      device_tools=device_tools)
             runs.recover()
             if background:
-                tasks = [asyncio.create_task(monitor.run()), asyncio.create_task(housekeeping(store, bus))]
+                watch = DoctorWatch(store=store, bus=bus, settings=settings)
+                tasks = [asyncio.create_task(monitor.run()), asyncio.create_task(housekeeping(store, bus)),
+                         asyncio.create_task(watch.run())]
             yield
         finally:
             try:
