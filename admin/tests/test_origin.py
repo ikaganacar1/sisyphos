@@ -5,6 +5,7 @@ BODY = {"model": "alpha", "messages": []}
 
 
 def upstream_hits(fake):
+    """What was forwarded. The panel's own sampling asks the router for its activity at any moment; that is not it."""
     return [row for row in fake.requests if row[1] == PATH]
 
 
@@ -22,7 +23,7 @@ def test_foreign_preflight_is_refused(panel):
                                             "Access-Control-Request-Method": "POST"})
     assert response.status_code == 403
     assert "access-control-allow-origin" not in response.headers
-    assert not panel.fake.requests
+    assert not upstream_hits(panel.fake)
 
 
 def test_no_origin_is_forwarded_as_before(panel):
@@ -44,7 +45,7 @@ def test_no_origin_is_forwarded_as_before(panel):
 def test_options_without_origin_goes_upstream(panel):
     response = panel.options(PATH, headers={"Access-Control-Request-Method": "POST"})
     assert response.status_code == 200
-    assert [row[0] for row in panel.fake.requests] == ["OPTIONS"]
+    assert [row[0] for row in upstream_hits(panel.fake)] == ["OPTIONS"]
 
 
 def test_allowed_origin_preflight_is_answered_by_the_panel(panel):
@@ -52,7 +53,7 @@ def test_allowed_origin_preflight_is_answered_by_the_panel(panel):
                "Access-Control-Request-Headers": "content-type, authorization, x-custom"}
     response = panel.options(PATH, headers=request)
     assert response.status_code == 204
-    assert not panel.fake.requests
+    assert not upstream_hits(panel.fake)
     headers = response.headers
     assert headers["access-control-allow-origin"] == "http://panel.test:11435"
     assert "POST" in headers["access-control-allow-methods"]
@@ -67,7 +68,7 @@ def test_preflight_of_a_listed_origin_and_of_a_foreign_one(panel, monkeypatch):
     ok = panel.options(PATH, headers={**ask, "Origin": "https://tools.example"})
     assert ok.status_code == 204 and ok.headers["access-control-allow-origin"] == "https://tools.example"
     assert panel.options(PATH, headers={**ask, "Origin": "https://evil.example"}).status_code == 403
-    assert not panel.fake.requests
+    assert not upstream_hits(panel.fake)
 
 
 def test_preflight_does_not_echo_junk_headers(panel):
