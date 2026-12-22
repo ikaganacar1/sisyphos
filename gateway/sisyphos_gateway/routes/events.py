@@ -3,12 +3,15 @@
 import asyncio
 import logging
 import time
+from dataclasses import dataclass
 
 from fastapi import APIRouter, WebSocket
 from starlette.websockets import WebSocketDisconnect, WebSocketDisconnected
 
 from ..auth import fingerprint_from_header
+from ..device_tools import parse_tools
 from ..errors import ApiError
+from ..events import wire
 
 router = APIRouter()
 LOG = logging.getLogger(__name__)
@@ -18,24 +21,32 @@ CLOSE_CODES = {401: 4401, 403: 4403}
 
 
 async def read_until_disconnect(websocket: WebSocket) -> None:
-    """Consume client frames after hello. v1 has no client messages beyond hello (tool.* is reserved)."""
+    """Consume client frames after hello. Tool results go over REST, so any later client frame is ignored."""
     while True:
         message = await websocket.receive()
         if message["type"] == "websocket.disconnect":
             return
 
 
-async def read_hello(websocket: WebSocket) -> int | None:
+@dataclass(frozen=True)
+class Hello:
+    last_seq: int
+    tools: tuple  # OfferedTool items; empty when absent or malformed (plan P4a T3)
+
+
+async def read_hello(websocket: WebSocket) -> Hello | None:
     try:
         hello = await asyncio.wait_for(websocket.receive_json(), HELLO_TIMEOUT_SECONDS)
         if hello.get("type") != "hello":
             return None
-        last_seq = hello["data"]["last_seq"]
-    except (asyncio.TimeoutError, ValueError, KeyError, TypeError, AttributeError):
+        data = hello["data"]
+        last_seq = data["last_seq"]
+        tools = parse_tools(data.get("tools"))
+    except (asyncio.TimeoutError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
         return None
     if type(last_seq) is not int or last_seq < 0:  # no bools, floats, strings, Infinity
         return None
-    return last_seq
+    return Hello(last_seq, tools)
 
 
 @router.websocket("/events")
@@ -60,25 +71,28 @@ async def events(websocket: WebSocket):
         return state.auth.is_revoked(fingerprint)
 
     async def send(event: dict) -> None:
-        await asyncio.wait_for(websocket.send_json(event), SEND_TIMEOUT_SECONDS)
+        await asyncio.wait_for(websocket.send_json(wire(event)), SEND_TIMEOUT_SECONDS)
 
     # Subscribe before replaying so nothing published in between is lost; seq dedupes the overlap.
-    subscription = state.bus.subscribe()
+    subscription = state.bus.subscribe(device["id"])
     reader = getter = None
+    attached = False
     try:
-        last_seq = await read_hello(websocket)
-        if last_seq is None:
+        hello = await read_hello(websocket)
+        if hello is None:
             await websocket.close(code=4400, reason="hello_required")
             return
         state.store.touch_device(device["id"])
+        state.device_tools.attach(device["id"], hello.tools)
+        attached = True
 
-        backlog = state.bus.replay(last_seq)
+        backlog = state.bus.replay(hello.last_seq, device["id"])
         if backlog is None:
             reset = state.bus.reset_event()
             await send(reset)
             sent = reset["seq"]
         else:
-            sent = last_seq
+            sent = hello.last_seq
             for event in backlog:
                 await send(event)
                 sent = event["seq"]
@@ -117,4 +131,6 @@ async def events(websocket: WebSocket):
             error = reader.exception()
             if error is not None and not isinstance(error, (WebSocketDisconnect, WebSocketDisconnected, OSError)):
                 LOG.error("event stream reader failed", exc_info=error)
+        if attached:
+            state.device_tools.detach(device["id"])
         state.bus.unsubscribe(subscription)

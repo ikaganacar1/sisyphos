@@ -34,4 +34,11 @@ class TimeLabelsTest {
         assertFalse(TimeLabels.isToday("2026-12-21T09:00:00Z", now, zone))
         assertEquals("", label("not a time"))
     }
+
+    @Test
+    fun aServerTimestampIsShownOnTheLocalClock() {
+        assertEquals("14:05", TimeLabels.clock("2026-12-22T11:05:09Z", zone)) // UTC+3
+        assertEquals("14:05", TimeLabels.clock("2026-12-22T11:05:09.123456+00:00", zone))
+        assertEquals(null, TimeLabels.clock("dün akşam", zone))
+    }
 }

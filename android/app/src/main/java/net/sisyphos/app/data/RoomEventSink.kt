@@ -4,6 +4,10 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicLong
+import net.sisyphos.app.data.db.ConversationDao
+import net.sisyphos.app.data.db.DraftDao
+import net.sisyphos.app.data.db.HistoryDao
+import net.sisyphos.app.data.db.append
 import net.sisyphos.app.data.db.MessageDao
 import net.sisyphos.app.data.db.MessageEntity
 import net.sisyphos.app.data.db.RunDao
@@ -24,11 +28,16 @@ import net.sisyphos.app.net.events.RunErrorData
 import net.sisyphos.app.net.events.RunSourcesData
 import net.sisyphos.app.net.events.RunStatusData
 import net.sisyphos.app.net.events.ServerEvent
+import net.sisyphos.app.tools.NoopToolEvents
+import net.sisyphos.app.tools.ToolEvents
 
 /** What the service layer does with alerts and finished answers (Task 7 implements it). */
 interface EventNotifier {
     fun onAlert(alert: ActiveAlert) {}
     fun onAlertResolved(alertId: String) {}
+
+    /** The open alerts of a fresh snapshot: a notification of any other alert is stale (it resolved unseen). */
+    fun onAlertsSnapshot(openIds: Set<String>) {}
 
     /** A run ended; `error` is null for `run.done`. */
     fun onRunFinished(conversationId: String?, assistantMessageId: String, error: RunErrorData?) {}
@@ -47,11 +56,16 @@ class RoomEventSink(
     private val messages: MessageDao,
     private val runs: RunDao,
     private val sync: SyncDao,
+    private val conversations: ConversationDao,
+    private val history: HistoryDao,
+    private val drafts: DraftDao,
+    private val deleted: DeletedConversations,
     private val refresher: RestRefresher,
     private val models: ModelsState,
     private val alerts: AlertsState,
     private val notifier: EventNotifier,
     private val scope: CoroutineScope,
+    private val tools: ToolEvents = NoopToolEvents,
 ) : EventSink {
 
     override suspend fun lastSeq(): Long? = sync.lastSeq()
@@ -66,7 +80,7 @@ class RoomEventSink(
             if (envelope.seq <= (lastSeq() ?: -1L)) {
                 null
             } else {
-                applyEvent(event, resynced).also {
+                applyEvent(event, resynced, envelope.ts).also {
                     sync.upsert(SyncEntity(lastSeq = envelope.seq, needsResync = sync.get()?.needsResync ?: false))
                 }
             }
@@ -81,11 +95,16 @@ class RoomEventSink(
      */
     override suspend fun reset(latestSeq: Long) {
         resyncGeneration.incrementAndGet()
-        tx.run { sync.upsert(SyncEntity(lastSeq = latestSeq, needsResync = true)) }
+        tx.run {
+            sync.upsert(SyncEntity(lastSeq = latestSeq, needsResync = true))
+            tools.onSyncReset()
+        }
+        tools.afterSyncReset()
         background { resync() }
     }
 
     override suspend fun onConnected() {
+        tools.onConnected()
         if (sync.get()?.needsResync == true) background { resync() }
     }
 
@@ -122,7 +141,7 @@ class RoomEventSink(
     }
 
     /** Changes the rows and returns what has to happen after the commit, or null. */
-    private suspend fun applyEvent(event: ServerEvent, resynced: RunDto?): (suspend () -> Unit)? = when (event) {
+    private suspend fun applyEvent(event: ServerEvent, resynced: RunDto?, ts: String): (suspend () -> Unit)? = when (event) {
         is ServerEvent.RunStatus -> status(event.data).let { null }
         is ServerEvent.RunSources -> sources(event.data).let { null }
         is ServerEvent.RunDelta -> delta(event.data, resynced).let { null }
@@ -137,13 +156,56 @@ class RoomEventSink(
             background { refresher.refreshModels() }
         }
         is ServerEvent.ModelLoading -> suspend { models.onLoading(event.data) }
+        is ServerEvent.ConversationDeleted -> conversationDeleted(event.data.conversationId)
         is ServerEvent.MonitorAlert -> suspend { notifier.onAlert(alerts.raise(event.data)) }
         is ServerEvent.MonitorResolved -> suspend {
             alerts.resolve(event.data.alertId)
             notifier.onAlertResolved(event.data.alertId)
         }
         is ServerEvent.SyncReset -> null // handled in apply()
-        is ServerEvent.Unknown -> null // includes tool.proposal (P4, A17): reserved, nothing in v1
+        is ServerEvent.ToolProposal -> {
+            val data = event.data
+            val conversationId = runs.get(data.runId)?.conversationId?.takeIf { it.isNotBlank() }
+                ?: messages.get(data.assistantMessageId)?.conversationId
+                ?: data.conversationId
+            if (tools.record(data, ts, conversationId)) suspend { tools.process(data.proposalId) } else null
+        }
+        is ServerEvent.ToolResolved -> {
+            tools.recordResolved(event.data)
+            suspend { tools.resolved(event.data.proposalId) }
+        }
+        is ServerEvent.Unknown -> null // skipped, but last_seq still advances
+    }
+
+    /**
+     * Another device deleted the conversation: drop it here too, with its messages, runs, journal rows and history
+     * mark. Text that has not reached the server (`sending`, `send_failed`) and what was typed in its draft exist
+     * only on this phone, so it moves to the draft of the new chat (after what is there, `external` as it was) and
+     * the row goes: nothing typed is lost and no half-dead conversation remains. The id is remembered first, so a
+     * POST answer or reload already under way cannot write it back; the open screen is told once Room is done.
+     */
+    private suspend fun conversationDeleted(id: String): suspend () -> Unit {
+        deleted.mark(id)
+        val now = System.currentTimeMillis()
+        var moved = false
+        for (unsent in messages.unsentIn(id)) {
+            drafts.append(LEFTOVER_DRAFT, unsent.text, unsent.external, now)
+            moved = true
+        }
+        drafts.get(id)?.let { own ->
+            drafts.append(LEFTOVER_DRAFT, own.text, own.external, now)
+            drafts.delete(id)
+            moved = moved || own.text.isNotBlank()
+        }
+        messages.deleteByConversation(id)
+        runs.deleteByConversation(id)
+        history.delete(id)
+        val afterTools = tools.onConversationDeleted(id)
+        conversations.deleteAll(listOf(id))
+        return suspend {
+            afterTools()
+            deleted.announce(id, moved)
+        }
     }
 
     private suspend fun status(data: RunStatusData) {

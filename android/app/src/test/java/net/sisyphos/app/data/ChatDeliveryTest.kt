@@ -44,11 +44,13 @@ class ChatDeliveryTest {
         server.shutdown()
     }
 
+    private var connected = false
+
     private fun chat(inScope: CoroutineScope? = null, keys: ArrayDeque<String> = ArrayDeque(listOf("K1", "K2"))) =
         ChatRepository(
-            api, fakes.tx, fakes.conversations, fakes.messages, fakes.runs,
+            api, fakes.tx, fakes.conversations, fakes.messages, fakes.runs, fakes.history, fakes.drafts,
             retryDelaysMs = listOf(10), pause = {}, newKey = { keys.removeFirst() },
-            now = { "2026-12-22T10:00:00.000Z" }, scope = inScope,
+            now = { "2026-12-22T10:00:00.000Z" }, scope = inScope, connected = { connected }, retryLaterMs = 100,
         )
 
     private fun accepted() = MockResponse().setResponseCode(202)
@@ -217,5 +219,177 @@ class ChatDeliveryTest {
         assertEquals("done", fakes.runs.get("r1")!!.stage)
         assertFalse(fakes.runs.active().any())
         assertNotNull(fakes.messages.get("a1"))
+    }
+
+    // ---- order of queued messages ----
+
+    private fun queued(id: String, conversation: String, at: String) = sendingRow(id).copy(
+        conversationId = conversation, text = "text-$id", createdAt = at,
+    )
+
+    private fun postedTexts(count: Int): List<String> =
+        List(count) { server.takeRequest(5, TimeUnit.SECONDS)!!.body.readUtf8() }
+
+    @Test
+    fun queuedMessagesOfOneConversationGoOutOneAtATimeOldestFirst() {
+        fakes.messages.rows.value = mapOf(
+            "K1" to queued("K1", "c1", "2026-12-22T10:00:00.000Z"),
+            "K2" to queued("K2", "c1", "2026-12-22T10:00:00.001Z"),
+        )
+        // the first answer is slow: with parallel sends the second POST would overtake it
+        server.enqueue(accepted().setBodyDelay(300, TimeUnit.MILLISECONDS))
+        server.enqueue(MockResponse().setResponseCode(202)
+            .setBody("""{"run_id":"r2","user_message_id":"u2","assistant_message_id":"a2"}"""))
+        runBlocking { chat(scope).resumePending() }
+        val bodies = postedTexts(2)
+        assertTrue(bodies[0], bodies[0].contains("text-K1"))
+        assertTrue(bodies[1], bodies[1].contains("text-K2"))
+        eventually { fakes.messages.rows.value["u2"] != null }
+    }
+
+    @Test
+    fun aMessageThatFailedOnTheNetworkHoldsBackOnlyTheLaterOnesOfItsConversation() {
+        fakes.messages.rows.value = mapOf(
+            "K1" to queued("K1", "c1", "2026-12-22T10:00:00.000Z"),
+            "K2" to queued("K2", "c1", "2026-12-22T10:00:00.001Z"),
+            "K3" to queued("K3", "c2", "2026-12-22T10:00:00.002Z"),
+        )
+        // conversation c1 has no network: its POSTs fail with an IOException before they leave the phone
+        api = SisyphosApi(
+            OkHttpClient.Builder().addInterceptor { chain ->
+                if (chain.request().url.encodedPath.contains("/c1/")) throw java.io.IOException("offline")
+                chain.proceed(chain.request())
+            }.build(),
+        ) { server.url("/") }
+        server.enqueue(MockResponse().setResponseCode(202)
+            .setBody("""{"run_id":"r3","user_message_id":"u3","assistant_message_id":"a3"}"""))
+        runBlocking { chat(scope).resumePending() }
+        eventually { fakes.messages.rows.value["u3"] != null && fakes.messages.rows.value["K1"]!!.status == LocalStatus.SEND_FAILED }
+        Thread.sleep(100)
+        assertEquals(LocalStatus.SENDING, fakes.messages.rows.value["K2"]!!.status) // never posted past K1
+        assertEquals(1, server.requestCount) // only K3 reached the server
+    }
+
+    @Test
+    fun aQueueThatFailedWhileTheEventConnectionStayedUpIsTriedAgain() {
+        fakes.messages.rows.value = mapOf("K1" to sendingRow())
+        connected = true
+        repeat(2) { server.enqueue(MockResponse().setResponseCode(502)) } // the first try and its one quick retry
+        server.enqueue(accepted())
+        runBlocking { chat(scope).resumePending() }
+        eventually { fakes.messages.rows.value["u1"] != null } // nothing reconnected, and it still arrived
+        assertEquals(3, server.requestCount)
+    }
+
+    @Test
+    fun withoutAnEventConnectionTheQueueWaitsForTheReconnect() {
+        fakes.messages.rows.value = mapOf("K1" to sendingRow())
+        repeat(2) { server.enqueue(MockResponse().setResponseCode(502)) }
+        server.enqueue(accepted())
+        runBlocking { chat(scope).resumePending() }
+        eventually { fakes.messages.rows.value["K1"]?.status == LocalStatus.SEND_FAILED }
+        Thread.sleep(500)
+        assertEquals(2, server.requestCount) // no polling into a dead network
+    }
+
+    @Test
+    fun aRefusedMessageDoesNotHoldBackTheNextOne() {
+        fakes.messages.rows.value = mapOf(
+            "K1" to queued("K1", "c1", "2026-12-22T10:00:00.000Z"),
+            "K2" to queued("K2", "c1", "2026-12-22T10:00:00.001Z"),
+        )
+        server.enqueue(MockResponse().setResponseCode(409).setBody("""{"error":{"code":"conversation_busy","message":"Meşgul"}}"""))
+        server.enqueue(MockResponse().setResponseCode(202)
+            .setBody("""{"run_id":"r2","user_message_id":"u2","assistant_message_id":"a2"}"""))
+        runBlocking { chat(scope).resumePending() }
+        eventually { fakes.messages.rows.value["u2"] != null }
+        assertEquals(LocalStatus.SEND_FAILED, fakes.messages.rows.value["K1"]!!.status)
+    }
+
+    // ---- the owner takes back a message the server did not accept ----
+
+    @Test
+    fun discardDropsAMessageThatFailedOrWaitsButNotAnAcceptedOneAndSaysWhatItDid() {
+        fakes.messages.rows.value = mapOf(
+            "F" to sendingRow("F").copy(status = LocalStatus.SEND_FAILED, errorCode = "model_not_found"),
+            "S" to sendingRow("S"),
+            "u1" to sendingRow("u1").copy(status = "done", clientMsgId = null),
+        )
+        val results = runBlocking {
+            listOf(chat().discard("F"), chat().discard("S"), chat().discard("u1"), chat().discard("missing"))
+        }
+        assertEquals(listOf(true, true, false, false), results)
+        assertEquals(setOf("u1"), fakes.messages.rows.value.keys)
+    }
+
+    private fun networkFailed(id: String, at: String) = queued(id, "c1", at).copy(
+        status = LocalStatus.SEND_FAILED, errorCode = ChatRepository.NETWORK_ERROR,
+    )
+
+    private fun acceptedAs(n: Int) = MockResponse().setResponseCode(202)
+        .setBody("""{"run_id":"r$n","user_message_id":"u$n","assistant_message_id":"a$n"}""")
+
+    @Test
+    fun aResendOfTheFailedMessageGoesOnWithTheOnesWaitingBehindIt() {
+        fakes.messages.rows.value = mapOf(
+            "K1" to networkFailed("K1", "2026-12-22T10:00:00.000Z"),
+            "K2" to queued("K2", "c1", "2026-12-22T10:00:00.001Z"),
+        )
+        server.enqueue(acceptedAs(1))
+        server.enqueue(acceptedAs(2))
+        runBlocking { chat(scope).resend("K1") }
+        eventually { fakes.messages.rows.value["u1"] != null && fakes.messages.rows.value["u2"] != null }
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test
+    fun discardingTheFailedMessageReleasesTheOnesWaitingBehindIt() {
+        fakes.messages.rows.value = mapOf(
+            "K1" to networkFailed("K1", "2026-12-22T10:00:00.000Z"),
+            "K2" to queued("K2", "c1", "2026-12-22T10:00:00.001Z"),
+        )
+        server.enqueue(acceptedAs(2))
+        assertTrue(runBlocking { chat(scope).discard("K1") })
+        eventually { fakes.messages.rows.value["u2"] != null }
+        assertEquals(null, fakes.messages.rows.value["K1"])
+    }
+
+    @Test
+    fun aWaitingMessageCanBeDiscardedWhileTheFailedOneStays() {
+        fakes.messages.rows.value = mapOf(
+            "K1" to networkFailed("K1", "2026-12-22T10:00:00.000Z"),
+            "K2" to queued("K2", "c1", "2026-12-22T10:00:00.001Z"),
+        )
+        assertTrue(runBlocking { chat().discard("K2") })
+        assertEquals(setOf("K1"), fakes.messages.rows.value.keys)
+    }
+
+    @Test
+    fun aGatewayThatCannotAnswerRightNowCountsAsNoNetworkAndKeepsItsText() {
+        for (status in listOf(429, 502, 503, 504)) {
+            fakes.messages.rows.value = mapOf(
+                "K1" to queued("K1", "c1", "2026-12-22T10:00:00.000Z"),
+                "K2" to queued("K2", "c1", "2026-12-22T10:00:00.001Z"),
+            )
+            val before = server.requestCount
+            server.enqueue(MockResponse().setResponseCode(status).setBody("<html>Bad Gateway</html>"))
+            server.enqueue(MockResponse().setResponseCode(status).setBody("<html>Bad Gateway</html>"))
+            runBlocking { chat().resumePending() }
+            eventually { fakes.messages.rows.value["K1"]!!.status == LocalStatus.SEND_FAILED }
+            val failed = fakes.messages.rows.value["K1"]!!
+            assertEquals("$status", ChatRepository.NETWORK_ERROR, failed.errorCode)
+            assertEquals("HTTP $status", failed.errorMessage) // the server's own text stays for the screen
+            assertEquals(LocalStatus.SENDING, fakes.messages.rows.value["K2"]!!.status) // nothing posted past it
+            assertEquals(2, server.requestCount - before) // one retry, as for a network error, no storm
+        }
+    }
+
+    @Test
+    fun aRealRefusalIsStillFinal() {
+        fakes.messages.rows.value = mapOf("K1" to queued("K1", "c1", "2026-12-22T10:00:00.000Z"))
+        server.enqueue(MockResponse().setResponseCode(400).setBody("""{"error":{"code":"bad_request","message":"x"}}"""))
+        runBlocking { chat().resumePending() }
+        assertEquals("bad_request", fakes.messages.rows.value["K1"]!!.errorCode)
+        assertEquals(1, server.requestCount)
     }
 }

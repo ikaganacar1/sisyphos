@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import net.sisyphos.app.net.api.Endpoint
@@ -101,7 +102,31 @@ class EventsClientTest {
         backoff: Backoff = Backoff(baseMs = 20, maxMs = 40),
         selector: EndpointSelector = selectorFor(server),
         latest: suspend (Endpoint) -> Long = { 0 },
-    ) = EventsClient(http, selector, sink, latest, "0.1.0", scope, backoff)
+        tools: suspend () -> JsonArray = { JsonArray(emptyList()) },
+        network: NetworkWatcher? = null,
+        cooldownMs: Long = 5_000,
+    ) = EventsClient(
+        http, selector, sink, latest, "0.1.0", scope, backoff, tools = tools, network = network,
+        networkWakeCooldownMs = cooldownMs,
+    )
+
+    private class FakeWatcher : NetworkWatcher {
+        var registered = 0
+        var unregistered = 0
+        var callback: (() -> Unit)? = null
+        override fun register(onAvailable: () -> Unit) {
+            registered++
+            callback = onAvailable
+        }
+
+        override fun unregister() {
+            unregistered++
+            callback = null
+        }
+    }
+
+    /** A port nothing listens on, so that connection attempts are refused until a server takes it over. */
+    private fun refusing(): MockWebServer = server().also { it.shutdown() }
 
     private fun <T> eventually(timeoutMs: Long = 5000, block: () -> T?): T = runBlocking {
         withTimeout(timeoutMs) {
@@ -120,7 +145,7 @@ class EventsClientTest {
         val script = Script { ws, _ ->
             ws.send(envelope(8, "conversation.updated", """{"conversation_id":"c"}"""))
             ws.send(delta(9, 0, "Merhaba"))
-            ws.send(envelope(10, "tool.proposal"))
+            ws.send(envelope(10, "tool.proposal")) // an undecodable tool.proposal is skipped but counted
             ws.send(delta(11, 7, " dünya"))
         }
         server.enqueue(MockResponse().withWebSocketUpgrade(script))
@@ -357,5 +382,125 @@ class EventsClientTest {
         assertEquals(ConnectionState.NeedsPairing, client.state.value)
         client.acknowledgePairing()
         assertEquals(ConnectionState.Offline(null), client.state.value)
+    }
+
+    @Test
+    fun helloWithoutToolsIsTheP3Frame() {
+        val server = server()
+        val script = Script { _, _ -> }
+        server.enqueue(MockResponse().withWebSocketUpgrade(script))
+        client(server, FakeSink(last = 0)).start()
+        assertEquals(
+            """{"type":"hello","data":{"last_seq":0,"app_version":"0.1.0"}}""",
+            script.hellos.poll(5, TimeUnit.SECONDS),
+        )
+    }
+
+    @Test
+    fun helloCarriesTheOfferedTools() {
+        val server = server()
+        val script = Script { _, _ -> }
+        server.enqueue(MockResponse().withWebSocketUpgrade(script))
+        val offer = Json.parseToJsonElement("""[{"name":"device.status","version":1,"decision":"auto"}]""")
+            as JsonArray
+        client(server, FakeSink(last = 0), tools = { offer }).start()
+        val hello = Json.parseToJsonElement(script.hellos.poll(5, TimeUnit.SECONDS)!!).jsonObject
+        assertEquals(offer, hello["data"]!!.jsonObject["tools"])
+    }
+
+    @Test
+    fun refreshHelloReconnectsWithTheNewOffer() {
+        val server = server()
+        val first = Script { _, _ -> }
+        val second = Script { _, _ -> }
+        server.enqueue(MockResponse().withWebSocketUpgrade(first))
+        server.enqueue(MockResponse().withWebSocketUpgrade(second))
+        val none = JsonArray(emptyList())
+        val offer = Json.parseToJsonElement("""[{"name":"device.time","version":1,"decision":"ask"}]""") as JsonArray
+        val current = java.util.concurrent.atomic.AtomicReference(none)
+        val client = client(server, FakeSink(last = 0), tools = { current.get() })
+        client.start()
+        assertNotNull(first.hellos.poll(5, TimeUnit.SECONDS))
+        eventually { (client.state.value as? ConnectionState.Connected) }
+        current.set(offer)
+        client.refreshHello()
+        val hello = Json.parseToJsonElement(second.hellos.poll(5, TimeUnit.SECONDS)!!).jsonObject
+        assertEquals(offer, hello["data"]!!.jsonObject["tools"])
+        eventually { (client.state.value as? ConnectionState.Connected) }
+    }
+
+    private val slow = Backoff(baseMs = 60_000, maxMs = 60_000, jitter = 0.0)
+
+    @Test
+    fun startWakesASleepingLoopAndTheBackoffStartsOver() {
+        val dead = refusing()
+        val sink = FakeSink(last = 0)
+        val selector = selectorFor(dead)
+        val client = client(dead, sink, backoff = slow, selector = selector)
+        client.start()
+        eventually { (client.state.value as? ConnectionState.Offline) }
+        // the same address now has a server; without a wake-up the loop would sleep for a minute
+        val live = MockWebServer().also { servers += it }
+        live.start(dead.port)
+        live.enqueue(MockResponse().withWebSocketUpgrade(Script { _, _ -> }))
+        client.start()
+        eventually(3000) { client.state.value.takeIf { it is ConnectionState.Connected } }
+    }
+
+    @Test
+    fun aNetworkCallbackWakesTheLoopOnlyWhileItRuns() {
+        val dead = refusing()
+        val watcher = FakeWatcher()
+        val client = client(dead, FakeSink(last = 0), backoff = slow, network = watcher)
+        assertEquals(0, watcher.registered)
+        client.start()
+        assertEquals(1, watcher.registered)
+        eventually { (client.state.value as? ConnectionState.Offline) }
+        val live = MockWebServer().also { servers += it }
+        live.start(dead.port)
+        live.enqueue(MockResponse().withWebSocketUpgrade(Script { _, _ -> }))
+        watcher.callback!!.invoke()
+        eventually(3000) { client.state.value.takeIf { it is ConnectionState.Connected } }
+        client.stop()
+        assertEquals(1, watcher.unregistered)
+    }
+
+    @Test
+    fun aNetworkThatComesUpDuringAnAttemptIsTriedRightAfterItFails() {
+        val watcher = FakeWatcher()
+        val attempts = java.util.concurrent.atomic.AtomicInteger()
+        val stuck = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val client = EventsClient(
+            http, selectorFor(refusing()), FakeSink(last = 0), { 0 }, "0.1.0", scope, slow, network = watcher,
+            networkWakeCooldownMs = 60_000, beforeConnect = { if (attempts.incrementAndGet() == 1) stuck.await() },
+        )
+        client.start()
+        eventually { attempts.get().takeIf { it == 1 } }
+        watcher.callback!!.invoke() // the first attempt still hangs on the old network
+        stuck.complete(Unit)
+        eventually(3000) { attempts.get().takeIf { it == 2 } } // not after the minute of backoff
+        Thread.sleep(300)
+        assertEquals(2, attempts.get()) // and only once
+    }
+
+    @Test
+    fun aFlappingNetworkWakesTheLoopOncePerCooldown() {
+        val dead = refusing()
+        val watcher = FakeWatcher()
+        val attempts = java.util.concurrent.atomic.AtomicInteger()
+        val sink = FakeSink(last = 0)
+        val selector = selectorFor(dead)
+        val client = EventsClient(
+            http, selector, sink, { 0 }, "0.1.0", scope, slow, network = watcher, networkWakeCooldownMs = 60_000,
+            beforeConnect = { attempts.incrementAndGet() },
+        )
+        client.start()
+        eventually { attempts.get().takeIf { it == 1 } }
+        eventually { (client.state.value as? ConnectionState.Offline) }
+        val callback = watcher.callback!!
+        repeat(10) { callback(); Thread.sleep(30) }
+        eventually { attempts.get().takeIf { it >= 2 } }
+        Thread.sleep(300)
+        assertEquals(2, attempts.get()) // one wake-up got through, nine were absorbed by the cooldown
     }
 }

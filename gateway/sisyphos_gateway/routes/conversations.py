@@ -20,7 +20,7 @@ def conversation_view(conversation: dict) -> dict:
 
 def message_view(message: dict, run: dict | None = None) -> dict:
     view = {key: message[key] for key in ("id", "role", "text", "model", "status", "sources", "attachments",
-                                          "created_at")}
+                                          "created_at", "tainted")}
     view["text_length"] = len(message["text"])
     failed = (run is not None and message["role"] == "assistant" and run["state"] in ("error", "cancelled")
               and run["error_code"])
@@ -88,9 +88,15 @@ async def patch_conversation(conversation_id: str, body: ConversationIn, state=D
 
 @router.delete("/conversations/{conversation_id}", status_code=204)
 async def delete_conversation(conversation_id: str, state=Depends(app_state), _=Depends(current_device)):
-    if not state.store.delete_conversation(conversation_id):
-        raise ApiError(404, "conversation_not_found", "Sohbet bulunamadı.")
+    existing(state, conversation_id)
     state.runs.cancel_conversation(conversation_id)
+    # Before the scrub: the phone gets its tool.resolved live, the later settle of the run finds the row settled.
+    state.runs.cancel_conversation_proposals(conversation_id)
+    with state.store.transaction():
+        if not state.store.delete_conversation(conversation_id):
+            raise ApiError(404, "conversation_not_found", "Sohbet bulunamadı.")
+        state.store.scrub_conversation_tools(conversation_id)  # proposal args really go (spec §11.8)
+    state.bus.publish("conversation.deleted", {"conversation_id": conversation_id})  # after the commit
     return Response(status_code=204)
 
 
@@ -100,12 +106,15 @@ class MessageIn(BaseModel):
     model: str | None = Field(None, min_length=1, max_length=128)
     web: bool = False
     attachments: list[str] = Field(default_factory=list, max_length=8)
+    tools: bool = False
+    external: bool = False  # the text was shared from another app or pasted: the message is tainted (P4 spec §11.1)
 
 
 @router.post("/conversations/{conversation_id}/messages", status_code=202)
 async def post_message(conversation_id: str, body: MessageIn, state=Depends(app_state),
                        device: dict = Depends(current_device)):
-    fingerprint = request_hash(conversation_id, body.text, body.model, body.web, body.attachments)
+    fingerprint = request_hash(conversation_id, body.text, body.model, body.web, body.attachments, body.tools,
+                               body.external)
     # Before any other check, so a replay works even after the conversation was deleted.
     replayed = state.runs.replay(conversation_id, device, body.client_msg_id, fingerprint, body.text)
     if replayed:
@@ -115,4 +124,5 @@ async def post_message(conversation_id: str, body: MessageIn, state=Depends(app_
         raise ApiError(422, "empty_message", "Mesaj boş olamaz.")
     return await state.runs.submit(
         conversation=conversation, device=device, client_msg_id=body.client_msg_id, text=body.text,
-        model=body.model, web=body.web, attachment_ids=body.attachments)
+        model=body.model, web=body.web, attachment_ids=body.attachments,
+        tools=body.tools, external=body.external)

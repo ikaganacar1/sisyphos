@@ -1,8 +1,10 @@
 import asyncio
 import fcntl
 import json
+import logging
 import math
 import os
+import re
 import shutil
 import subprocess
 from contextlib import asynccontextmanager, closing, suppress
@@ -26,6 +28,7 @@ from history import SCOPES, period
 from telemetry import Telemetry, gpu_reading
 
 HERE = Path(__file__).resolve().parent
+LOG = logging.getLogger("llama-swap-admin")
 CONFIG = Path(os.getenv("LLAMA_SWAP_CONFIG", "/etc/llama-swap/config.yaml"))
 STATE_DIR = Path(os.getenv("LLAMA_ADMIN_STATE", "/var/lib/llama-swap-admin"))
 MODEL_ROOT = Path(os.getenv("LLAMA_MODEL_ROOT", "/mnt/2tb_ssd/gguf_models"))
@@ -34,6 +37,14 @@ PANEL_HOSTS = {"localhost", "127.0.0.1", "::1"} | {
     host.strip().lower().rstrip(".")
     for host in os.getenv("LLAMA_ADMIN_PANEL_HOSTS", "").split(",") if host.strip()
 }
+
+
+def parse_origins(text):
+    return {origin.strip().lower().rstrip("/") for origin in text.split(",") if origin.strip()}
+
+
+# Browser origins that may call the inference paths besides the panel's own hosts.
+ALLOWED_ORIGINS = parse_origins(os.getenv("LLAMA_ADMIN_ALLOWED_ORIGINS", ""))
 PANEL_NETWORKS = (ip_network("100.64.0.0/10"), ip_network("fd7a:115c:a1e0::/48")) + tuple(
     ip_network(network.strip())
     for network in os.getenv("LLAMA_ADMIN_LAN_NETWORKS", "").split(",") if network.strip()
@@ -55,23 +66,35 @@ class InferencePool:
         self.slots = {model: asyncio.Semaphore(parallel) for model in models}
 
 
+def read_pools(state):
+    _, config = parse(CONFIG.read_text())
+    pools = {}
+    for alias, selector in (config.get("selectors") or {}).items():
+        metadata = selector.get("metadata") or {}
+        parallel = metadata.get("sisyphos_round_robin")
+        targets = tuple(selector.get("targets") or ())
+        if (type(parallel) is not int or parallel < 1 or len(targets) < 2 or
+                len(set(targets)) != len(targets) or any(target not in config["models"] for target in targets)):
+            continue
+        current = state.inference_pools.get(alias)
+        pools[alias] = current if current and current.settings == (targets, parallel) else InferencePool(targets, parallel)
+    return pools
+
+
 def inference_pools(state):
-    info = CONFIG.stat()
-    signature = (info.st_ino, info.st_mtime_ns, info.st_size)
+    try:
+        info = CONFIG.stat()
+        signature = (info.st_ino, info.st_mtime_ns, info.st_size)
+    except OSError:
+        signature = ("unreadable",)
     if signature != state.pool_signature:
-        _, config = parse(CONFIG.read_text())
-        pools = {}
-        for alias, selector in (config.get("selectors") or {}).items():
-            metadata = selector.get("metadata") or {}
-            parallel = metadata.get("sisyphos_round_robin")
-            targets = tuple(selector.get("targets") or ())
-            if (type(parallel) is not int or parallel < 1 or len(targets) < 2 or
-                    len(set(targets)) != len(targets) or any(target not in config["models"] for target in targets)):
-                continue
-            current = state.inference_pools.get(alias)
-            pools[alias] = current if current and current.settings == (targets, parallel) else InferencePool(targets, parallel)
-        state.inference_pools = pools
+        # Remember the file version first, so a broken file is logged once and
+        # re-read only after it changes.
         state.pool_signature = signature
+        try:
+            state.inference_pools = read_pools(state)
+        except (OSError, YAMLError, ValueError, AttributeError, TypeError) as exc:
+            LOG.warning("Keeping the previous pool settings, %s cannot be used: %s", CONFIG, exc)
     return state.inference_pools
 
 
@@ -129,9 +152,60 @@ def mutation(request: Request):
             raise HTTPException(403, "İstek panelin kendi adresinden gelmeli.")
 
 
+HOST_HEADER = re.compile(r"(?:\[([0-9A-Fa-f:.]+)\]|([A-Za-z0-9.-]+))(?::\d{1,5})?")
+
+
+def host_name(request):
+    """The Host header's name, lowercased, or None if the raw header is not a plain host[:port].
+
+    request.url falls back to the server's own address for a header it cannot parse.
+    """
+    match = HOST_HEADER.fullmatch(request.headers.get("host", ""))
+    return (match[1] or match[2]).lower().rstrip(".") if match else None
+
+
+TOKEN = re.compile(r"[A-Za-z0-9!#$%&'*+.^_`|~-]+")
+
+
+def origin_allowed(origin):
+    if origin.strip().lower().rstrip("/") in ALLOWED_ORIGINS:
+        return True
+    try:
+        parsed = urlsplit(origin)
+        host = parsed.hostname
+    except ValueError:
+        return False
+    return parsed.scheme in ("http", "https") and bool(host) and host.rstrip(".") in PANEL_HOSTS
+
+
+def foreign_browser_request(request):
+    """True for a browser request from a page that is not the panel or a listed origin.
+
+    Clients that send neither Origin nor Sec-Fetch-Site (AURA, curl, SDKs) pass.
+    """
+    origin = request.headers.get("Origin")
+    if origin is not None:
+        return not origin_allowed(origin)
+    return request.headers.get("Sec-Fetch-Site", "").strip().lower() == "cross-site"
+
+
 @app.middleware("http")
 async def security_headers(request, call_next):
     panel_request = request.url.path.lstrip("/") not in INFERENCE_PATHS
+    if not panel_request and foreign_browser_request(request):
+        return JSONResponse({"error": {"message": "Bu adresten gelen tarayıcı istekleri kabul edilmiyor."}},
+                            status_code=403)
+    if (not panel_request and request.method == "OPTIONS" and request.headers.get("Origin")
+            and "access-control-request-method" in request.headers):
+        # llama-swap's own preflight answer lacks Allow-Headers when a config limits its origins.
+        asked = [name.strip() for name in request.headers.get("Access-Control-Request-Headers", "").split(",")]
+        return Response(status_code=204, headers={
+            "Access-Control-Allow-Origin": request.headers["Origin"],
+            "Access-Control-Allow-Methods": "GET, POST, HEAD, OPTIONS",
+            "Access-Control-Allow-Headers": ", ".join(name for name in asked if TOKEN.fullmatch(name)),
+            "Access-Control-Max-Age": "600",
+            "Vary": "Origin",
+        })
     if panel_request:
         try:
             peer = ip_address(request.client.host if request.client else "")
@@ -142,9 +216,13 @@ async def security_headers(request, call_next):
         )
         if not allowed:
             return JSONResponse({"detail": "Panel erişimi yerel ağ ve Tailscale ile sınırlı."}, status_code=403)
-        if request.url.hostname is None or request.url.hostname.lower().rstrip(".") not in PANEL_HOSTS:
+        if host_name(request) not in PANEL_HOSTS:
             return JSONResponse({"detail": "Yönetim panelinin adresi tanınmıyor."}, status_code=403)
     response = await call_next(request)
+    if not panel_request and (origin := request.headers.get("Origin")):
+        # An accepted browser origin gets exactly itself back, never "*".
+        response.headers["Access-Control-Allow-Origin"] = origin
+        response.headers.append("Vary", "Origin")
     response.headers["X-Content-Type-Options"] = "nosniff"
     if panel_request:
         response.headers["Cache-Control"] = "no-store"
@@ -166,7 +244,7 @@ def assets(asset: str):
     return FileResponse(HERE / asset)
 
 
-def describe(text):
+def describe(text, tuned=()):
     _, config = parse(text)
     return {
         "revision": revision(text),
@@ -178,16 +256,16 @@ def describe(text):
                    for key, fields in FIELDS.items()},
         "routing": routing_view(config),
         "models": [{"name": name, "embeddings": (entry.get("capabilities") or {}).get("embeddings", False),
-                    **command_view(entry)}
+                    "tuned": name in tuned, **command_view(entry)}
                    for name, entry in config["models"].items()],
     }
 
 
 @app.get("/api/config")
-def get_config():
+def get_config(request: Request):
     try:
-        return describe(CONFIG.read_text())
-    except (OSError, YAMLError, ValueError) as exc:
+        return describe(CONFIG.read_text(), tuned_models(request.app.state.telemetry))
+    except (OSError, YAMLError, ValueError, TypeError) as exc:
         raise HTTPException(503, str(exc)) from exc
 
 
@@ -197,8 +275,11 @@ class Change(BaseModel):
     payload: dict
 
 
-@app.put("/api/config", dependencies=[Depends(mutation)])
-def save_config(change: Change):
+RELOAD_WAIT = 10.0
+
+
+def apply_change(change, store):
+    """Write the change under the config lock. Returns the new view and whether the file changed."""
     try:
         with (CONFIG.parent / ".admin.lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
@@ -207,13 +288,94 @@ def save_config(change: Change):
                 raise HTTPException(409, "Yapılandırma değişti. Sayfayı yenileyip tekrar deneyin.")
             new = (change.payload["text"] if change.action == "raw" else
                    mutate_config(old, change.action, change.payload))
+            # Render before writing: a file the panel cannot show must never be saved.
+            describe(new)
             if new != old:
                 atomic_save(CONFIG, old, new)
-            return describe(new)
+                follow_tuning(store, change)
+            return describe(new, tuned_models(store)), new != old
     except (YAMLError, ValueError, TypeError, KeyError) as exc:
         raise HTTPException(422, str(exc)) from exc
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise HTTPException(503, str(exc)) from exc
+
+
+async def watch_reload(client):
+    """llama-swap ends its event stream when it starts a reload, so keep one open across the save.
+
+    None when there is no such stream: an error answer ends too, and must not pass for a reload."""
+    try:
+        async with asyncio.timeout(2):
+            response = await client.send(client.build_request("GET", "/api/events"), stream=True)
+    except (TimeoutError, httpx.HTTPError):
+        return None
+    if response.status_code == 200 and response.headers.get("content-type", "").startswith("text/event-stream"):
+        return response
+    await response.aclose()
+    return None
+
+
+async def reload_visible(client, watch):
+    try:
+        async with asyncio.timeout(RELOAD_WAIT):
+            try:
+                async for _ in watch.aiter_raw():
+                    pass
+            except httpx.HTTPError:
+                pass  # The connection was cut by the reload.
+            while True:
+                try:
+                    if (await client.get("/running", timeout=2)).is_success:
+                        return True
+                except httpx.HTTPError:
+                    pass
+                await asyncio.sleep(0.2)
+    except TimeoutError:
+        return False
+
+
+@app.put("/api/config", dependencies=[Depends(mutation)])
+async def save_config(request: Request, change: Change):
+    client = request.app.state.events
+    watch = await watch_reload(client)
+    try:
+        view, changed = await asyncio.to_thread(apply_change, change, request.app.state.telemetry)
+        if changed:
+            request.app.state.loading.expect_stop()
+        # None: nothing changed, nothing to wait for. False: saved, but the reload could not be confirmed.
+        reloaded = (await reload_visible(client, watch) if watch else False) if changed else None
+    finally:
+        if watch:
+            await watch.aclose()
+    return {**view, "reloaded": reloaded}
+
+
+@app.get("/api/config/impact")
+async def reload_impact(request: Request):
+    """What a configuration reload would stop: loaded models and running requests."""
+    loaded = inflight = 0
+    seen = set()
+    try:
+        async with asyncio.timeout(2):
+            async with request.app.state.events.stream("GET", "/api/events", timeout=None) as response:
+                response.raise_for_status()
+                async for line in response.aiter_lines():
+                    if not line.startswith("data:"):
+                        continue
+                    envelope = json.loads(line[5:])
+                    data = json.loads(envelope["data"])
+                    if envelope["type"] == "modelStatus":
+                        loaded = sum(1 for row in data if row.get("state") not in (None, "stopped"))
+                    elif envelope["type"] == "inflight":
+                        inflight = len(data.get("requests") or [])
+                    else:
+                        continue
+                    seen.add(envelope["type"])
+                    if len(seen) == 2:
+                        break
+    except (TimeoutError, httpx.HTTPError, ValueError, KeyError, TypeError):
+        pass
+    return {"loaded": loaded, "inflight": inflight, "known": len(seen) == 2}
 
 
 @app.get("/api/paths")
@@ -334,6 +496,7 @@ async def manage_model(request: Request, action: str, target: ModelAction):
     if action == "load":
         await router_request(request, "GET", f"/upstream/{model}/health")
     elif action == "unload":
+        request.app.state.loading.expect_stop(target.model)
         await router_request(request, "POST", f"/api/models/unload/{model}")
     else:
         raise HTTPException(404)
@@ -341,7 +504,8 @@ async def manage_model(request: Request, action: str, target: ModelAction):
 
 
 @app.post("/api/restart", dependencies=[Depends(mutation)])
-def restart():
+def restart(request: Request):
+    request.app.state.loading.expect_stop()
     try:
         subprocess.run(["/usr/bin/systemctl", "--no-ask-password", "restart", "llama-swap.service"],
                        check=True, capture_output=True, text=True, timeout=120)
@@ -483,6 +647,8 @@ async def switch_profile(request: Request, profile: Profile):
 async def router_control(request: Request, action: str):
     if action not in {"unload", "pause", "resume"}:
         raise HTTPException(404)
+    if action == "unload":
+        request.app.state.loading.expect_stop()
     await router_request(request, "POST", f"/api/models/{action}")
     return {"ok": True}
 
@@ -499,6 +665,22 @@ INTEGER_TUNING = {"top_k", "max_tokens", "seed"}
 def tuning_enabled(store):
     with closing(store.connect()) as db:
         return db.execute("SELECT 1 FROM tuning LIMIT 1").fetchone() is not None
+
+
+def tuned_models(store):
+    with closing(store.connect()) as db:
+        return {row[0] for row in db.execute("SELECT model FROM tuning")}
+
+
+def follow_tuning(store, change):
+    """Live tuning is keyed by model name: move it on a rename, drop it on a delete."""
+    old, name = change.payload.get("old"), change.payload.get("name")
+    with closing(store.connect()) as db, db:
+        if change.action == "delete" and old:
+            db.execute("DELETE FROM tuning WHERE model = ?", (old,))
+        elif change.action in {"model", "model_yaml"} and old and name and name != old:
+            db.execute("DELETE FROM tuning WHERE model = ?", (name,))
+            db.execute("UPDATE tuning SET model = ? WHERE model = ?", (name, old))
 
 
 def tuning_for(store, name):
@@ -692,13 +874,6 @@ async def legacy_api(request: Request, path: str):
             except (ValueError, UnicodeError):
                 data = None
             if isinstance(data, dict) and isinstance(model := data.get("model"), str):
-                values = await asyncio.to_thread(tuning_for, store, model) if tune else {}
-                if values:
-                    data.update(values)
-                    if "max_tokens" in values:
-                        data.pop("max_completion_tokens", None)
-                        if path in {"completion", "infill"}:
-                            data["n_predict"] = data.pop("max_tokens")
                 pool = pools.get(model)
                 if pool is not None:
                     target = next(pool.targets)
@@ -707,7 +882,15 @@ async def legacy_api(request: Request, path: str):
                     request.state.pool_slot = slot
                     if await request.is_disconnected():
                         return Response(status_code=499)
-                    data["model"] = target
+                    data["model"] = model = target
+                # Tuning belongs to a model, so a selector request gets the one of the model it picked.
+                values = await asyncio.to_thread(tuning_for, store, model) if tune else {}
+                if values:
+                    data.update(values)
+                    if "max_tokens" in values:
+                        data.pop("max_completion_tokens", None)
+                        if path in {"completion", "infill"}:
+                            data["n_predict"] = data.pop("max_tokens")
                 if values or pool is not None:
                     body = json.dumps(data).encode()
     outgoing = client.build_request(request.method, destination, headers=headers, content=body)

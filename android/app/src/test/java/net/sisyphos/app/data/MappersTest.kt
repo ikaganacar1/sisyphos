@@ -30,6 +30,16 @@ class MappersTest {
     }
 
     @Test
+    fun theGatewaysTaintIsStoredAndNotMistakenForTheExternalFlag() {
+        val tainted = remote("done", "x").copy(tainted = true).toEntity("c1", null)
+        assertTrue(tainted.tainted)
+        assertEquals(false, tainted.external)
+        assertEquals(false, remote("done", "x").toEntity("c1", null).tainted) // an older gateway sends nothing
+        // a later snapshot never clears a taint that was seen
+        assertTrue(remote("done", "x").toEntity("c1", tainted).tainted)
+    }
+
+    @Test
     fun aFinishedSnapshotStillOverwritesAPendingAnswer() {
         val merged = remote("done", "son", listOf(source)).toEntity("c1", local("pending", "so"))
         assertEquals("done", merged.status)

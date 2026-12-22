@@ -120,3 +120,15 @@ async def test_cancelled_head_waiter_does_not_block_a_free_slot():
             await asyncio.sleep(0.01)
     hold.set()
     await asyncio.gather(holder, late)
+
+
+@pytest.mark.anyio
+async def test_free_for_says_whether_a_slot_would_be_granted_at_once():
+    gate = ModelGate(per_model=1)
+    assert gate.free_for("a") and gate.free_for("b")
+    async with gate.slot("a"):
+        assert not gate.free_for("a") and not gate.free_for("b")
+        waiter = asyncio.create_task(gate.slot("a").__aenter__())
+        await asyncio.sleep(0.01)
+    await waiter
+    assert not gate.free_for("a")  # the waiter was admitted and holds the slot

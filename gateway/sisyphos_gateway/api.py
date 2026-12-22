@@ -13,6 +13,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from .auth import DeviceAuth
 from .config import Settings
+from .device_tools import DeviceTools
 from .errors import ApiError
 from .events import EventBus
 from .models import ModelCatalog, load_capabilities
@@ -32,6 +33,7 @@ UPLOADS_PATH = "/api/v1/uploads"
 MULTIPART_OVERHEAD = 64 * 1024
 HOUSEKEEPING_SECONDS = 3600
 UPLOAD_GRACE = timedelta(hours=24)
+DELETED_GRACE = timedelta(hours=24)  # after this, a deleted conversation's text and run events go too
 HTTP_ERRORS = {404: ("not_found", "Bulunamadı."), 405: ("method_not_allowed", "Bu işlem desteklenmiyor.")}
 
 
@@ -44,11 +46,17 @@ def purge_stale_uploads(store: Store) -> int:
     return len(stale)
 
 
+def purge_deleted_conversations(store: Store) -> int:
+    """Remove the text of conversations deleted more than DELETED_GRACE ago (spec §5.1 DELETE)."""
+    return store.purge_deleted_conversations(iso(datetime.now(timezone.utc) - DELETED_GRACE))
+
+
 async def housekeeping(store: Store, bus: EventBus, interval: float = HOUSEKEEPING_SECONDS) -> None:
     while True:
         try:
             bus.prune()
             purge_stale_uploads(store)
+            purge_deleted_conversations(store)
         except Exception:
             LOG.exception("housekeeping iteration failed")
         await asyncio.sleep(interval)
@@ -119,13 +127,15 @@ def create_app(settings: Settings, *, upstream_transport=None, search=None, back
                 searxng = SearxngClient(settings.searxng_url)
                 reader = Reader()
                 provider = WebSearch(searxng, reader, upstream, catalog.capabilities, model_ready=catalog.is_ready)
+            device_tools = DeviceTools()
             runs = RunManager(store=store, bus=bus, upstream=upstream, catalog=catalog, settings=settings,
-                              search=provider or NullSearch())
+                              search=provider or NullSearch(), device_tools=device_tools)
             monitor = Monitor(upstream=upstream, store=store, bus=bus, settings=settings,
                               runs_active=lambda: runs.active_count)
             app.state.ctx = AppState(settings=settings, store=store, bus=bus,
                                      auth=DeviceAuth(store, settings.auth_cache_seconds), upstream=upstream,
-                                     catalog=catalog, runs=runs, monitor=monitor)
+                                     catalog=catalog, runs=runs, monitor=monitor,
+                                     device_tools=device_tools)
             runs.recover()
             if background:
                 tasks = [asyncio.create_task(monitor.run()), asyncio.create_task(housekeeping(store, bus))]

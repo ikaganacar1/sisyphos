@@ -6,7 +6,7 @@ import pytest
 from sisyphos_gateway.config import Settings
 from sisyphos_gateway.events import EventBus
 from sisyphos_gateway.monitor import Monitor
-from sisyphos_gateway.store import Store
+from sisyphos_gateway.store import ALL_DEVICES, Store
 from sisyphos_gateway.upstream import Upstream
 from tests.fake_upstream import FakeUpstream
 
@@ -42,7 +42,7 @@ async def test_gpu_hot_needs_sixty_seconds_and_resolves(rig):
     rig.fake.gpus[0]["temperature"] = "60"
     await rig.monitor.tick()
     assert rules(rig.store) == []
-    assert [e["type"] for e in rig.store.events_after(0)] == ["monitor.alert", "monitor.resolved"]
+    assert [e["type"] for e in rig.store.events_after(0, device_id=ALL_DEVICES)] == ["monitor.alert", "monitor.resolved"]
     snapshot = rig.monitor.snapshot
     assert snapshot["gpus"][0]["temp_c"] == 60.0 and snapshot["gpus"][0]["mem_total_mib"] == 24576.0
     assert snapshot["gateway_inflight"] == 2 and snapshot["router_online"] is True

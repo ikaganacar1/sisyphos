@@ -4,7 +4,7 @@ sys.path.insert(0,str(Path(__file__).parent/'admin'))
 from loading import Loading, Startup
 s=Startup("muse-agent",{"cmd":"vllm serve"})
 s.start=time.mktime(time.strptime("2026-12-21 16:43:42","%Y-%m-%d %H:%M:%S"))
-for line in (Path(__file__).parent/"download-2026-12-19/agent-live.log").read_text().splitlines():
+for line in (Path(__file__).parent/"admin/tests/data/agent-live.log").read_text().splitlines():
  s.line(line)
 print([(e["text"],e["detail"]) for e in s.events])
 assert any("5 / 5" in e['detail'] for e in s.events)

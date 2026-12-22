@@ -17,6 +17,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -48,6 +52,8 @@ import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.key
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -111,6 +117,7 @@ fun ConversationsScreen(
                 RowList(
                     state = state,
                     onOpen = onOpen,
+                    onLoadMore = viewModel::loadMore,
                     onRename = { renaming = it },
                     onDelete = { deleting = it },
                 )
@@ -122,13 +129,14 @@ fun ConversationsScreen(
             containerColor = MaterialTheme.colorScheme.primary,
             contentColor = MaterialTheme.colorScheme.onPrimary,
             shape = RoundedCornerShape(16.dp),
-            icon = { Icon(Icons.Outlined.Edit, contentDescription = null, modifier = Modifier.size(20.dp)) },
+            icon = { Icon(Icons.Outlined.Edit, contentDescription = stringResource(R.string.chats_new), modifier = Modifier.size(20.dp)) },
             text = { Text(stringResource(R.string.chats_new), fontWeight = FontWeight.SemiBold) },
         )
         SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(bottom = 88.dp))
     }
 
     renaming?.let { row ->
+        key(row.id) {
         RenameDialog(
             initial = row.title.ifBlank { "" },
             onDismiss = { renaming = null },
@@ -137,6 +145,7 @@ fun ConversationsScreen(
                 renaming = null
             },
         )
+        }
     }
     deleting?.let { row ->
         AlertDialog(
@@ -170,6 +179,7 @@ private fun Header(
     ) {
         if (state.searching) {
             val focus = remember { FocusRequester() }
+            val keyboard = LocalSoftwareKeyboardController.current
             LaunchedEffect(Unit) { focus.requestFocus() }
             OutlinedTextField(
                 value = state.query,
@@ -179,7 +189,7 @@ private fun Header(
                 placeholder = { Text(stringResource(R.string.chats_search)) },
                 shape = RoundedCornerShape(24.dp),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = {}),
+                keyboardActions = KeyboardActions(onSearch = { keyboard?.hide() }),
             )
             IconButton(onClick = { onSearching(false) }) {
                 Icon(Icons.Outlined.Close, contentDescription = stringResource(R.string.chats_search_close))
@@ -203,6 +213,7 @@ private fun Header(
 private fun RowList(
     state: ConversationsUiState,
     onOpen: (String) -> Unit,
+    onLoadMore: () -> Unit,
     onRename: (ConversationRow) -> Unit,
     onDelete: (ConversationRow) -> Unit,
 ) {
@@ -225,8 +236,20 @@ private fun RowList(
         stringResource(R.string.stage_searching),
         stringResource(R.string.stage_reading),
         stringResource(R.string.stage_generating),
+        waitingTool = stringResource(R.string.stage_waiting_tool),
     )
-    LazyColumn(Modifier.fillMaxSize(),
+    val list = rememberLazyListState()
+    val nearEnd by remember(list) {
+        derivedStateOf {
+            val info = list.layoutInfo
+            info.totalItemsCount > 0 && (info.visibleItemsInfo.lastOrNull()?.index ?: 0) >= info.totalItemsCount - 5
+        }
+    }
+    // Keyed on the cursor too: a page of conversations that were cached already leaves the list as it was.
+    LaunchedEffect(nearEnd, state.rows.size, state.cursor, state.loadingMore) {
+        if (nearEnd && state.cursor != null && !state.loadingMore) onLoadMore()
+    }
+    LazyColumn(Modifier.fillMaxSize(), state = list,
         contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 96.dp)) {
         if (today.isNotEmpty()) {
             item(key = "h-today") { GroupHeader(stringResource(R.string.chats_today), first = true) }
@@ -254,7 +277,8 @@ private fun GroupHeader(text: String, first: Boolean) {
 private fun EmptyList(searching: Boolean, loaded: Boolean) {
     if (!loaded) return
     Column(
-        Modifier.fillMaxSize().padding(32.dp),
+        // scrollable, so that a pull on an empty list still refreshes it
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(32.dp),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {

@@ -59,7 +59,9 @@ fun ModelsTab(container: AppContainer) {
     val vm: ModelsViewModel = viewModel(factory = remember(container) { ModelsVmFactory(container) })
     val ui by vm.state.collectAsState()
     val connection by container.connectionState.collectAsState()
-    LaunchedEffect(Unit) { vm.refresh() }
+    val connected = connection is ConnectionState.Connected
+    // Read when the screen opens and again whenever the connection comes back (which clears an old "unreachable").
+    LaunchedEffect(connected) { if (connected) vm.onConnected() else if (ui.isEmpty) vm.refresh() }
     ModelsContent(
         ui = ui,
         connection = connection,
@@ -79,36 +81,35 @@ internal fun ModelsContent(
     onConfirmUnload: () -> Unit,
     onDismissUnload: () -> Unit,
 ) {
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                stringResource(R.string.models_title),
+                Modifier.weight(1f),
+                style = MaterialTheme.typography.headlineMedium,
+            )
+            ConnectionChip(connection)
+        }
+        // Outside the list: a failure is always on screen, whatever the list is scrolled to.
+        ui.notice?.let { notice ->
+            Text(
+                stringResource(
+                    when (notice) {
+                        ModelsNotice.BUSY -> R.string.models_busy_error
+                        ModelsNotice.NETWORK -> R.string.models_network_error
+                        ModelsNotice.GENERIC -> R.string.models_generic_error
+                    },
+                ),
+                color = ErrorRed,
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp),
+            )
+        }
     LazyColumn(
         Modifier.fillMaxSize(),
         contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        item {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    stringResource(R.string.models_title),
-                    Modifier.weight(1f),
-                    style = MaterialTheme.typography.headlineMedium,
-                )
-                ConnectionChip(connection)
-            }
-        }
-        ui.notice?.let { notice ->
-            item {
-                Text(
-                    stringResource(
-                        when (notice) {
-                            ModelsNotice.BUSY -> R.string.models_busy_error
-                            ModelsNotice.NETWORK -> R.string.models_network_error
-                            ModelsNotice.GENERIC -> R.string.models_generic_error
-                        },
-                    ),
-                    color = ErrorRed,
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-            }
-        }
         if (ui.isEmpty) {
             item {
                 if (ui.refreshing) {
@@ -124,6 +125,7 @@ internal fun ModelsContent(
         group(R.string.models_group_loading, ui.loading, ui, onLoad, onUnload)
         group(R.string.models_group_ready, ui.ready, ui, onLoad, onUnload)
         group(R.string.models_group_available, ui.available, ui, onLoad, onUnload)
+    }
     }
     ui.pendingUnload?.let { pending ->
         AlertDialog(

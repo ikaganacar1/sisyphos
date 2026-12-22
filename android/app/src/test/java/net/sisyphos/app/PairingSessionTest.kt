@@ -92,4 +92,13 @@ class PairingSessionTest {
         // the session still works for new pairings after the failure
         assertTrue(withTimeout(2_000) { s.scope.coroutineContext[kotlinx.coroutines.Job]!!.isActive })
     }
+
+    @Test
+    fun aWipeThatKeepsFailingAtStartDoesNotCrashAndLeavesTheMark() {
+        flag.pending = true
+        val failing = session { error("disk") }
+        failing.recover() // must not throw out of the container's initializer
+        assertTrue(flag.pending)
+        assertTrue(failing.wipePending) // the container reads this: unpaired until a wipe has worked
+    }
 }

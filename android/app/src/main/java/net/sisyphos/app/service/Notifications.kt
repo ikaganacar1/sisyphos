@@ -21,13 +21,15 @@ import net.sisyphos.app.net.api.AlertLevel
 import net.sisyphos.app.net.api.EndpointKind
 import net.sisyphos.app.net.events.ConnectionState
 import net.sisyphos.app.net.events.RunErrorData
+import net.sisyphos.app.tools.ToolNotifier
 
 object Channels {
     const val CONNECTION = "connection"
     const val ALERTS = "alerts"
     const val ANSWERS = "answers"
+    const val TOOLS = "tools"
 
-    /** Creates the three channels (A13); safe to call on every start. */
+    /** Creates the four channels (A13); safe to call on every start. */
     fun create(context: Context) {
         val manager = context.getSystemService(NotificationManager::class.java)
         fun channel(id: String, name: Int, description: Int, importance: Int) {
@@ -38,6 +40,7 @@ object Channels {
         channel(CONNECTION, R.string.channel_connection, R.string.channel_connection_desc, IMPORTANCE_LOW)
         channel(ALERTS, R.string.channel_alerts, R.string.channel_alerts_desc, IMPORTANCE_HIGH)
         channel(ANSWERS, R.string.channel_answers, R.string.channel_answers_desc, IMPORTANCE_DEFAULT)
+        channel(TOOLS, R.string.channel_tools, R.string.channel_tools_desc, IMPORTANCE_HIGH)
     }
 }
 
@@ -47,6 +50,23 @@ interface NotificationPoster {
     fun answer(conversationId: String?, assistantMessageId: String, errorMessage: String?)
     fun alert(alert: ActiveAlert)
     fun cancelAlert(alertId: String)
+
+    /** Cancels every alert notification whose alert is not in [openIds] (a fresh snapshot, or none after an unpair). */
+    fun cancelAlertsExcept(openIds: Set<String>)
+
+    /** "Sisyphos telefonunda bir işlem yapmak istiyor": a proposal waits for the owner's answer. */
+    fun toolRequest(proposalId: String, conversationId: String, timeoutMs: Long)
+    fun cancelTool(proposalId: String)
+    fun cancelAllTools()
+}
+
+/** The [ToolNotifier] of the app: the coordinator's show/cancel become the poster's tool notification. */
+class AppToolNotifier(private val poster: NotificationPoster) : ToolNotifier {
+    override fun show(proposalId: String, conversationId: String, timeoutMs: Long) =
+        poster.toolRequest(proposalId, conversationId, timeoutMs)
+
+    override fun cancel(proposalId: String) = poster.cancelTool(proposalId)
+    override fun cancelAll() = poster.cancelAllTools()
 }
 
 /**
@@ -64,6 +84,8 @@ class AppNotifier(
     }
 
     override fun onAlertResolved(alertId: String) = poster.cancelAlert(alertId)
+
+    override fun onAlertsSnapshot(openIds: Set<String>) = poster.cancelAlertsExcept(openIds)
 
     override fun onRunFinished(conversationId: String?, assistantMessageId: String, error: RunErrorData?) {
         if (error?.code == "cancelled") return
@@ -108,6 +130,43 @@ class AndroidNotificationPoster(private val context: Context) : NotificationPost
     }
 
     override fun cancelAlert(alertId: String) = manager.cancel(alertNotificationId(alertId))
+
+    override fun cancelAlertsExcept(openIds: Set<String>) {
+        val keep = openIds.map(::alertNotificationId).toSet()
+        for (active in manager.activeNotifications) {
+            if (active.notification.channelId == Channels.ALERTS && active.id !in keep) manager.cancel(active.id)
+        }
+    }
+
+    override fun toolRequest(proposalId: String, conversationId: String, timeoutMs: Long) {
+        val public = NotificationCompat.Builder(context, Channels.TOOLS)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle(context.getString(R.string.notification_tool_public))
+            .build()
+        val notification = NotificationCompat.Builder(context, Channels.TOOLS)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle(context.getString(R.string.notification_tool_title))
+            .setContentText(context.getString(R.string.notification_tool_text))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(public)
+            .setAutoCancel(true)
+            .setTimeoutAfter(timeoutMs.coerceAtLeast(1)) // the window is the card's lifetime
+            .setOnlyAlertOnce(true) // onBackground() posts the same card again: no new sound each time
+            .setContentIntent(openApp(context, conversationId))
+            .build()
+        post(toolNotificationId(proposalId), notification)
+    }
+
+    override fun cancelTool(proposalId: String) = manager.cancel(toolNotificationId(proposalId))
+
+    override fun cancelAllTools() {
+        for (active in manager.activeNotifications) {
+            if (active.notification.channelId == Channels.TOOLS) manager.cancel(active.id)
+        }
+    }
+
+    private fun toolNotificationId(proposalId: String) = "tool:$proposalId".hashCode()
 
     private fun post(id: Int, notification: Notification) {
         val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==

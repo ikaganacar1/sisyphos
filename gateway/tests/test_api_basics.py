@@ -327,3 +327,17 @@ def test_store_is_closed_when_startup_fails(settings, fake, monkeypatch):
         with TestClient(app):
             pass
     assert closed == [True]
+
+
+def test_housekeeping_purges_deleted_conversations_after_24_hours(client, device, ctx):
+    from datetime import datetime, timedelta, timezone
+    from sisyphos_gateway.api import purge_deleted_conversations
+    from sisyphos_gateway.store import iso
+    conversation = ctx.store.create_conversation()
+    ctx.store.add_message(conversation["id"], "user", "gizli")
+    ctx.store.delete_conversation(conversation["id"])
+    assert purge_deleted_conversations(ctx.store) == 0  # deleted just now
+    old = iso(datetime.now(timezone.utc) - timedelta(hours=25))
+    ctx.store._exec("UPDATE conversations SET deleted_at = ? WHERE id = ?", (old, conversation["id"]))
+    assert purge_deleted_conversations(ctx.store) == 1
+    assert [m["text"] for m in ctx.store.list_messages(conversation["id"])] == [""]

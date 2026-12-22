@@ -9,6 +9,7 @@ data class StageLabels(
     val searching: String,
     val reading: String,
     val generating: String,
+    val waitingTool: String = "",
 )
 
 /** What the phone knows about a live run: `run.status` plus the model's own loading progress. */
@@ -28,6 +29,7 @@ data class RunStatus(
         RunStage.SEARCHING -> serverSentence(labels.searching)
         RunStage.READING -> serverSentence(labels.reading)
         RunStage.GENERATING -> labels.generating
+        RunStage.WAITING_TOOL -> serverSentence(labels.waitingTool)
         else -> ""
     }
 

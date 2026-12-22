@@ -37,6 +37,10 @@ class ModelGate:
             self._model = None
         self._wake()
 
+    def free_for(self, model: str) -> bool:
+        """Whether `slot(model)` would be granted at once, without waiting."""
+        return not self._waiters and self._can_enter(model)
+
     @property
     def busy_model(self) -> str | None:
         """The model runs are using right now, or None when the gate is idle."""
@@ -44,7 +48,7 @@ class ModelGate:
 
     @asynccontextmanager
     async def slot(self, model: str):
-        if not self._waiters and self._can_enter(model):
+        if self.free_for(model):
             self._admit(model)
         else:
             future = asyncio.get_running_loop().create_future()

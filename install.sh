@@ -37,13 +37,15 @@ if [[ -n "$listeners" ]] && { (( ! bridge_running )) || [[ "$listeners" != 10.10
 fi
 
 stage="$(mktemp -d)"
+created=0   # this run began installing: every path in the list above did not exist before
 changed=0
 committed=0
 bridge_stopped=0
 finish() {
     local result=$?
+    trap '' INT TERM HUP  # nothing may interrupt the restore below
     if (( changed && ! committed )); then
-        echo "Cutover failed. Restoring llama.service." >&2
+        echo "Cutover failed. Restoring llama.service." >&2 || true  # a dead terminal must not stop the restore
         systemctl disable --now llama-swap-admin.service llama-swap.service || true
         if [[ "$old_enabled" == enabled ]]; then
             systemctl enable llama.service || true
@@ -54,12 +56,21 @@ finish() {
     if (( bridge_stopped && ! committed )); then
         systemctl start "$bridge_socket" || true
     fi
+    if (( created && ! changed && result != 0 )); then
+        # A failure before the cutover: remove what this run installed, so the script can run again.
+        echo "Failed before the cutover. Removing the files this run installed so that it can be run again." >&2 || true
+        rm -rf -- /usr/local/bin/llama-swap /etc/llama-swap /opt/llama-swap-admin \
+            /etc/systemd/system/llama-swap.service /etc/systemd/system/llama-swap-admin.service \
+            /etc/polkit-1/rules.d/49-llama-swap-admin.rules
+        systemctl daemon-reload || true
+    fi
     rm -r -- "$stage"
     exit "$result"
 }
 trap finish EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+trap 'exit 129' HUP  # a dropped terminal ends the run through finish
 
 mkdir -p -m 700 "/var/backups/llama-swap"
 backup="$(mktemp -d "/var/backups/llama-swap/$(date +%Y%m%d-%H%M%S)-XXXXXX")"
@@ -115,6 +126,7 @@ PY
 if ! getent passwd llama-swap-admin >/dev/null; then
     useradd --system --user-group --home-dir /nonexistent --shell /usr/sbin/nologin llama-swap-admin
 fi
+created=1
 install -m 0755 "$stage/llama-swap" /usr/local/bin/llama-swap
 install -d -g llama-swap-admin -m 2770 /etc/llama-swap /etc/llama-swap/backups
 install -g llama-swap-admin -m 0640 "$stage/config.yaml" /etc/llama-swap/config.yaml

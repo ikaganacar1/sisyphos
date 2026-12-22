@@ -3,12 +3,15 @@
 (() => {
   const form = $("chat-form"), input = $("chat-input"), selector = $("chat-model");
   const transcript = $("chat-transcript"), notice = $("chat-error"), sidebar = $("chat-sidebar");
-  const storageKey = "sisyphos-chat-history-v1";
+  // One storage key per conversation, so two tabs never overwrite each other's lists.
+  const legacyKey = "sisyphos-chat-history-v1";
+  const threadPrefix = "sisyphos-chat-v2-t-", gonePrefix = "sisyphos-chat-v2-gone-";
+  const activeKey = "sisyphos-chat-v2-active";
+  const goneDays = 30;
   const fileLimit = 128 * 1024;
   const textExtensions = /\.(txt|md|csv|json|ya?ml|ini|log|py|js|ts|html|css|c|cpp|sh|xml)$/i;
   const threads = new Map();
   let activeId = "", selected = "", request, edit, attachments = [];
-  let warnedAboutStorage = false;
 
   const markdown = window.markdownit?.({html: false, linkify: false, breaks: true});
   if (markdown) {
@@ -51,38 +54,151 @@
     return thread;
   }
 
-  try {
-    const saved = JSON.parse(localStorage.getItem(storageKey) || "null");
-    if (saved && Array.isArray(saved.threads)) {
-      for (const thread of saved.threads) {
-        if (thread && typeof thread.id === "string" && typeof thread.model === "string"
-            && typeof thread.title === "string" && Array.isArray(thread.messages)) {
-          threads.set(thread.id, {...thread, messages: cleanMessages(thread.messages, thread.model)});
-        }
-      }
-      activeId = threads.has(saved.activeId) ? saved.activeId : "";
-      selected = threads.get(activeId)?.model || "";
-    } else {
-      const old = JSON.parse(sessionStorage.getItem("sisyphos-chat-session") || "{}");
-      for (const [model, messages] of old.threads || []) {
-        if (typeof model !== "string" || !Array.isArray(messages) || !messages.length) continue;
-        const thread = createThread(model, messages[0]?.content?.slice(0, 54) || model, cleanMessages(messages, model));
-        if (old.model === model) { activeId = thread.id; selected = model; }
-      }
-      if (threads.size && persist()) sessionStorage.removeItem("sisyphos-chat-session");
-    }
-  } catch { /* A new conversation can be started if browser storage is unavailable. */ }
+  function validThread(thread) {
+    return thread && typeof thread.id === "string" && typeof thread.model === "string"
+      && typeof thread.title === "string" && Array.isArray(thread.messages);
+  }
 
-  function persist() {
+  function stamp(thread) { return Number.isFinite(thread.saved) ? thread.saved : thread.updated || 0; }
+
+  function storedThread(id) {
     try {
-      localStorage.setItem(storageKey, JSON.stringify({activeId, threads: [...threads.values()]}));
+      const thread = JSON.parse(localStorage.getItem(threadPrefix + id) || "null");
+      return validThread(thread) && thread.id === id
+        ? {...thread, messages: cleanMessages(thread.messages, thread.model)} : null;
+    } catch { return null; }
+  }
+
+  function isGone(id) {
+    try { return localStorage.getItem(gonePrefix + id) !== null; } catch { return false; }
+  }
+
+  function sameMessage(a, b) { return a.role === b.role && a.content === b.content; }
+
+  // Another tab saved this conversation after us. Nothing we hold may be lost, and its title and model win.
+  // Returns true when our messages still have to be written.
+  function mergeStored(thread, stored) {
+    const mine = thread.messages, theirs = stored.messages;
+    let common = 0;
+    while (common < mine.length && common < theirs.length && sameMessage(mine[common], theirs[common])) common++;
+    const writeMine = common === theirs.length && mine.length > theirs.length;
+    if (common === mine.length || common === theirs.length) {
+      // One history contains the other: keep the longer one.
+      Object.assign(thread, stored, {messages: writeMine ? mine : theirs});
+      if (thread.id === activeId) selected = thread.model;
+      return writeMine;
+    }
+    // The histories really diverged: the finished answer becomes its own conversation.
+    const branch = createThread(thread.model, branchTitle(stored.title), mine);
+    persistThread(branch);
+    Object.assign(thread, stored);
+    activeId = branch.id;
+    selected = branch.model;
+    tell("“" + stored.title + "” sohbeti başka bir sekmede de değişmişti. Biten yanıt “" + branch.title
+      + "” adlı ayrı bir sohbet olarak kaydedildi.");
+    return false;
+  }
+
+  // Writes one conversation. Another tab's newer copy is merged in, a deleted one stays deleted.
+  function persistThread(thread) {
+    if (isGone(thread.id)) { forget(thread.id); return true; }
+    const stored = storedThread(thread.id);
+    if (stored && stamp(stored) > stamp(thread)) {
+      if (!mergeStored(thread, stored)) return true;
+      thread.saved = stamp(stored);
+    }
+    thread.saved = Math.max(Date.now(), stamp(thread) + 1);
+    try {
+      localStorage.setItem(threadPrefix + thread.id, JSON.stringify(thread));
       return true;
     } catch {
-      if (!warnedAboutStorage) tell("Tarayıcı depolaması dolu. Sohbeti JSON olarak dışa aktarabilirsin.");
-      warnedAboutStorage = true;
+      tell("Tarayıcı depolaması dolu, sohbet kaydedilemedi. Sohbeti JSON olarak dışa aktarabilirsin.");
       return false;
     }
   }
+
+  function forget(id) {
+    threads.delete(id);
+    if (activeId === id) activeId = "";
+  }
+
+  function deleteThread(id) {
+    forget(id);
+    try {
+      localStorage.removeItem(threadPrefix + id);
+      localStorage.setItem(gonePrefix + id, String(Date.now()));
+    } catch { /* Without storage there is nothing to delete. */ }
+  }
+
+  function rememberActive() {
+    try {
+      sessionStorage.setItem(activeKey, activeId);
+      localStorage.setItem(activeKey, activeId);
+    } catch { /* The conversation list still works without it. */ }
+  }
+
+  // Moves the old single key one conversation at a time, smallest first, shrinking it as it goes.
+  // At every step each conversation is in the old key, the new key or both, so a crash or a full
+  // storage loses nothing and the next run carries on.
+  function migrateLegacy() {
+    try {
+      const old = JSON.parse(localStorage.getItem(legacyKey) || "null");
+      if (!old || !Array.isArray(old.threads)) return {threads: [], active: ""};
+      const all = old.threads.filter(validThread);
+      let remaining = all;
+      for (const thread of [...all].sort((a, b) => JSON.stringify(a).length - JSON.stringify(b).length)) {
+        if (!storedThread(thread.id) && !isGone(thread.id)) {
+          localStorage.setItem(threadPrefix + thread.id, JSON.stringify({...thread, saved: thread.updated || 0}));
+        }
+        remaining = remaining.filter((item) => item !== thread);
+        if (remaining.length) localStorage.setItem(legacyKey, JSON.stringify({...old, threads: remaining}));
+        else localStorage.removeItem(legacyKey);
+      }
+      return {threads: all, active: typeof old.activeId === "string" ? old.activeId : ""};
+    } catch {
+      let all = [];
+      try { all = JSON.parse(localStorage.getItem(legacyKey) || "{}").threads.filter(validThread); } catch { /* none */ }
+      return {threads: all, active: ""};
+    }
+  }
+
+  function loadThreads() {
+    const {threads: legacy, active: legacyActive} = migrateLegacy();
+    try {
+      const limit = Date.now() - goneDays * 86400000;
+      for (const key of Object.keys(localStorage)) {
+        if (key.startsWith(gonePrefix) && Number(localStorage.getItem(key)) < limit) localStorage.removeItem(key);
+      }
+      for (const key of Object.keys(localStorage)) {
+        if (!key.startsWith(threadPrefix)) continue;
+        const id = key.slice(threadPrefix.length), thread = storedThread(id);
+        if (thread && !isGone(id)) threads.set(id, thread);
+      }
+    } catch { /* A new conversation can be started if browser storage is unavailable. */ }
+    for (const thread of legacy) {
+      if (!threads.has(thread.id) && !isGone(thread.id)) {
+        threads.set(thread.id, {...thread, messages: cleanMessages(thread.messages, thread.model)});
+      }
+    }
+    let wanted = "";
+    try { wanted = sessionStorage.getItem(activeKey) || localStorage.getItem(activeKey) || legacyActive; } catch { /* no storage */ }
+    activeId = threads.has(wanted) ? wanted : "";
+    selected = threads.get(activeId)?.model || "";
+    if (!threads.size) {
+      try {
+        const old = JSON.parse(sessionStorage.getItem("sisyphos-chat-session") || "{}");
+        for (const [model, messages] of old.threads || []) {
+          if (typeof model !== "string" || !Array.isArray(messages) || !messages.length) continue;
+          const thread = createThread(model, messages[0]?.content?.slice(0, 54) || model, cleanMessages(messages, model));
+          if (old.model === model) { activeId = thread.id; selected = model; }
+        }
+        if ([...threads.values()].map(persistThread).every(Boolean) && threads.size) {
+          sessionStorage.removeItem("sisyphos-chat-session");
+        }
+      } catch { /* Nothing to carry over. */ }
+    }
+  }
+  loadThreads();
 
   function thread() { return threads.get(activeId); }
   function messages() { return thread()?.messages || []; }
@@ -240,7 +356,7 @@
     attachments = [];
     input.value = "";
     error("");
-    persist();
+    rememberActive();
     refreshModels();
   }
 
@@ -277,6 +393,12 @@
         : (user.content || user.files[0].name).replace(/\s+/g, " ").slice(0, 56), base)
       : prior;
     activeId = target.id;
+    // Keep the question even if the tab closes before the answer is done.
+    target.messages = [...base, user];
+    target.updated = Date.now();
+    target.model = selected;
+    persistThread(target);
+    rememberActive();
     const answer = {role: "assistant", model: selected, content: "", reasoning: ""};
     const controller = new AbortController();
     request = controller;
@@ -335,8 +457,11 @@
         append();
       } else {
         if (target.id !== priorId) {
-          threads.delete(target.id);
+          deleteThread(target.id);
           activeId = priorId;
+        } else {
+          target.messages = base;
+          persistThread(target);
         }
         edit = oldEdit;
         if (!input.value) input.value = user.content;
@@ -345,7 +470,8 @@
       if (!controller.signal.aborted) error(failure.message);
     } finally {
       request = undefined;
-      persist();
+      if (threads.has(target.id)) persistThread(target);
+      rememberActive();
       refreshModels();
       if (controller.signal.aborted) status("Yanıt durduruldu");
       if (!input.disabled && !$("page-chat").hidden) input.focus({preventScroll: true});
@@ -378,8 +504,7 @@
 
   selector.onchange = () => {
     selected = selector.value;
-    if (thread()) thread().model = selected;
-    persist();
+    if (thread()) { thread().model = selected; persistThread(thread()); }
     refreshModels();
   };
   input.oninput = actions;
@@ -400,11 +525,11 @@
   $("chat-rename").onclick = () => {
     if (request || !thread()) return;
     const value = prompt("Sohbet adı", thread().title)?.trim();
-    if (value) { thread().title = value.slice(0, 96); persist(); render(); }
+    if (value) { thread().title = value.slice(0, 96); persistThread(thread()); render(); }
   };
   $("chat-clear").onclick = () => {
     if (!request && thread() && confirm(thread().title + " sohbeti silinsin mi?")) {
-      threads.delete(activeId);
+      deleteThread(activeId);
       selectThread("");
     }
   };
@@ -432,6 +557,7 @@
       if (!entry || entry.version !== 1 || typeof entry.title !== "string" || typeof entry.model !== "string"
           || !Array.isArray(entry.messages)) throw new Error("Geçerli bir Sisyphos sohbet JSON’u seç.");
       const imported = createThread(entry.model, entry.title.slice(0, 96), cleanMessages(entry.messages, entry.model));
+      persistThread(imported);
       selectThread(imported.id);
       tell("Sohbet içe aktarıldı.");
     } catch (failure) { error(failure.message); }
@@ -447,6 +573,19 @@
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
   if (matchMedia("(max-width: 690px)").matches) sidebar.open = false;
+  // Follow what another tab saves or deletes.
+  window.addEventListener("storage", (event) => {
+    const key = event.key || "";
+    if (key.startsWith(gonePrefix) && event.newValue !== null) {
+      const id = key.slice(gonePrefix.length);
+      if (!request || id !== activeId) forget(id);
+    } else if (key.startsWith(threadPrefix) && event.newValue !== null) {
+      const stored = storedThread(key.slice(threadPrefix.length)), current = stored && threads.get(stored.id);
+      if (!stored || isGone(stored.id) || (current && (stamp(current) >= stamp(stored) || (request && stored.id === activeId)))) return;
+      threads.set(stored.id, stored);
+    } else return;
+    if (request) renderSidebar(); else render();
+  });
   window.addEventListener("models-changed", refreshModels);
   window.addEventListener("model-status-changed", refreshModels);
   window.addEventListener("chat-model", (event) => {

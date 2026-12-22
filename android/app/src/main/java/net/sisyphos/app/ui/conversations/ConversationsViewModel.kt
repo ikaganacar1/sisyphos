@@ -32,6 +32,12 @@ interface ConversationsBackend {
     fun lastMessages(): Flow<List<LastMessage>>
     fun activeRuns(): Flow<List<RunEntity>>
     suspend fun refresh()
+
+    /** The next older page, if there is one. */
+    suspend fun loadMore()
+
+    /** The cursor of the next older page, null when the list is complete: the loader asks again while it moves. */
+    val nextCursor: Flow<String?>
     suspend fun rename(id: String, title: String)
     suspend fun delete(id: String)
 }
@@ -44,6 +50,8 @@ class RepositoryConversationsBackend(
     override fun lastMessages() = db.messages().observeLastMessages()
     override fun activeRuns() = db.runs().observeActive()
     override suspend fun refresh() = repository.refresh()
+    override suspend fun loadMore() = repository.loadMore()
+    override val nextCursor: Flow<String?> = repository.nextCursor
     override suspend fun rename(id: String, title: String) = repository.rename(id, title)
     override suspend fun delete(id: String) = repository.delete(id)
 }
@@ -78,6 +86,9 @@ data class ConversationsUiState(
     val refreshing: Boolean = false,
     /** True once the first list has arrived from Room (an empty list then really is empty). */
     val loaded: Boolean = false,
+    /** Where the next older page starts; null when there is none. */
+    val cursor: String? = null,
+    val loadingMore: Boolean = false,
 )
 
 enum class ListError { REFRESH, RENAME, DELETE }
@@ -90,6 +101,7 @@ class ConversationsViewModel(
     private val query = MutableStateFlow("")
     private val searching = MutableStateFlow(false)
     private val refreshing = MutableStateFlow(false)
+    private val loadingMore = MutableStateFlow(false)
     private val errors = Channel<ListError>(Channel.BUFFERED)
 
     /** One-shot failures for a snackbar. */
@@ -99,8 +111,8 @@ class ConversationsViewModel(
         buildRows(c, m, r)
     }
 
-    val state: StateFlow<ConversationsUiState> = combine(data, query, searching, refreshing) { rows, q, s, r ->
-        ConversationsUiState(filter(rows, q), q, s, r, loaded = true)
+    val state: StateFlow<ConversationsUiState> = combine(data, query, searching, refreshing, combine(backend.nextCursor, loadingMore) { c, l -> c to l }) { rows, q, s, r, (c, l) ->
+        ConversationsUiState(filter(rows, q), q, s, r, loaded = true, cursor = c, loadingMore = l)
     }.stateIn(viewModelScope, SharingStarted.Eagerly, ConversationsUiState())
 
     init {
@@ -118,6 +130,22 @@ class ConversationsViewModel(
                 errors.send(ListError.REFRESH)
             } finally {
                 refreshing.value = false
+            }
+        }
+    }
+
+    /** Called near the end of the list; one page at a time. A failure stays quiet: the next scroll asks again. */
+    fun loadMore() {
+        if (!loadingMore.compareAndSet(false, true)) return
+        viewModelScope.launch {
+            try {
+                backend.loadMore()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // the pull-to-refresh and the next scroll are the retries
+            } finally {
+                loadingMore.value = false
             }
         }
     }

@@ -20,6 +20,8 @@ class Settings:
     busy_retry_seconds: float = 5.0
     busy_retry_limit: int = 12
     searxng_url: str | None = None
+    tool_auto_seconds: float = 30.0  # how long the gateway waits for an auto tool (T6); not read from the environment
+    tool_ask_seconds: float = 180.0  # ... and for one the user must approve
 
     @property
     def db_path(self) -> Path:

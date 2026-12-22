@@ -48,6 +48,12 @@ data class MessageEntity(
     @ColumnInfo(name = "client_msg_id") val clientMsgId: String? = null,
     /** The `web` flag of an outgoing message, kept for the retry. */
     val web: Boolean = false,
+    /** The `tools` flag of an outgoing message, kept for the retry. */
+    val tools: Boolean = false,
+    /** The text came from another app or was pasted: it counts as untrusted for the tools taint (kept for the retry). */
+    val external: Boolean = false,
+    /** The gateway says this message may carry untrusted text (web, an upload, shared or pasted text); not [external]. */
+    val tainted: Boolean = false,
     /** `stop`, `length`, ... from `run.done`; the app says so when the answer was cut at the token limit. */
     @ColumnInfo(name = "finish_reason") val finishReason: String? = null,
 )
@@ -77,3 +83,56 @@ data class SyncEntity(
         const val SINGLETON_ID = 1
     }
 }
+
+/** One proposal and what became of it (spec §11.3). Written in the same transaction as the event's last_seq. */
+@Entity(tableName = "tool_journal", indices = [Index(value = ["conversation_id"]), Index(value = ["state"])])
+data class JournalEntity(
+    @PrimaryKey @ColumnInfo(name = "proposal_id") val proposalId: String,
+    @ColumnInfo(name = "run_id") val runId: String,
+    @ColumnInfo(name = "conversation_id") val conversationId: String,
+    @ColumnInfo(name = "assistant_message_id") val assistantMessageId: String,
+    val tool: String,
+    @ColumnInfo(name = "args_json") val argsJson: String,
+    /** The phone's own risk class of the tool; "" for a tool this phone does not know. */
+    val risk: String,
+    val reason: String,
+    @ColumnInfo(name = "forced_ask") val forcedAsk: Boolean,
+    /** auto | ask | deny, once decided. */
+    val decision: String? = null,
+    val state: String,
+    /** What the gateway is told: ok | denied | failed | unsupported. */
+    @ColumnInfo(name = "report_status") val reportStatus: String? = null,
+    /** The bounded result, kept only until it is reported. */
+    @ColumnInfo(name = "result_json") val resultJson: String? = null,
+    val reported: Boolean = false,
+    @ColumnInfo(name = "received_at") val receivedAt: Long,
+    @ColumnInfo(name = "deadline_at") val deadlineAt: Long,
+    @ColumnInfo(name = "updated_at") val updatedAt: Long,
+)
+
+/** A conversation whose whole history this phone has seen (plan P4a T19). Its own table: upserts cannot reset it. */
+@Entity(tableName = "history_marks")
+data class HistoryMarkEntity(@PrimaryKey @ColumnInfo(name = "conversation_id") val conversationId: String)
+
+/**
+ * One receipt per proposal, for the hourly quota only. Its own table, so "Geçmişi sil" (which clears the journal's
+ * finished rows) cannot reset the count. Rows older than an hour are pruned.
+ */
+@Entity(tableName = "tool_quota")
+data class QuotaEntity(
+    @PrimaryKey @ColumnInfo(name = "proposal_id") val proposalId: String,
+    @ColumnInfo(name = "received_at") val receivedAt: Long,
+)
+
+/**
+ * What is typed and not sent yet, one row per conversation; [conversationId] `""` is the new chat that has no
+ * conversation yet. It outlives the screen, the process and a failed send, and goes with the pairing's wipe.
+ */
+@Entity(tableName = "drafts")
+data class DraftEntity(
+    @PrimaryKey @ColumnInfo(name = "conversation_id") val conversationId: String,
+    val text: String,
+    /** The text came from another app or was pasted (the tools taint), kept until the draft is gone. */
+    val external: Boolean,
+    @ColumnInfo(name = "updated_at") val updatedAt: Long,
+)

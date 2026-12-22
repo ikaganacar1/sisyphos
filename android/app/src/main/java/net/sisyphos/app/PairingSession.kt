@@ -1,6 +1,7 @@
 package net.sisyphos.app
 
 import android.content.SharedPreferences
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableJob
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -8,6 +9,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlin.coroutines.CoroutineContext
 
 /** A persisted "the local data of the old pairing still has to be wiped" mark; survives a process death. */
@@ -71,25 +73,54 @@ class PairingSession(
                 previous?.join()
                 closeNetwork()
                 old.join()
-                wipe()
-                flag.pending = false
+                try {
+                    wipe()
+                    flag.pending = false
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    // The mark stays set, so the next start's recover() finishes the wipe. An uncaught exception
+                    // here would reach the owner scope, which has no handler, and crash the app.
+                }
             } finally {
                 job = SupervisorJob()
             }
         }.also { closing = it }
     }
 
+    /** A wipe is owed (not run yet, or it failed): the data in Room may belong to an old pairing. */
+    val wipePending: Boolean get() = flag.pending
+
     /** Waits until a [close] in progress has finished. */
     suspend fun awaitIdle() {
         closing?.join()
     }
 
+    /**
+     * A new pairing starts here: waits for a [close] in progress, then redoes a wipe that failed (the mark is
+     * still set). Without this the mark would outlive the new pairing and the next start would delete it.
+     * A wipe that fails again throws, so the pairing is not completed on top of the old server's data.
+     */
+    suspend fun awaitCleanSlate() {
+        awaitIdle()
+        if (!flag.pending) return
+        withContext(io) {
+            wipe()
+            flag.pending = false
+        }
+    }
+
     /** At process start: finishes a wipe that was interrupted (the flag is still set), before anything reads Room. */
     fun recover() {
         if (!flag.pending) return
-        runBlocking(io) {
-            wipe()
-            flag.pending = false
+        try {
+            runBlocking(io) {
+                wipe()
+                flag.pending = false
+            }
+        } catch (_: Exception) {
+            // The mark stays set. The container has cleared the chain and the key already, so the app is unpaired
+            // and shows no data of the old pairing; the next pairing redoes the wipe first ([awaitCleanSlate]).
         }
     }
 }

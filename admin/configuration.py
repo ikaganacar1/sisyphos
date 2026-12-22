@@ -319,6 +319,13 @@ def mutate_config(text, action, payload):
     if source is not None and source not in models:
         raise ValueError("Klonlanacak model bulunamadı.")
 
+    if old and (action == "delete" or (action in {"model", "model_yaml"} and name and name != old)):
+        for alias, selector in (data.get("selectors") or {}).items():
+            if isinstance(selector, dict) and old in (selector.get("targets") or ()):
+                verb = "kaldırılamaz" if action == "delete" else "yeniden adlandırılamaz"
+                raise ValueError(f"“{old}” modeli “{alias}” seçicisinin hedefi olduğu için {verb}. "
+                                 "Önce seçiciyi YAML sekmesinde güncelleyin.")
+
     # Carry explicit group membership along with model IDs.
     groups = data.get("groups", {})
     if action == "delete":

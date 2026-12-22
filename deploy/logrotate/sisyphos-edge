@@ -1,5 +1,7 @@
 /var/log/sisyphos-edge/*.log {
     weekly
+    # logrotate runs once a day, so maxsize bounds a log to about 50 MB plus one day of growth, not to 50 MB exactly.
+    maxsize 50M
     rotate 8
     compress
     delaycompress

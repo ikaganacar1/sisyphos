@@ -12,7 +12,7 @@ import pytest
 from sisyphos_gateway.api import create_app
 from sisyphos_gateway.runs import answered_turns
 from sisyphos_gateway.errors import ApiError
-from sisyphos_gateway.store import Store
+from sisyphos_gateway.store import ALL_DEVICES, Store
 from tests.helpers import new_conversation, wait_run
 
 
@@ -165,7 +165,7 @@ def test_cancel_before_the_task_starts(client, device, ctx):
     run_id = client.portal.call(submit_and_cancel)
     assert wait_run(client, device["headers"], run_id)["state"] == "cancelled"
     assert ctx.runs.active_count == 0
-    assert [e["type"] for e in ctx.store.events_after(0)].count("run.error") == 1
+    assert [e["type"] for e in ctx.store.events_after(0, device_id=ALL_DEVICES)].count("run.error") == 1
 
 
 def test_unknown_attachment_is_rejected(client, device):
@@ -255,7 +255,7 @@ def test_history_after_success_then_failure_keeps_the_answered_turn(client, devi
 
 
 def run_deltas(ctx, run_id):
-    return "".join(e["data"]["text"] for e in ctx.store.events_after(0)
+    return "".join(e["data"]["text"] for e in ctx.store.events_after(0, device_id=ALL_DEVICES)
                    if e["type"] == "run.delta" and e["data"]["run_id"] == run_id)
 
 
@@ -299,7 +299,7 @@ def test_unknown_model_state_skips_the_loading_stage(client, device, fake, ctx):
     conversation = new_conversation(client, headers)
     run = wait_run(client, headers, send(client, headers, conversation["id"], model="qwen3.8-27b").json()["run_id"])
     assert run["state"] == "done"
-    stages = [e["data"]["stage"] for e in ctx.store.events_after(0) if e["type"] == "run.status"]
+    stages = [e["data"]["stage"] for e in ctx.store.events_after(0, device_id=ALL_DEVICES) if e["type"] == "run.status"]
     assert "loading_model" not in stages
 
 
@@ -415,7 +415,7 @@ IDS = {"run_id", "user_message_id", "assistant_message_id"}
 
 
 def events_of(ctx, *types):
-    return [e for e in ctx.store.events_after(0) if e["type"] in types]
+    return [e for e in ctx.store.events_after(0, device_id=ALL_DEVICES) if e["type"] in types]
 
 
 class FailingSearch:
@@ -642,7 +642,7 @@ def test_persisted_text_equals_published_deltas_at_every_flush(client, device, c
         if event["type"] == "run.delta":
             data = event["data"]
             stored = ctx.store.get_message(data["assistant_message_id"])["text"]
-            logged = "".join(e["data"]["text"] for e in ctx.store.events_after(0)
+            logged = "".join(e["data"]["text"] for e in ctx.store.events_after(0, device_id=ALL_DEVICES)
                              if e["type"] == "run.delta" and e["data"]["run_id"] == data["run_id"])
             samples.append((stored, logged))
         return original(event)

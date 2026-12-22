@@ -37,6 +37,28 @@ class ServiceAndNotifierTest {
         override fun cancelAlert(alertId: String) {
             cancelled += alertId
         }
+
+        val keptAlerts = mutableListOf<Set<String>>()
+        override fun cancelAlertsExcept(openIds: Set<String>) {
+            keptAlerts += openIds
+        }
+
+        val toolRequests = mutableListOf<Pair<String, String>>()
+        val toolTimeouts = mutableListOf<Long>()
+        val toolCancelled = mutableListOf<String>()
+        var allToolsCancelled = 0
+        override fun toolRequest(proposalId: String, conversationId: String, timeoutMs: Long) {
+            toolRequests += proposalId to conversationId
+            toolTimeouts += timeoutMs
+        }
+
+        override fun cancelAllTools() {
+            allToolsCancelled++
+        }
+
+        override fun cancelTool(proposalId: String) {
+            toolCancelled += proposalId
+        }
     }
 
     private fun notifier(
@@ -78,5 +100,25 @@ class ServiceAndNotifierTest {
         assertEquals(1, poster.alerts.size)
         notifier(poster, alerts = false).onAlertResolved("a1")
         assertEquals(listOf("a1"), poster.cancelled)
+    }
+
+    @Test
+    fun theToolNotifierPostsAndCancels() {
+        val poster = FakePoster()
+        val notifier = AppToolNotifier(poster)
+        notifier.show("p1", "c1", 25_000L)
+        notifier.cancel("p1")
+        notifier.cancelAll()
+        assertEquals(listOf(25_000L), poster.toolTimeouts)
+        assertEquals(1, poster.allToolsCancelled)
+        assertEquals(listOf("p1" to "c1"), poster.toolRequests)
+        assertEquals(listOf("p1"), poster.toolCancelled)
+    }
+
+    @Test
+    fun aSnapshotKeepsOnlyTheNotificationsOfOpenAlerts() {
+        val poster = FakePoster()
+        notifier(poster).onAlertsSnapshot(setOf("a1", "a2"))
+        assertEquals(listOf(setOf("a1", "a2")), poster.keptAlerts)
     }
 }

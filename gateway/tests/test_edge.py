@@ -1,6 +1,7 @@
 """The edge in front of the gateway: mTLS, identity headers, WebSocket, body limits (spec §3, §4.3, §12)."""
 
 import json
+import shlex
 import shutil
 import socket
 import ssl
@@ -218,3 +219,85 @@ def test_a_dead_gateway_gives_a_json_502(stack):
         assert response.status_code == 502 and response.json()["error"]["code"] == "http_error"
     finally:
         subprocess.run([*nginx, "-s", "quit"], check=False)
+
+
+def test_requests_without_a_verified_certificate_log_a_short_line_and_verified_ones_the_full_line(stack):
+    log = stack["root"] / "edge-log" / "access.log"
+    long_path = "/api/v1/" + "p" * 7000
+    with client(stack) as plain:  # no certificate: nginx answers 400 itself
+        assert plain.get(long_path).status_code == 400
+    with client(stack, stack["phone"]) as phone:
+        phone.get("/api/v1/hello?marker=verified-full-line")
+    wait(lambda: "verified-full-line" in log.read_text())
+    lines = log.read_text().splitlines()
+    rejected = [line for line in lines if "verify=NONE" in line or "verify=FAILED" in line]
+    assert rejected and all(len(line) < 200 for line in rejected)
+    assert not any("pppp" in line for line in lines if "verify=SUCCESS" not in line)
+    assert not any('"GET' in line for line in rejected)  # no request line without a verified certificate
+    full = [line for line in lines if "verified-full-line" in line]
+    assert len(full) == 1 and '"GET /api/v1/hello?marker=verified-full-line HTTP/1.1" 200' in full[0]
+    assert "verify=SUCCESS" in full[0]
+    assert all("pppp" not in line for line in lines)
+
+
+def test_the_error_log_does_not_carry_the_request_line_of_an_unverified_client(stack):
+    with client(stack) as plain:
+        plain.get("/api/v1/" + "q" * 7000)
+    errors = (stack["root"] / "edge-log" / "error.log").read_text()
+    assert "qqqq" not in errors
+
+
+def test_the_installer_probe_command_gets_http_400_from_a_live_edge(stack):
+    # the exact curl arguments of install-gateway.sh's probe_edge
+    result = subprocess.run(["curl", "-sk", "-o", "/dev/null", "-w", "%{http_code}", "--connect-timeout", "2",
+                             "--max-time", "5", stack["url"] + "/"], capture_output=True, text=True)
+    assert result.stdout == "400"
+
+
+def run_installer_probe(stack, call: str, **variables) -> subprocess.CompletedProcess:
+    """Source the real install-gateway.sh and run `call` against the scratch stack with the real curl."""
+    script = Path(__file__).resolve().parents[2] / "deploy" / "install-gateway.sh"
+    settings = " ".join(f"{name}={shlex.quote(value)};" for name, value in variables.items())
+    program = (f"source {shlex.quote(str(script))}; SOCKET={shlex.quote(str(stack['root'] / 'run' / 'gateway.sock'))}; "
+               f"EDGE_URL={shlex.quote(stack['url'] + '/')}; PROBE_SECONDS=2; PROBE_SLEEP=0; {settings} "
+               "systemctl() { return 0; }\n" + call)
+    return subprocess.run(["bash", "-c", program], capture_output=True, text=True, cwd="/", timeout=30)
+
+
+def test_the_installer_probes_accept_the_real_gateway_and_the_real_edge(stack):
+    assert run_installer_probe(stack, "gateway_answers").returncode == 0
+    assert run_installer_probe(stack, "probe_edge").returncode == 0
+
+
+def test_the_installer_probes_refuse_a_gateway_that_answers_500_and_a_dead_socket(stack, tmp_path):
+    sock = tmp_path / "broken.sock"
+    import socketserver
+    from http.server import BaseHTTPRequestHandler
+
+    class Broken(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(500)
+            self.send_header("Content-Length", "2")
+            self.end_headers()
+            self.wfile.write(b"{}")
+
+        def log_message(self, *args):
+            pass
+
+        def address_string(self):
+            return "unix"
+
+    class Server(socketserver.UnixStreamServer):
+        def get_request(self):
+            request, _ = super().get_request()
+            return request, ("unix", 0)
+
+    server = Server(str(sock), Broken)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        assert run_installer_probe(stack, "gateway_answers", SOCKET=str(sock)).returncode != 0
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert run_installer_probe(stack, "gateway_answers", SOCKET=str(tmp_path / "none.sock")).returncode != 0

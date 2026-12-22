@@ -116,6 +116,10 @@ class DailyHistory:
             row = db.execute("SELECT value FROM daily_state WHERE key = 'activity_cursor'").fetchone()
             return row["value"] if row else 0
 
+    def reset_activity_cursor(self):
+        with closing(self.connect()) as db, db:
+            db.execute("DELETE FROM daily_state WHERE key = 'activity_cursor'")
+
     def save_activity(self, rows):
         with closing(self.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")

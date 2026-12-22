@@ -33,6 +33,7 @@ class Capabilities:
     default_vision: str | None
     vision: dict[str, bool]  # vision-capable model -> verified with a real photo on this server
     quick: dict[str, dict] = field(default_factory=dict)  # model -> extra payload keys for short, no-thinking calls
+    tools: dict[str, bool] = field(default_factory=dict)  # tool-capable model -> tool calls verified live (T16)
 
     def quick_options(self, name: str) -> dict:
         """Payload keys that make `name` answer briefly without thinking (a copy; {} for unknown models)."""
@@ -60,14 +61,22 @@ def load_capabilities(path: Path) -> Capabilities:
               for name, entry in entries.items() if entry and entry.get("vision")}
     quick = {name: _quick_options(name, entry["quick"])
              for name, entry in entries.items() if entry and "quick" in entry}
+    tools = {name: bool(entry.get("tools_verified", False))
+             for name, entry in entries.items() if entry and entry.get("tools")}
     return Capabilities(default_text=data["default_text"], default_vision=data.get("default_vision"), vision=vision,
-                        quick=quick)
+                        quick=quick, tools=tools)
 
 
 class ModelCatalog:
     def __init__(self, upstream, capabilities: Capabilities):
         self._upstream = upstream
         self.capabilities = capabilities
+
+    def supports_tools(self, name: str) -> bool:
+        return name in self.capabilities.tools
+
+    def supports_vision(self, name: str) -> bool:
+        return name in self.capabilities.vision
 
     async def list(self) -> list[dict]:
         models, states, loading = await asyncio.gather(
@@ -82,8 +91,10 @@ class ModelCatalog:
             items.append({
                 "name": name,
                 "backend": model["backend"],
-                "capabilities": {"text": True, "vision": name in self.capabilities.vision},
+                "capabilities": {"text": True, "vision": name in self.capabilities.vision,
+                                 "tools": name in self.capabilities.tools},
                 "verified": self.capabilities.vision.get(name, False),
+                "tools_verified": self.capabilities.tools.get(name, False),
                 "state": states.get(name, "unknown"),
                 "tuning_active": isinstance(tuning, dict) and bool(tuning),
                 "loading": {"stage": job["stage"], "elapsed_s": job["elapsed_s"]}
@@ -123,11 +134,15 @@ class ModelCatalog:
     async def exists(self, name: str) -> bool:
         return any(m["name"] == name and not m["embeddings"] for m in await self._upstream.config_models())
 
-    def choose(self, requested: str | None, has_image: bool) -> tuple[str, bool]:
-        """Model for a message, and whether it was switched to see an attached photo."""
+    def choose(self, requested: str | None, has_image: bool, history_image: bool = False) -> tuple[str, bool]:
+        """Model for a message, and whether it was switched to see a photo: one attached to the message, or one of
+        the last turns (`history_image`). Without a vision model only an attached photo is refused; an old one is
+        dropped."""
         model = requested or self.capabilities.default_text
-        if has_image and model not in self.capabilities.vision:
+        if (has_image or history_image) and model not in self.capabilities.vision:
             if not self.capabilities.default_vision:
+                if not has_image:
+                    return model, False
                 raise ApiError(422, "no_vision_model", "Fotoğrafları anlayabilen bir model tanımlı değil.")
             return self.capabilities.default_vision, True
         return model, False

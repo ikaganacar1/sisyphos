@@ -4,14 +4,15 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.IOException
 import kotlinx.serialization.SerializationException
+import kotlinx.serialization.json.JsonArray
 import net.sisyphos.app.net.api.ApiException
 import net.sisyphos.app.net.api.Endpoint
 import net.sisyphos.app.net.api.EndpointKind
@@ -30,6 +31,15 @@ sealed interface ConnectionState {
 
     /** The server rejected this device (4401, 4403 or a revoked REST call); the owner must pair again. */
     data object NeedsPairing : ConnectionState
+}
+
+/**
+ * Tells the client that a network became available. Registered only while the client runs ([EventsClient.start]
+ * to [EventsClient.stop]); the Android implementation is [net.sisyphos.app.service.ConnectivityWatcher].
+ */
+interface NetworkWatcher {
+    fun register(onAvailable: () -> Unit)
+    fun unregister()
 }
 
 /**
@@ -57,6 +67,12 @@ class EventsClient(
     private val beforeConnect: suspend () -> Unit = {},
     /** True when the stored device certificate has expired: every handshake would fail, only re-pairing helps. */
     private val certificateExpired: () -> Boolean = { false },
+    /** The tools this phone offers, announced in `hello.tools` (plan P4a T3). Empty: the P3 frame. */
+    private val tools: suspend () -> JsonArray = { JsonArray(emptyList()) },
+    /** Wakes a sleeping reconnect loop when a network comes up; null: only [start] wakes it. */
+    private val network: NetworkWatcher? = null,
+    /** A network callback wakes the loop at most this often, so a flapping network cannot cause a reconnect storm. */
+    private val networkWakeCooldownMs: Long = 5_000,
 ) {
     private val _expired = MutableStateFlow(false)
 
@@ -75,13 +91,57 @@ class EventsClient(
     @Volatile
     private var lastSeen: Long? = null
 
-    /** Starts the connection loop; does nothing when it already runs or the device must pair again. */
+    /** Wakes the backoff sleep of [loop]; conflated, and only ever sent while the loop sleeps. */
+    private val wake = Channel<Unit>(Channel.CONFLATED)
+
+    @Volatile
+    private var sleeping = false
+
+    @Volatile
+    private var lastNetworkWake = Long.MIN_VALUE / 2
+
+    /** A network came up while an attempt (or a connection) was running, so possibly on the network before it. */
+    @Volatile
+    private var networkChanged = false
+
+    @Volatile
+    private var sessionSignals: Channel<Signal>? = null
+
+    /** The offered tools changed (plan P4a T3): close the socket so the next hello announces them. */
+    fun refreshHello() {
+        sessionSignals?.trySend(Signal.Restart)
+    }
+
+    /**
+     * Starts the connection loop; when it already runs and sleeps before the next attempt, it is woken with a
+     * fresh backoff. Does nothing when the device must pair again.
+     */
     @Synchronized
     fun start() {
-        if (needsPairing || job?.isActive == true) return
+        if (needsPairing) return
+        if (job?.isActive == true) {
+            retryNow()
+            return
+        }
         backoff.reset()
         set(ConnectionState.Connecting)
         job = scope.launch { loop() }
+        network?.register(::onNetworkAvailable)
+    }
+
+    /** Ends the sleep before the next attempt, if the loop is in it; the backoff starts over. */
+    fun retryNow(): Boolean {
+        if (!sleeping) return false
+        wake.trySend(Unit)
+        return true
+    }
+
+    private fun onNetworkAvailable() {
+        val now = clock()
+        if (now - lastNetworkWake < networkWakeCooldownMs) return
+        // Not asleep: remember it. The running attempt may be stuck on the old network, and after its failure the
+        // loop would otherwise sleep up to 72 s with a working network.
+        if (retryNow()) lastNetworkWake = now else networkChanged = true
     }
 
     /** Closes the connection and stops reconnecting. A pending [ConnectionState.NeedsPairing] is kept. */
@@ -89,6 +149,7 @@ class EventsClient(
     fun stop() {
         job?.cancel()
         job = null
+        network?.unregister()
         set(ConnectionState.Offline(lastSeen))
     }
 
@@ -99,6 +160,7 @@ class EventsClient(
         _state.value = ConnectionState.NeedsPairing
         job?.cancel()
         job = null
+        network?.unregister()
     }
 
     /** Called after a new pairing (or an unpairing): the next [start] connects again. */
@@ -106,6 +168,7 @@ class EventsClient(
     fun acknowledgePairing() {
         job?.cancel()
         job = null
+        network?.unregister()
         needsPairing = false
         lastSeen = null
         _expired.value = false
@@ -118,6 +181,7 @@ class EventsClient(
 
     private suspend fun loop() {
         while (true) {
+            networkChanged = false
             val outcome = try {
                 connectOnce()
             } catch (e: CancellationException) {
@@ -136,9 +200,27 @@ class EventsClient(
                 Outcome.Now -> set(ConnectionState.Connecting)
                 Outcome.Retry -> {
                     set(ConnectionState.Offline(lastSeen))
-                    delay(backoff.next())
+                    sleepBeforeRetry()
                 }
             }
+        }
+    }
+
+    /** The backoff sleep; a wake-up ([retryNow]) cuts it short and starts the backoff over. */
+    private suspend fun sleepBeforeRetry() {
+        val now = clock()
+        if (networkChanged && now - lastNetworkWake >= networkWakeCooldownMs) {
+            lastNetworkWake = now
+            backoff.reset()
+            return
+        }
+        val delayMs = backoff.next()
+        wake.tryReceive() // a stale wake-up from before this sleep must not end it
+        sleeping = true
+        try {
+            if (withTimeoutOrNull(delayMs) { wake.receive() } != null) backoff.reset()
+        } finally {
+            sleeping = false
         }
     }
 
@@ -188,8 +270,9 @@ class EventsClient(
     private suspend fun session(endpoint: Endpoint, socket: WebSocket, signals: Channel<Signal>, seq: Long): Outcome {
         val connectedAt = clock()
         lastSeen = connectedAt
+        sessionSignals = signals
         selector.markSuccess(endpoint.kind)
-        socket.send(helloFrame(seq))
+        socket.send(helloFrame(seq, tools()))
         set(ConnectionState.Connected(endpoint.kind))
         try {
             sink.onConnected()
@@ -206,10 +289,15 @@ class EventsClient(
                     is Signal.Closed -> return closeOutcome(signal.code)
                     is Signal.Failure -> return Outcome.Retry
                     Signal.Opened -> Unit
+                    Signal.Restart -> {
+                        socket.close(1000, "hello")
+                        return Outcome.Now
+                    }
                 }
             }
             return Outcome.Retry
         } finally {
+            if (sessionSignals === signals) sessionSignals = null
             lastSeen = clock()
             if (clock() - connectedAt >= stableAfterMs) backoff.reset()
         }
@@ -234,8 +322,7 @@ class EventsClient(
             when (event) {
                 is ServerEvent.SyncReset -> sink.reset(event.data.latestSeq)
                 is ServerEvent.Unknown -> {
-                    // `tool.proposal` is reserved for P4 (A17); every unknown type is skipped but still
-                    // advances last_seq through the sink.
+                    // Every unknown type is skipped but still advances last_seq through the sink.
                     log("events: ignoring ${event.type}")
                     sink.apply(envelope, event)
                 }
@@ -254,14 +341,17 @@ class EventsClient(
         .url(endpoint.url.newBuilder().addPathSegment("api").addPathSegment("v1").addPathSegment("events").build())
         .build()
 
-    private fun helloFrame(lastSeq: Long): String =
-        """{"type":"hello","data":{"last_seq":$lastSeq,"app_version":${quote(appVersion)}}}"""
+    private fun helloFrame(lastSeq: Long, tools: JsonArray): String {
+        val offered = if (tools.isEmpty()) "" else ""","tools":$tools"""
+        return """{"type":"hello","data":{"last_seq":$lastSeq,"app_version":${quote(appVersion)}$offered}}"""
+    }
 
     private fun quote(value: String): String =
         "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
 
     private sealed interface Signal {
         data object Opened : Signal
+        data object Restart : Signal
         data class Message(val text: String) : Signal
         data class Closing(val code: Int, val reason: String) : Signal
         data class Closed(val code: Int) : Signal

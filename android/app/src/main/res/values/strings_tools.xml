@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="tool_device_status_title">Cihaz durumu</string>
+    <string name="tool_device_status_desc">Pil, şarj, ağ türü ve sessiz kip</string>
+    <string name="tool_device_time_title">Saat ve saat dilimi</string>
+    <string name="tool_device_time_desc">Yerel saat ve saat dilimi</string>
+
+    <!-- Araçlar screen (Task 10) -->
+    <string name="tools_title">Araçlar</string>
+    <string name="tools_settings_summary">Telefon araçlarını açın, kapatın ve onay biçimini seçin</string>
+    <string name="tools_open">Aç</string>
+    <string name="tools_back">Geri</string>
+    <string name="tools_intro">Araçlar varsayılan olarak kapalıdır. Açtığınız araçları model, siz sohbette Araçlar anahtarını açtığınızda kullanabilir.</string>
+    <string name="tool_enabled_label">Açık</string>
+    <string name="tool_policy_auto">Otomatik</string>
+    <string name="tool_policy_ask">Sor</string>
+    <string name="tool_policy_deny">Reddet</string>
+    <string name="tool_risk_low">Düşük risk</string>
+    <string name="tool_risk_sensitive">Kişisel veri</string>
+    <string name="tool_risk_critical">Kritik</string>
+    <string name="tool_history_title">Araç geçmişi</string>
+    <string name="tool_history_empty">Henüz araç kullanılmadı.</string>
+    <string name="tool_history_clear">Geçmişi sil</string>
+    <string name="tool_state_received">Bekliyor</string>
+    <string name="tool_state_approved">Onaylandı</string>
+    <string name="tool_state_executing">Çalışıyor</string>
+    <string name="tool_state_executed">Çalıştı</string>
+    <string name="tool_state_reported">Tamamlandı</string>
+    <string name="tool_state_denied">Reddedildi</string>
+    <string name="tool_state_expired">Süresi doldu</string>
+    <string name="tool_state_uncertain">Sonuç belirsiz</string>
+
+    <!-- Composer and approval card -->
+    <string name="composer_tools">Araçlar</string>
+    <string name="card_reason">Modelin gerekçesi</string>
+    <string name="card_forced">Bu öneri dışarıdan gelen bir metin (web sayfası, ek ya da yapıştırılan metin) okunduktan sonra geldi.</string>
+    <string name="card_allow">İzin ver</string>
+    <string name="card_deny">Reddet</string>
+
+    <!-- Notification -->
+    <string name="channel_tools">Araç onayları</string>
+    <string name="channel_tools_desc">Modelin telefonda bir araç çalıştırmak için onay istemesi.</string>
+    <string name="notification_tool_title">Sisyphos telefonunuzda bir işlem yapmak istiyor</string>
+    <string name="notification_tool_text">Onaylamak ya da reddetmek için dokunun.</string>
+    <string name="notification_tool_public">Sisyphos</string>
+</resources>

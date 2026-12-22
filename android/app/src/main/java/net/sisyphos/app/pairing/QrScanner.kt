@@ -14,6 +14,7 @@ import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.Preview
+import androidx.camera.core.UseCase
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.layout.Arrangement
@@ -41,6 +42,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.google.mlkit.vision.barcode.BarcodeScannerOptions
 import com.google.mlkit.vision.barcode.BarcodeScanning
@@ -76,6 +79,18 @@ fun QrScanner(
         )
     }
     var blocked by remember { mutableStateOf(false) }
+    // The owner may grant the permission in the system settings and come back: look again every time we resume.
+    val owner = LocalLifecycleOwner.current
+    DisposableEffect(owner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME && !granted) {
+                granted = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+                    PackageManager.PERMISSION_GRANTED
+            }
+        }
+        owner.lifecycle.addObserver(observer)
+        onDispose { owner.lifecycle.removeObserver(observer) }
+    }
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
         granted = ok
         val activity = context.findActivity()
@@ -153,10 +168,11 @@ private fun CameraPreview(torch: Boolean, onQr: (String) -> Unit, onError: (Stri
         )
         val providerFuture = ProcessCameraProvider.getInstance(context)
         var provider: ProcessCameraProvider? = null
+        var bound: List<UseCase> = emptyList()
         providerFuture.addListener({
             try {
-                val bound = providerFuture.get()
-                provider = bound
+                val cameraProvider = providerFuture.get()
+                provider = cameraProvider
                 val preview = Preview.Builder().build().also { it.surfaceProvider = previewView.surfaceProvider }
                 val analysis = ImageAnalysis.Builder()
                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
@@ -174,8 +190,8 @@ private fun CameraPreview(torch: Boolean, onQr: (String) -> Unit, onError: (Stri
                             .addOnCompleteListener { proxy.close() }
                     }
                 }
-                bound.unbindAll()
-                camera = bound.bindToLifecycle(
+                bound = listOf(preview, analysis)
+                camera = cameraProvider.bindToLifecycle(
                     lifecycleOwner, CameraSelector.DEFAULT_BACK_CAMERA, preview, analysis,
                 )
             } catch (e: Exception) {
@@ -183,7 +199,8 @@ private fun CameraPreview(torch: Boolean, onQr: (String) -> Unit, onError: (Stri
             }
         }, ContextCompat.getMainExecutor(context))
         onDispose {
-            provider?.unbindAll()
+            // Only this scanner's own use cases: another screen's camera must survive this one's disposal.
+            if (bound.isNotEmpty()) provider?.unbind(*bound.toTypedArray())
             camera = null
             scanner.close()
             executor.shutdown()

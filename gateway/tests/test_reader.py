@@ -512,6 +512,9 @@ def test_a_failing_prctl_makes_the_child_exit_with_sandbox_failed(monkeypatch, c
         raise OSError(1, "no")
 
     monkeypatch.setattr(extract_module, "install_seccomp", broken)
+    # main() runs in this process here: its child limits (10 s CPU, 1.5 GiB, 32 files) would land on the test
+    # runner itself, and the kernel kills the whole suite once its CPU time passes 10 s.
+    monkeypatch.setattr(extract_module, "apply_limits", lambda: None)
     assert extract_module.main(["text", "http://x.invalid/"]) == 1
     assert '"sandbox_failed"' in capsys.readouterr().out
 

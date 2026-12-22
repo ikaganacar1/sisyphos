@@ -3,6 +3,8 @@ package net.sisyphos.app.net.api
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
+import net.sisyphos.app.net.events.ToolProposalData
 
 /** The one lenient JSON configuration of the app (A4): the contract grows backward-compatibly. */
 val ApiJson: Json = Json {
@@ -16,7 +18,7 @@ val ApiJson: Json = Json {
 
 enum class RunStage(val wire: String) {
     QUEUED("queued"), LOADING_MODEL("loading_model"), SEARCHING("searching"), READING("reading"),
-    GENERATING("generating"), DONE("done"), ERROR("error"), CANCELLED("cancelled"), UNKNOWN("");
+    GENERATING("generating"), WAITING_TOOL("waiting_tool"), DONE("done"), ERROR("error"), CANCELLED("cancelled"), UNKNOWN("");
 
     val isTerminal: Boolean get() = this == DONE || this == ERROR || this == CANCELLED
 
@@ -124,6 +126,8 @@ data class MessageDto(
     @SerialName("created_at") val createdAt: String = "",
     @SerialName("run_id") val runId: String? = null,
     val error: ErrorInfo? = null,
+    /** The gateway's taint of this message (absent on an older gateway: false). */
+    val tainted: Boolean = false,
 ) {
     val statusValue: MessageStatus get() = MessageStatus.parse(status)
 }
@@ -149,6 +153,7 @@ data class RunDto(
     @SerialName("finish_reason") val finishReason: String? = null,
     val sources: List<SourceDto> = emptyList(),
     val error: ErrorInfo? = null,
+    @SerialName("pending_proposals") val pendingProposals: List<ToolProposalData> = emptyList(),
 ) {
     val stateValue: RunState get() = RunState.parse(state)
     val stageValue: RunStage get() = RunStage.parse(stage)
@@ -163,7 +168,7 @@ data class UploadDto(
 )
 
 @Serializable
-data class ModelCapabilities(val text: Boolean = true, val vision: Boolean = false)
+data class ModelCapabilities(val text: Boolean = true, val vision: Boolean = false, val tools: Boolean = false)
 
 @Serializable
 data class ModelLoading(
@@ -248,6 +253,10 @@ data class PostMessageRequest(
     val model: String? = null,
     val web: Boolean = false,
     val attachments: List<String> = emptyList(),
+    /** Only sent when on (explicitNulls = false drops null): a request without tools stays byte-identical to P3. */
+    val tools: Boolean? = null,
+    /** The text came from another app or was pasted. Only sent when true, so an older gateway sees the P4a frame. */
+    val external: Boolean? = null,
 )
 
 @Serializable
@@ -256,3 +265,13 @@ data class PostMessageResponse(
     @SerialName("user_message_id") val userMessageId: String,
     @SerialName("assistant_message_id") val assistantMessageId: String,
 )
+
+@Serializable
+data class ToolResultRequest(
+    @SerialName("proposal_id") val proposalId: String,
+    val status: String,
+    val result: JsonElement? = null,
+)
+
+@Serializable
+data class ToolResultResponse(val accepted: Boolean = false)

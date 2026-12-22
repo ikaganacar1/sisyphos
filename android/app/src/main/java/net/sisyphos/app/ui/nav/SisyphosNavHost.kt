@@ -15,12 +15,15 @@ import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.key
 import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.flow.first
 import net.sisyphos.app.net.events.ConnectionState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -28,6 +31,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavDestination.Companion.hierarchy
 import androidx.navigation.NavGraph.Companion.findStartDestination
+import androidx.lifecycle.Lifecycle
+import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -58,6 +63,8 @@ import net.sisyphos.app.ui.conversations.RepositoryConversationsBackend
 import net.sisyphos.app.ui.models.ModelsTab
 import net.sisyphos.app.ui.server.ServerTab
 import net.sisyphos.app.ui.settings.SettingsTab
+import net.sisyphos.app.ui.tools.ToolsScreen
+import net.sisyphos.app.ui.tools.ToolsViewModel
 
 private data class Tab(val route: String, val labelRes: Int, val icon: ImageVector)
 
@@ -92,13 +99,14 @@ fun SisyphosNavHost(container: AppContainer, debugQr: String?) {
         val current = nav.currentBackStackEntry?.arguments?.getString("id")
         if (route != Routes.CHAT || current != id) nav.navigate(Routes.chat(id)) { launchSingleTop = true }
     }
-    val share by container.pendingShare.collectAsState()
+    val share by container.shares.pending.collectAsState()
     LaunchedEffect(share) {
         // "Paylaş" from another app: a new conversation that holds the file or text; the user sends it.
-        if (share == null) return@LaunchedEffect
+        val pending = share ?: return@LaunchedEffect
         val route = nav.currentDestination?.route
         if (route == Routes.PAIRING || route == Routes.REPAIR || route == null) return@LaunchedEffect
-        nav.navigate(Routes.chat(null)) // a fresh chat every time: an older new chat may already hold a message
+        // A fresh chat every time (an older new chat may already hold a message), and only it takes this share.
+        nav.navigate(Routes.chat(null, pending.serial))
     }
     val paired by container.paired.collectAsState()
     LaunchedEffect(paired) {
@@ -120,6 +128,7 @@ fun SisyphosNavHost(container: AppContainer, debugQr: String?) {
             val vm: PairingViewModel = viewModel(
                 factory = PairingViewModel.Factory(
                     container.keyProvider, EnrollClient(), container.chainStore::save, container::onPaired,
+                    container::restoredPairing,
                 ),
             )
             PairingScreen(vm, debugQr) {
@@ -133,41 +142,82 @@ fun SisyphosNavHost(container: AppContainer, debugQr: String?) {
                 nav.navigate(Routes.PAIRING) { popUpTo(Routes.REPAIR) { inclusive = true } }
             }
         }
-        composable(Routes.MAIN) { MainScaffold(container, onOpenChat = { nav.navigate(Routes.chat(it)) }) }
+        composable(Routes.MAIN) {
+            MainScaffold(
+                container,
+                onOpenChat = { nav.navigate(Routes.chat(it)) },
+                onOpenTools = { nav.navigate(Routes.TOOLS) },
+            )
+        }
+        composable(Routes.TOOLS) { entry ->
+            val vm: ToolsViewModel = viewModel(
+                factory = ToolsViewModel.Factory(container.toolRegistry, container.toolSettings, container.db.journal()),
+            )
+            ToolsScreen(vm, rememberBack(nav, entry))
+        }
         composable(
             Routes.CHAT,
-            arguments = listOf(navArgument("id") { type = NavType.StringType }),
+            arguments = listOf(
+                navArgument("id") { type = NavType.StringType },
+                navArgument("share") { type = NavType.LongType; defaultValue = Routes.NO_SHARE },
+            ),
         ) { entry ->
             val id = entry.arguments?.getString("id")?.takeIf { it != Routes.NEW_CHAT }
+            val shareSerial = entry.arguments?.getLong("share") ?: Routes.NO_SHARE
             val context = LocalContext.current
             val backend = remember(container) {
                 RepositoryChatBackend(
                     container.chat, container.conversations, container.models, container.modelsState,
-                    container.db,
+                    container.db, container.toolRegistry, container.toolSettings, container.proposals, container.sessionScope,
+                    container.drafts, container.deletedConversations,
                 )
             }
             val preparer = remember(context) { AttachmentPreparer(context.applicationContext) }
             val vm: ChatViewModel = viewModel(
                 key = "chat-${id ?: "new"}",
-                factory = ChatViewModel.Factory(backend, id, preparer::prepare),
+                factory = ChatViewModel.Factory(backend, id, leftovers = shareSerial == Routes.NO_SHARE, preparer::prepare),
             )
-            if (id == null) {
-                val sharedNow by container.pendingShare.collectAsState()
+            if (id == null && shareSerial != Routes.NO_SHARE) {
+                val sharedNow by container.shares.pending.collectAsState()
                 LaunchedEffect(sharedNow) {
-                    when (val taken = if (sharedNow != null) container.consumeShare() else null) {
+                    when (val taken = if (sharedNow != null) container.shares.take(shareSerial) else null) {
                         is SharedContent.Text -> vm.appendDraft(taken.text)
                         is SharedContent.File -> vm.attachPrepared(taken.file)
                         null -> Unit
                     }
                 }
             }
-            ChatScreen(vm, connection) { nav.popBackStack() }
+            // The entry is reused when a notification opens another chat (launchSingleTop), and with it everything
+            // rememberSaveable holds: keyed by the conversation, one chat's draft and dialogs can never show in another.
+            key(id, shareSerial) {
+                ChatScreen(vm, connection, rememberBack(nav, entry))
+            }
+        }
+    }
+}
+
+/**
+ * The arrow in a screen's own bar: pops this screen once, and only while it is the one on top and resumed. A second
+ * tap before the pop animation has even started finds this screen already marked as leaving and does nothing, so
+ * one tap pops one entry and a double tap cannot empty the stack.
+ */
+@Composable
+private fun rememberBack(nav: NavHostController, entry: NavBackStackEntry): () -> Unit {
+    var leaving by remember(entry) { mutableStateOf(false) }
+    return {
+        if (!leaving && entry.lifecycle.currentState == Lifecycle.State.RESUMED) {
+            leaving = true
+            nav.popBackStack()
         }
     }
 }
 
 @Composable
-private fun MainScaffold(container: AppContainer, onOpenChat: (String?) -> Unit) {
+private fun MainScaffold(
+    container: AppContainer,
+    onOpenChat: (String?) -> Unit,
+    onOpenTools: () -> Unit,
+) {
     val tabNav = rememberNavController()
     AskNotificationPermissionOnce(container)
     Scaffold(
@@ -188,7 +238,7 @@ private fun MainScaffold(container: AppContainer, onOpenChat: (String?) -> Unit)
             }
             composable(Routes.MODELS) { ModelsTab(container) }
             composable(Routes.SERVER) { ServerTab(container) }
-            composable(Routes.SETTINGS) { SettingsTab(container) }
+            composable(Routes.SETTINGS) { SettingsTab(container, onOpenTools) }
         }
     }
 }

@@ -44,7 +44,7 @@ async def test_list_hides_embeddings_and_marks_vision(catalog, fake):
     items = {item["name"]: item for item in await catalog.list()}
     assert set(items) == {"muse-fast", "qwen3.8-27b"}
     assert items["muse-fast"]["tuning_active"] is True and items["muse-fast"]["state"] == "ready"
-    assert items["qwen3.8-27b"]["capabilities"] == {"text": True, "vision": True}
+    assert items["qwen3.8-27b"]["capabilities"] == {"text": True, "vision": True, "tools": False}
     assert items["qwen3.8-27b"]["verified"] is False
     assert items["qwen3.8-27b"]["loading"] == {"stage": "Ağırlıklar okunuyor", "elapsed_s": 5}
 
@@ -60,6 +60,13 @@ def test_choose_switches_to_vision_model_for_images():
     assert catalog.choose(None, False) == ("muse-fast", False)
     assert catalog.choose("muse-fast", True) == ("qwen3.8-27b", True)
     assert catalog.choose("qwen3.8-27b", True) == ("qwen3.8-27b", False)
+
+
+def test_choose_for_a_photo_of_an_earlier_turn():
+    caps = Capabilities(default_text="t", default_vision="v", vision={"v": True})
+    assert ModelCatalog(None, caps).choose("t", False, history_image=True) == ("v", True)
+    blind = Capabilities(default_text="t", default_vision=None, vision={})
+    assert ModelCatalog(None, blind).choose("t", False, history_image=True) == ("t", False)  # never blocks a new text
 
 
 def test_choose_without_vision_model_fails():
