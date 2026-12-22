@@ -561,7 +561,11 @@ function showConfig(data) {
 // llama-swap reloads after every save: it stops all models and cuts running answers.
 async function confirmReload() {
   let impact;
-  try { impact = await api("config/impact"); } catch { return true; }
+  try { impact = await api("config/impact"); } catch { impact = {known: false}; }
+  if (impact.known === false) {
+    return confirm("Kaydetmek llama-swap’ı yeniden yükler. Hangi modellerin yüklü olduğu ve çalışan istek olup olmadığı okunamadı. "
+      + "Yüklü modeller durdurulabilir ve süren yanıtlar yarıda kesilebilir. Yine de kaydedilsin mi?");
+  }
   if (!impact.loaded && !impact.inflight) return true;
   return confirm("Kaydetmek llama-swap’ı yeniden yükler. " + impact.loaded + " model yüklü, " + impact.inflight
     + " istek çalışıyor. Modeller durdurulur ve süren yanıtlar yarıda kesilir. Yine de kaydedilsin mi?");

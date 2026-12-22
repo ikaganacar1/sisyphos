@@ -73,13 +73,39 @@
     try { return localStorage.getItem(gonePrefix + id) !== null; } catch { return false; }
   }
 
-  // Writes one conversation. A newer copy stored by another tab wins, a deleted one stays deleted.
+  function sameMessage(a, b) { return a.role === b.role && a.content === b.content; }
+
+  // Another tab saved this conversation after us. Nothing we hold may be lost, and its title and model win.
+  // Returns true when our messages still have to be written.
+  function mergeStored(thread, stored) {
+    const mine = thread.messages, theirs = stored.messages;
+    let common = 0;
+    while (common < mine.length && common < theirs.length && sameMessage(mine[common], theirs[common])) common++;
+    const writeMine = common === theirs.length && mine.length > theirs.length;
+    if (common === mine.length || common === theirs.length) {
+      // One history contains the other: keep the longer one.
+      Object.assign(thread, stored, {messages: writeMine ? mine : theirs});
+      if (thread.id === activeId) selected = thread.model;
+      return writeMine;
+    }
+    // The histories really diverged: the finished answer becomes its own conversation.
+    const branch = createThread(thread.model, branchTitle(stored.title), mine);
+    persistThread(branch);
+    Object.assign(thread, stored);
+    activeId = branch.id;
+    selected = branch.model;
+    tell("“" + stored.title + "” sohbeti başka bir sekmede de değişmişti. Biten yanıt “" + branch.title
+      + "” adlı ayrı bir sohbet olarak kaydedildi.");
+    return false;
+  }
+
+  // Writes one conversation. Another tab's newer copy is merged in, a deleted one stays deleted.
   function persistThread(thread) {
     if (isGone(thread.id)) { forget(thread.id); return true; }
     const stored = storedThread(thread.id);
     if (stored && stamp(stored) > stamp(thread)) {
-      threads.set(thread.id, stored);
-      return true;
+      if (!mergeStored(thread, stored)) return true;
+      thread.saved = stamp(stored);
     }
     thread.saved = Math.max(Date.now(), stamp(thread) + 1);
     try {
@@ -111,24 +137,33 @@
     } catch { /* The conversation list still works without it. */ }
   }
 
-  function loadThreads() {
-    const legacy = [];
-    let legacyActive = "";
+  // Moves the old single key one conversation at a time, smallest first, shrinking it as it goes.
+  // At every step each conversation is in the old key, the new key or both, so a crash or a full
+  // storage loses nothing and the next run carries on.
+  function migrateLegacy() {
     try {
       const old = JSON.parse(localStorage.getItem(legacyKey) || "null");
-      if (old && Array.isArray(old.threads)) {
-        legacyActive = typeof old.activeId === "string" ? old.activeId : "";
-        let written = true;
-        for (const thread of old.threads.filter(validThread)) {
-          legacy.push(thread);
-          if (storedThread(thread.id) || isGone(thread.id)) continue;
-          try { localStorage.setItem(threadPrefix + thread.id, JSON.stringify({...thread, saved: thread.updated || 0})); }
-          catch { written = false; }
+      if (!old || !Array.isArray(old.threads)) return {threads: [], active: ""};
+      const all = old.threads.filter(validThread);
+      let remaining = all;
+      for (const thread of [...all].sort((a, b) => JSON.stringify(a).length - JSON.stringify(b).length)) {
+        if (!storedThread(thread.id) && !isGone(thread.id)) {
+          localStorage.setItem(threadPrefix + thread.id, JSON.stringify({...thread, saved: thread.updated || 0}));
         }
-        // The old key goes only after every conversation is safe under its own key.
-        if (written) localStorage.removeItem(legacyKey);
+        remaining = remaining.filter((item) => item !== thread);
+        if (remaining.length) localStorage.setItem(legacyKey, JSON.stringify({...old, threads: remaining}));
+        else localStorage.removeItem(legacyKey);
       }
-    } catch { /* A broken old key is left as it is. */ }
+      return {threads: all, active: typeof old.activeId === "string" ? old.activeId : ""};
+    } catch {
+      let all = [];
+      try { all = JSON.parse(localStorage.getItem(legacyKey) || "{}").threads.filter(validThread); } catch { /* none */ }
+      return {threads: all, active: ""};
+    }
+  }
+
+  function loadThreads() {
+    const {threads: legacy, active: legacyActive} = migrateLegacy();
     try {
       const limit = Date.now() - goneDays * 86400000;
       for (const key of Object.keys(localStorage)) {

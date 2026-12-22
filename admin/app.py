@@ -164,6 +164,9 @@ def host_name(request):
     return (match[1] or match[2]).lower().rstrip(".") if match else None
 
 
+TOKEN = re.compile(r"[A-Za-z0-9!#$%&'*+.^_`|~-]+")
+
+
 def origin_allowed(origin):
     if origin.strip().lower().rstrip("/") in ALLOWED_ORIGINS:
         return True
@@ -192,6 +195,17 @@ async def security_headers(request, call_next):
     if not panel_request and foreign_browser_request(request):
         return JSONResponse({"error": {"message": "Bu adresten gelen tarayıcı istekleri kabul edilmiyor."}},
                             status_code=403)
+    if (not panel_request and request.method == "OPTIONS" and request.headers.get("Origin")
+            and "access-control-request-method" in request.headers):
+        # llama-swap's own preflight answer lacks Allow-Headers when a config limits its origins.
+        asked = [name.strip() for name in request.headers.get("Access-Control-Request-Headers", "").split(",")]
+        return Response(status_code=204, headers={
+            "Access-Control-Allow-Origin": request.headers["Origin"],
+            "Access-Control-Allow-Methods": "GET, POST, HEAD, OPTIONS",
+            "Access-Control-Allow-Headers": ", ".join(name for name in asked if TOKEN.fullmatch(name)),
+            "Access-Control-Max-Age": "600",
+            "Vary": "Origin",
+        })
     if panel_request:
         try:
             peer = ip_address(request.client.host if request.client else "")
