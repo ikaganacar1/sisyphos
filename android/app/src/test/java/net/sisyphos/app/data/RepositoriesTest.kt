@@ -428,4 +428,14 @@ class RepositoriesTest {
         MonitorRepository(api, AlertsState()) { told += it }.refresh()
         assertEquals(listOf(setOf("a1")), told)
     }
+
+    @Test
+    fun aChatScreenClearsTheOpenMarkerOnlyWhileItIsStillItsOwn() {
+        chat.markOpen("A")
+        chat.markOpen("B") // a new chat opened on top of A
+        chat.clearOpen("A") // A's late pause must not wipe B
+        assertEquals("B", chat.openConversationId)
+        chat.clearOpen("B")
+        assertNull(chat.openConversationId)
+    }
 }

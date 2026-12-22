@@ -169,6 +169,17 @@ class ChatRepository(
     @Volatile
     var openConversationId: String? = null
 
+    /** A chat screen came to the front (resume): it is the open conversation now. */
+    fun markOpen(conversationId: String) {
+        openConversationId = conversationId
+    }
+
+    /** A chat screen went away (pause): clears the marker only while it still names that screen's own chat. */
+    @Synchronized
+    fun clearOpen(conversationId: String) {
+        if (openConversationId == conversationId) openConversationId = null
+    }
+
     fun observe(conversationId: String): Flow<List<MessageEntity>> = messages.observe(conversationId)
 
     /** Loads the newest page; returns `has_more`. */
