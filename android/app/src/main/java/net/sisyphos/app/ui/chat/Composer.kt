@@ -3,7 +3,7 @@ package net.sisyphos.app.ui.chat
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -47,7 +47,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -165,8 +164,8 @@ private fun WebToggle(on: Boolean, onToggle: () -> Unit) {
     Box(
         Modifier
             .height(44.dp)
-            .clickable(role = Role.Switch, onClick = onToggle)
-            .semantics { selected = on },
+            // One switch for the screen reader: its name is the label inside, its state on/off.
+            .toggleable(value = on, role = Role.Switch, onValueChange = { onToggle() }),
         contentAlignment = Alignment.Center,
     ) {
         Surface(
@@ -203,8 +202,8 @@ private fun ToolsToggle(on: Boolean, onToggle: () -> Unit) {
     Box(
         Modifier
             .height(44.dp)
-            .clickable(role = Role.Switch, onClick = onToggle)
-            .semantics { selected = on },
+            // One switch for the screen reader: its name is the label inside, its state on/off.
+            .toggleable(value = on, role = Role.Switch, onValueChange = { onToggle() }),
         contentAlignment = Alignment.Center,
     ) {
         Surface(

@@ -116,6 +116,9 @@ class AppContainer(context: Context, val keyProvider: KeyProvider = AndroidKeySt
         }
     }
 
+    /** The pairing's background scope, for work that must outlive a screen (a message being sent). */
+    val sessionScope: CoroutineScope get() = session.scope
+
     private val _paired = MutableStateFlow(isPaired)
 
     /** Flips to true when a pairing finishes and to false on [unpair]. */

@@ -7,6 +7,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -48,6 +50,7 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -62,6 +65,7 @@ import org.intellij.markdown.parser.MarkdownParser
 import com.mikepenz.markdown.m3.markdownColor
 import com.mikepenz.markdown.m3.markdownTypography
 import net.sisyphos.app.R
+import net.sisyphos.app.data.ChatRepository
 import net.sisyphos.app.net.api.ReadStatus
 import net.sisyphos.app.net.api.RunStage
 import net.sisyphos.app.net.api.SourceDto
@@ -72,7 +76,12 @@ import net.sisyphos.app.ui.theme.TextMuted
 private val UserShape = RoundedCornerShape(18.dp, 18.dp, 6.dp, 18.dp)
 
 @Composable
-fun UserBubble(item: ChatItem.User, onResend: (String) -> Unit) {
+fun UserBubble(
+    item: ChatItem.User,
+    onResend: (String) -> Unit,
+    onEdit: (String) -> Unit = {},
+    onDiscard: (String) -> Unit = {},
+) {
     val failed = item.delivery == UserDelivery.FAILED
     Column(
         Modifier.fillMaxWidth(),
@@ -119,13 +128,49 @@ fun UserBubble(item: ChatItem.User, onResend: (String) -> Unit) {
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            UserDelivery.FAILED -> Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Icon(Icons.Outlined.ErrorOutline, null, tint = Tones.Red, modifier = Modifier.size(16.dp))
-                Text(stringResource(R.string.chat_send_failed), style = MaterialTheme.typography.bodySmall,
-                    color = Tones.Red)
+            UserDelivery.WAITING -> Text(
+                stringResource(R.string.chat_waiting),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            UserDelivery.FAILED -> FailedSend(item, onResend, onEdit, onDiscard)
+            UserDelivery.SENT -> Unit
+        }
+    }
+}
+
+/** Why a message did not go (the gateway's own Turkish reason when it refused it), and what can be done. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun FailedSend(
+    item: ChatItem.User,
+    onResend: (String) -> Unit,
+    onEdit: (String) -> Unit,
+    onDiscard: (String) -> Unit,
+) {
+    val refused = item.message.errorCode.let { it != null && it != ChatRepository.NETWORK_ERROR &&
+        it != ChatRepository.INTERNAL_ERROR }
+    val reason = item.message.errorMessage?.takeIf { it.isNotBlank() }
+        ?: stringResource(if (refused) R.string.chat_send_refused else R.string.chat_send_unreachable)
+    Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(Icons.Outlined.ErrorOutline, null, tint = Tones.Red, modifier = Modifier.size(16.dp))
+            Text(stringResource(R.string.chat_send_failed), style = MaterialTheme.typography.bodySmall,
+                color = Tones.Red)
+        }
+        Text(
+            reason,
+            modifier = Modifier.widthIn(max = 300.dp),
+            style = MaterialTheme.typography.bodySmall,
+            color = Tones.SoftText,
+            textAlign = TextAlign.End,
+        )
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
+            // A refusal comes back the same way, so only a message that failed on the way is offered again.
+            if (!refused) {
                 OutlinedButton(
                     onClick = { onResend(item.message.id) },
                     modifier = Modifier.heightIn(min = 44.dp),
@@ -135,7 +180,18 @@ fun UserBubble(item: ChatItem.User, onResend: (String) -> Unit) {
                     Text(stringResource(R.string.chat_resend), modifier = Modifier.padding(start = 6.dp))
                 }
             }
-            UserDelivery.SENT -> Unit
+            if (item.attachmentCount == 0) {
+                OutlinedButton(
+                    onClick = { onEdit(item.message.id) },
+                    modifier = Modifier.heightIn(min = 44.dp),
+                    border = BorderStroke(1.dp, Tones.ChipBorder),
+                ) { Text(stringResource(R.string.chat_edit)) }
+            }
+            OutlinedButton(
+                onClick = { onDiscard(item.message.id) },
+                modifier = Modifier.heightIn(min = 44.dp),
+                border = BorderStroke(1.dp, Tones.ChipBorder),
+            ) { Text(stringResource(R.string.chat_discard)) }
         }
     }
 }
@@ -268,13 +324,17 @@ internal fun AnswerMarkdown(text: String) {
 
 @Composable
 private fun SourcesSummary(sources: List<SourceDto>) {
+    // Only pages that were read count as read; a source the gateway has just a search snippet of is said apart.
     val snippets = sources.count { it.readStatusValue == ReadStatus.SNIPPET }
-    val read = sources.size
+    val read = sources.size - snippets
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         Icon(Icons.Outlined.Language, null, tint = TextMuted, modifier = Modifier.size(14.dp))
         Text(
-            if (snippets > 0) stringResource(R.string.chat_sources_read_snippets, read, snippets)
-            else stringResource(R.string.chat_sources_read, read),
+            when {
+                snippets == 0 -> stringResource(R.string.chat_sources_read, read)
+                read == 0 -> stringResource(R.string.chat_sources_snippets_only, snippets)
+                else -> stringResource(R.string.chat_sources_read_snippets, read, snippets)
+            },
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -310,7 +370,7 @@ private fun FailedAnswer(item: ChatItem.Assistant, onRetry: (String) -> Unit) {
                 )
             }
         }
-        OutlinedButton(
+        if (item.canRetry) OutlinedButton(
             onClick = { onRetry(item.message.id) },
             modifier = Modifier.heightIn(min = 44.dp),
             shape = RoundedCornerShape(22.dp),

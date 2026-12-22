@@ -1,8 +1,13 @@
 package net.sisyphos.app.ui.chat
 
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import androidx.lifecycle.viewmodel.CreationExtras
+import androidx.lifecycle.createSavedStateHandle
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.Channel
@@ -19,6 +24,7 @@ import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import net.sisyphos.app.data.ChatRepository
 import net.sisyphos.app.data.ModelInfo
 import net.sisyphos.app.data.db.ConversationEntity
 import net.sisyphos.app.data.db.JournalEntity
@@ -46,7 +52,7 @@ interface ChatBackend {
     suspend fun refreshModels()
     suspend fun create(model: String?): String
     suspend fun send(conversationId: String, text: String, model: String?, web: Boolean,
-        attachments: List<String>, tools: Boolean): String
+        attachments: List<String>, tools: Boolean, external: Boolean): String
     suspend fun resend(pendingId: String)
     suspend fun retry(assistantMessageId: String): String?
     suspend fun cancel(runId: String)
@@ -54,7 +60,23 @@ interface ChatBackend {
     suspend fun changeModel(conversationId: String, model: String)
     suspend fun rename(conversationId: String, title: String)
     suspend fun delete(conversationId: String)
-    fun setOpen(conversationId: String?)
+
+    /** Drops an outgoing message the server did not accept (the owner chose "Sil" or took the text back). */
+    suspend fun discard(pendingId: String)
+
+    /** This chat is on screen (resumed): notifications for it are not needed and a reset reloads it. */
+    fun markOpen(conversationId: String)
+
+    /** This chat left the screen (paused); only clears the marker while it still names this chat. */
+    fun clearOpen(conversationId: String)
+
+    /** Where a send runs so that it outlives the screen: the pairing's session. */
+    val scope: CoroutineScope
+
+    /** Text that could not be sent and whose screen is gone: the next new chat starts with it. */
+    fun keepUnsent(text: String)
+
+    fun takeUnsent(): String?
 
     /** The phone's tool registry: titles and risk classes of the cards. */
     val toolRegistry: ToolRegistry
@@ -71,7 +93,11 @@ interface ChatBackend {
 /** A picked file after the app has read (and, for photos, downscaled) it. */
 class PreparedFile(val bytes: ByteArray, val name: String, val mime: String)
 
-enum class UserDelivery { SENT, SENDING, FAILED }
+/** WAITING: queued behind a message that failed on the network, so it goes out only when the connection is back. */
+enum class UserDelivery { SENT, SENDING, WAITING, FAILED }
+
+/** Whether the conversation's messages are there: still loading, or the load failed (offline), or done. */
+enum class ChatLoad { LOADING, LOADED, FAILED }
 
 sealed interface ChatItem {
     val key: String
@@ -96,6 +122,8 @@ sealed interface ChatItem {
         val truncated: Boolean,
         /** Open approval cards of this answer's run (the card goes away when the journal row leaves `received`). */
         val proposals: List<ProposalCard> = emptyList(),
+        /** "Yeniden dene" is offered: only on the newest answer, only when nothing is running. */
+        val canRetry: Boolean = false,
     ) : ChatItem {
         override val key: String get() = message.id
     }
@@ -123,6 +151,7 @@ data class ChatUiState(
     val running: Boolean = false,
     val hasMore: Boolean = false,
     val canSend: Boolean = false,
+    val load: ChatLoad = ChatLoad.LOADED,
 )
 
 enum class ChatError { CREATE, SEND, RETRY_UNAVAILABLE, UPLOAD, UPLOAD_LIMIT, MODEL, CANCEL, RENAME, DELETE }
@@ -130,31 +159,51 @@ enum class ChatError { CREATE, SEND, RETRY_UNAVAILABLE, UPLOAD, UPLOAD_LIMIT, MO
 sealed interface ChatEvent {
     data class Error(val error: ChatError) : ChatEvent
 
-    /** The conversation was deleted; leave the screen. */
+    /** The owner deleted the conversation; leave the screen. */
     data object Left : ChatEvent
+
+    /** The conversation was deleted somewhere else; [kept] says that unsent text waits in the next new chat. */
+    data class Deleted(val kept: Boolean) : ChatEvent
 }
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ChatViewModel(
     private val backend: ChatBackend,
     initialConversationId: String?,
+    /** Holds the id of a conversation created from this screen, so a restored screen does not start a second one. */
+    private val saved: SavedStateHandle = SavedStateHandle(),
     private val prepare: suspend (uri: String) -> PreparedFile,
 ) : ViewModel() {
-    private val conversationId = MutableStateFlow(initialConversationId)
-    /** The draft and how many times the ViewModel replaced it; one flow, so the two never disagree. */
-    private data class Draft(val text: String = "", val version: Int = 0)
+    private val conversationId = MutableStateFlow(initialConversationId ?: saved.get<String>(SAVED_ID))
+
+    /**
+     * The draft and how many times the ViewModel replaced it; one flow, so the two never disagree. [external]: the
+     * text came from another app or one edit pasted a lot at once, so a send marks it (tools taint); it stays set
+     * until the draft is emptied.
+     */
+    private data class Draft(val text: String = "", val version: Int = 0, val external: Boolean = false)
 
     private val draft = MutableStateFlow(Draft())
 
     /** A change the composer did not make itself: the field has to show it. */
-    private fun replaceDraft(transform: (String) -> String) = draft.update { Draft(transform(it.text), it.version + 1) }
+    private fun replaceDraft(external: Boolean = false, transform: (String) -> String) = draft.update {
+        val text = transform(it.text)
+        Draft(text, it.version + 1, text.isNotEmpty() && (it.external || external))
+    }
     private val web = MutableStateFlow(false)
     private val tools = MutableStateFlow(false)
     private val attachments = MutableStateFlow<List<AttachmentUi>>(emptyList())
     private val chosenModel = MutableStateFlow<String?>(null)
     private val hasMore = MutableStateFlow(false)
+    private val load = MutableStateFlow(if (conversationId.value == null) ChatLoad.LOADED else ChatLoad.LOADING)
     private var nextLocalId = 1L
     private var loadingOlder = false
+    private var loadJob: Job? = null
+    private var resumed = false
+    private var pausedOnce = false
+    @Volatile private var cleared = false
+    private var deletingSelf = false
+    private var retrying = false
     private val events = Channel<ChatEvent>(Channel.BUFFERED)
 
     /** One-shot results for a snackbar or navigation. */
@@ -185,38 +234,100 @@ class ChatViewModel(
         ToolState(on, enabled, rows)
     }
 
+    private data class Extras(val picked: String?, val more: Boolean, val tools: ToolState, val load: ChatLoad)
+
     val state: StateFlow<ChatUiState> = combine(
-        remote, draft, web, attachments, combine(chosenModel, hasMore, toolState) { m, h, t -> Triple(m, h, t) },
-    ) { r, text, webOn, files, (picked, more, toolsNow) ->
-        build(r, text, webOn, files, picked, more, toolsNow)
-    }.stateIn(viewModelScope, SharingStarted.Eagerly, ChatUiState(conversationId = initialConversationId))
+        remote, draft, web, attachments,
+        combine(chosenModel, hasMore, toolState, load) { m, h, t, l -> Extras(m, h, t, l) },
+    ) { r, text, webOn, files, extras ->
+        build(r, text, webOn, files, extras)
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, ChatUiState(conversationId = conversationId.value))
 
     init {
         conversationId.value?.let { open(it) }
+        // A new chat starts with what an earlier new chat could not send and had to leave behind.
+        if (conversationId.value == null) backend.takeUnsent()?.let { text -> replaceDraft(external = true) { text } }
         viewModelScope.launch { runCatching { backend.refreshModels() } }
+        viewModelScope.launch { watchForDeletion() }
     }
 
     private fun open(id: String) {
-        backend.setOpen(id)
-        viewModelScope.launch {
+        load.value = ChatLoad.LOADING
+        loadJob = viewModelScope.launch {
             try {
                 hasMore.value = backend.refresh(id)
+                load.value = ChatLoad.LOADED
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                // Offline: Room still shows what it has; the connection banner says why.
+                // Offline: Room still shows what it has (if anything); the screen offers to try again.
+                load.value = ChatLoad.FAILED
             }
         }
     }
 
+    /** "Yeniden dene" on a conversation that could not be loaded. */
+    fun reload() {
+        val id = conversationId.value ?: return
+        if (loadJob?.isActive == true) return
+        open(id)
+    }
+
+    /** The connection is back: a chat that could not be loaded is loaded now. */
+    fun onConnected() {
+        if (load.value == ChatLoad.FAILED) reload()
+    }
+
+    /** The screen came to the front: it is the open conversation (and is read again if it was away). */
+    fun screenResumed() {
+        resumed = true
+        conversationId.value?.let { backend.markOpen(it) }
+        if (pausedOnce) reload()
+    }
+
+    /** The screen went away (another screen on top, or the app left the front). */
+    fun screenPaused() {
+        resumed = false
+        pausedOnce = true
+        conversationId.value?.let { backend.clearOpen(it) }
+    }
+
     override fun onCleared() {
-        backend.setOpen(null)
+        cleared = true
+        conversationId.value?.let { backend.clearOpen(it) }
+    }
+
+    /**
+     * The conversation vanished from the local data after it had been there: deleted on another device (the owner's
+     * own delete leaves through [ChatEvent.Left]). Text that has not reached the server is not dropped with it: it is
+     * kept for the next new chat, and the screen says so.
+     */
+    private suspend fun watchForDeletion() {
+        var seen = false
+        conversation.collect { row ->
+            if (row != null) {
+                seen = true
+            } else if (seen && !deletingSelf) {
+                seen = false
+                val unsent = state.value.items.filterIsInstance<ChatItem.User>()
+                    .filter { it.delivery != UserDelivery.SENT }.map { it.message.text }
+                val typed = draft.value.text.takeIf { it.isNotBlank() }
+                val all = (unsent + listOfNotNull(typed)).joinToString("\n\n")
+                if (all.isNotBlank()) backend.keepUnsent(all)
+                replaceDraft { "" }
+                events.trySend(ChatEvent.Deleted(kept = all.isNotBlank()))
+            }
+        }
     }
 
     // ---- intents ----
 
     fun setDraft(text: String) {
-        draft.update { it.copy(text = text) }
+        draft.update {
+            // One edit that adds this much is a paste (typing and suggestions add a few characters).
+            val pasted = text.length - it.text.length >= PASTE_CHARS
+            it.copy(text = text, external = text.isNotEmpty() && (it.external || pasted))
+        }
     }
 
     fun toggleWeb() = web.update { !it }
@@ -233,7 +344,11 @@ class ChatViewModel(
         val id = conversationId.value
         chosenModel.value = name
         if (id == null) return
-        viewModelScope.launch { guarded(ChatError.MODEL) { backend.changeModel(id, name) } }
+        viewModelScope.launch {
+            guarded(ChatError.MODEL) { backend.changeModel(id, name) }
+            // Saved (the conversation names it now) or refused (the old one stays): either way the server decides.
+            chosenModel.value = null
+        }
     }
 
     /** True from the tap on "send" until the conversation exists and the message is stored; blocks a double tap. */
@@ -243,6 +358,7 @@ class ChatViewModel(
         val text = draft.value.text.trim()
         if (sending || text.isEmpty() || state.value.running || attachments.value.any { it.uploading }) return
         val sentDraft = draft.value.text
+        val external = draft.value.external
         val sentAttachments = attachments.value
         val files = sentAttachments.mapNotNull { it.uploadId }
         val webOn = web.value
@@ -252,37 +368,87 @@ class ChatViewModel(
         sending = true
         replaceDraft { "" }
         attachments.value = emptyList()
-        viewModelScope.launch {
+        // The session's scope, not the screen's: leaving the screen must neither lose the message nor stop it.
+        backend.scope.launch {
             try {
-                val id = try {
-                    conversationId.value ?: backend.create(model).also {
-                        conversationId.value = it
-                        open(it)
+                val id = conversationId.value ?: try {
+                    backend.create(model).also { created ->
+                        conversationId.value = created
+                        if (resumed) backend.markOpen(created)
+                        viewModelScope.launch {
+                            saved[SAVED_ID] = created
+                            open(created)
+                        }
                     }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    replaceDraft { it.ifEmpty { sentDraft } }
-                    if (attachments.value.isEmpty()) attachments.value = sentAttachments
-                    events.send(ChatEvent.Error(ChatError.CREATE))
+                    giveBack(sentDraft, external, sentAttachments)
+                    events.trySend(ChatEvent.Error(ChatError.CREATE))
                     return@launch
                 }
-                guarded(ChatError.SEND) { backend.send(id, text, model, webOn, files, toolsOn) }
+                try {
+                    backend.send(id, text, model, webOn, files, toolsOn, external)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    giveBack(sentDraft, external, sentAttachments)
+                    events.trySend(ChatEvent.Error(ChatError.SEND))
+                }
             } finally {
                 sending = false
             }
         }
     }
 
+    /**
+     * A message that did not get as far as a stored row goes back where it came from: into the field (in front of
+     * what has been typed since), or, when the screen is gone, to the next new chat.
+     */
+    private fun giveBack(text: String, external: Boolean, files: List<AttachmentUi>) {
+        if (cleared) {
+            backend.keepUnsent(text)
+            return
+        }
+        draft.update {
+            Draft(if (it.text.isEmpty()) text else text + "\n" + it.text, it.version + 1, it.external || external)
+        }
+        if (attachments.value.isEmpty()) attachments.value = files
+    }
+
     fun resend(pendingId: String) {
         viewModelScope.launch { guarded(ChatError.SEND) { backend.resend(pendingId) } }
     }
 
-    /** "Yeniden dene" on a failed answer: a new message with the same content (A12). */
-    fun retry(assistantMessageId: String) {
+    /** "Sil" on a message the server did not accept. */
+    fun discard(pendingId: String) {
+        viewModelScope.launch { guarded(ChatError.SEND) { backend.discard(pendingId) } }
+    }
+
+    /** "Düzenle": the text of a message that failed goes back into the field and the message goes. */
+    fun edit(pendingId: String) {
+        val item = state.value.items.firstOrNull { it.key == pendingId } as? ChatItem.User ?: return
+        if (item.delivery != UserDelivery.FAILED || item.attachmentCount > 0) return
         viewModelScope.launch {
             guarded(ChatError.SEND) {
-                if (backend.retry(assistantMessageId) == null) events.send(ChatEvent.Error(ChatError.RETRY_UNAVAILABLE))
+                backend.discard(pendingId)
+                giveBack(item.message.text, item.message.external, emptyList())
+            }
+        }
+    }
+
+    /** "Yeniden dene" on the newest failed answer: once, and never while something is running (A12). */
+    fun retry(assistantMessageId: String) {
+        val item = state.value.items.firstOrNull { it.key == assistantMessageId } as? ChatItem.Assistant
+        if (retrying || item?.canRetry != true) return
+        retrying = true
+        viewModelScope.launch {
+            try {
+                guarded(ChatError.SEND) {
+                    if (backend.retry(assistantMessageId) == null) events.send(ChatEvent.Error(ChatError.RETRY_UNAVAILABLE))
+                }
+            } finally {
+                retrying = false
             }
         }
     }
@@ -316,7 +482,7 @@ class ChatViewModel(
 
     /** Puts shared text in front of what is typed; it is never sent by itself. */
     fun appendDraft(text: String) {
-        replaceDraft { if (it.isBlank()) text else it + "\n" + text }
+        replaceDraft(external = true) { if (it.isBlank()) text else it + "\n" + text }
     }
 
     private fun addAttachment(load: suspend () -> PreparedFile) {
@@ -359,9 +525,15 @@ class ChatViewModel(
             events.trySend(ChatEvent.Left)
             return
         }
+        deletingSelf = true
         viewModelScope.launch {
             guarded(ChatError.DELETE) {
-                backend.delete(id)
+                try {
+                    backend.delete(id)
+                } catch (e: Exception) {
+                    deletingSelf = false
+                    throw e
+                }
                 events.send(ChatEvent.Left)
             }
         }
@@ -394,19 +566,24 @@ class ChatViewModel(
         text: Draft,
         webOn: Boolean,
         files: List<AttachmentUi>,
-        picked: String?,
-        more: Boolean,
-        toolsNow: ToolState,
+        extras: Extras,
     ): ChatUiState {
-        val model = r.conversation?.model ?: picked ?: r.defaultModel
+        val picked = extras.picked
+        val more = extras.more
+        val toolsNow = extras.tools
+        // What the owner just picked counts at once; the conversation's own model takes over when it is saved.
+        val model = picked ?: r.conversation?.model ?: r.defaultModel
         val info = r.models.firstOrNull { it.name == model }
-        val items = withCards(
+        val mapped = withCards(
             r.messages.filter { it.role == "user" || it.role == "assistant" }.map { toItem(it, r, info) },
             toolsNow.rows.map { it.toCard(backend.toolRegistry) },
         )
-        val live = items.filterIsInstance<ChatItem.Assistant>().lastOrNull { it.live != null }
-        val sending = items.any { it is ChatItem.User && it.delivery == UserDelivery.SENDING }
+        val live = mapped.filterIsInstance<ChatItem.Assistant>().lastOrNull { it.live != null }
+        val sending = mapped.any {
+            it is ChatItem.User && (it.delivery == UserDelivery.SENDING || it.delivery == UserDelivery.WAITING)
+        }
         val busy = live != null || sending
+        val items = markWaitingAndRetry(mapped, busy)
         return ChatUiState(
             conversationId = conversationId.value,
             title = r.conversation?.title.orEmpty(),
@@ -424,7 +601,28 @@ class ChatViewModel(
             running = busy,
             hasMore = more,
             canSend = text.text.isNotBlank() && !busy && files.none { it.uploading },
+            load = extras.load,
         )
+    }
+
+    /**
+     * Messages after one that failed on the network are only queued behind it (nothing is posted past it), so they
+     * read as waiting for the connection, not as a hang; "Yeniden dene" goes on the newest answer only.
+     */
+    private fun markWaitingAndRetry(items: List<ChatItem>, busy: Boolean): List<ChatItem> {
+        var blocked = false
+        val lastAnswer = items.lastOrNull { it is ChatItem.Assistant }?.key
+        return items.map { item ->
+            when {
+                item is ChatItem.User && item.delivery == UserDelivery.FAILED &&
+                    item.message.errorCode == ChatRepository.NETWORK_ERROR -> item.also { blocked = true }
+                item is ChatItem.User && item.delivery == UserDelivery.SENDING && blocked ->
+                    item.copy(delivery = UserDelivery.WAITING)
+                item is ChatItem.Assistant && item.failed && item.key == lastAnswer && !busy ->
+                    item.copy(canRetry = true)
+                else -> item
+            }
+        }
     }
 
     /** A card goes under its own answer; one whose answer is not in the list goes under the last answer. */
@@ -483,11 +681,15 @@ class ChatViewModel(
         private val prepare: suspend (String) -> PreparedFile,
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
-        override fun <T : ViewModel> create(modelClass: Class<T>): T =
-            ChatViewModel(backend, conversationId, prepare) as T
+        override fun <T : ViewModel> create(modelClass: Class<T>, extras: CreationExtras): T =
+            ChatViewModel(backend, conversationId, extras.createSavedStateHandle(), prepare) as T
     }
 
     companion object {
         const val MAX_ATTACHMENTS = 4
+
+        /** One edit that adds this many characters or more is taken for a paste. */
+        const val PASTE_CHARS = 80
+        private const val SAVED_ID = "conversationId"
     }
 }

@@ -1,5 +1,6 @@
 package net.sisyphos.app.ui.chat
 
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -30,6 +31,7 @@ class RepositoryChatBackend(
     override val toolRegistry: ToolRegistry,
     private val toolSettings: ToolSettings,
     private val coordinator: ProposalCoordinator,
+    override val scope: CoroutineScope,
 ) : ChatBackend {
     override fun messages(conversationId: String): Flow<List<MessageEntity>> = chat.observe(conversationId)
 
@@ -54,7 +56,8 @@ class RepositoryChatBackend(
         web: Boolean,
         attachments: List<String>,
         tools: Boolean,
-    ) = chat.send(conversationId, text, model, web, attachments, tools)
+        external: Boolean,
+    ) = chat.send(conversationId, text, model, web, attachments, tools, external)
 
     override suspend fun resend(pendingId: String) = chat.resend(pendingId)
     override suspend fun retry(assistantMessageId: String) = chat.retry(assistantMessageId)
@@ -76,7 +79,9 @@ class RepositoryChatBackend(
     override fun approveProposal(proposalId: String) = coordinator.approve(proposalId)
     override fun denyProposal(proposalId: String) = coordinator.deny(proposalId)
 
-    override fun setOpen(conversationId: String?) {
-        chat.openConversationId = conversationId
-    }
+    override suspend fun discard(pendingId: String) = chat.discard(pendingId)
+    override fun markOpen(conversationId: String) = chat.markOpen(conversationId)
+    override fun clearOpen(conversationId: String) = chat.clearOpen(conversationId)
+    override fun keepUnsent(text: String) = UnsentDrafts.keep(text)
+    override fun takeUnsent(): String? = UnsentDrafts.take()
 }

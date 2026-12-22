@@ -257,6 +257,12 @@ class ChatRepository(
         launchInOrder(conversationId) { deliver(pendingId) }
     }
 
+    /** Drops an outgoing message the server did not accept (the owner chose "Sil" or took the text back to edit). */
+    suspend fun discard(pendingId: String) {
+        val row = messages.get(pendingId) ?: return
+        if (row.status == LocalStatus.SEND_FAILED) messages.delete(pendingId)
+    }
+
     /**
      * Delivers what a restart (or a cleared view model) left in `sending`. Called when the events connection
      * comes up and once at start; one conversation at a time keeps its order, see [drain].

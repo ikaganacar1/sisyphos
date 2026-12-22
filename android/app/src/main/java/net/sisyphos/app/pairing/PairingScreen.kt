@@ -56,6 +56,8 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -190,6 +192,7 @@ private fun Viewfinder(
     modifier: Modifier,
 ) {
     val shape = RoundedCornerShape(20.dp)
+    val torchState = stringResource(if (torch) R.string.state_on else R.string.state_off)
     Box(modifier.clip(shape).background(Color(0xFF07080B)).border(1.dp, Color(0xFF232833), shape)) {
         QrScanner(torch = torch, onQr = onQr, onError = onError, modifier = Modifier.fillMaxSize()) {
             // Corner brackets around the target square, as in the mockup.
@@ -211,7 +214,8 @@ private fun Viewfinder(
             IconButton(
                 onClick = onTorch,
                 modifier = Modifier.align(Alignment.TopEnd).padding(12.dp).size(44.dp)
-                    .border(1.dp, Outline, CircleShape),
+                    .border(1.dp, Outline, CircleShape)
+                    .semantics { stateDescription = torchState },
                 colors = IconButtonDefaults.iconButtonColors(
                     containerColor = if (torch) Amber else SurfaceLow,
                     contentColor = if (torch) {

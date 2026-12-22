@@ -281,4 +281,22 @@ class ChatDeliveryTest {
         eventually { fakes.messages.rows.value["u2"] != null }
         assertEquals(LocalStatus.SEND_FAILED, fakes.messages.rows.value["K1"]!!.status)
     }
+
+    // ---- the owner takes back a message the server did not accept ----
+
+    @Test
+    fun discardDropsOnlyAMessageThatFailedNotOneThatIsBeingSentOrAnAcceptedOne() {
+        fakes.messages.rows.value = mapOf(
+            "F" to sendingRow("F").copy(status = LocalStatus.SEND_FAILED, errorCode = "model_not_found"),
+            "S" to sendingRow("S"),
+            "u1" to sendingRow("u1").copy(status = "done", clientMsgId = null),
+        )
+        runBlocking {
+            chat().discard("F")
+            chat().discard("S")
+            chat().discard("u1")
+            chat().discard("missing")
+        }
+        assertEquals(setOf("S", "u1"), fakes.messages.rows.value.keys)
+    }
 }
