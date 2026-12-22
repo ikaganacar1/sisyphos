@@ -8,6 +8,7 @@ import net.sisyphos.app.net.tls.InMemoryKeyProvider
 import net.sisyphos.app.net.tls.TestPki
 import net.sisyphos.app.pairing.QrPayload
 import org.junit.After
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -70,5 +71,17 @@ class AppContainerStartTest {
 
         assertFalse(prefs.getBoolean("wipe_pending", true))
         assertTrue(start().isPaired)
+    }
+
+    @Test
+    fun aPairedPhoneOffersTheSuccessPageForARestoredPairingScreen() {
+        val running = start()
+        assertEquals(null, running.restoredPairing()) // not paired: scan
+        storeChain()
+        running.onPaired(payload)
+        val done = running.restoredPairing()!!
+        assertEquals("pixel", done.deviceName)
+        assertEquals(payload.publicEndpoint, done.publicEndpoint)
+        assertEquals(payload.lanEndpoint, done.lanEndpoint)
     }
 }

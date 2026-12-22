@@ -174,4 +174,76 @@ class PairingViewModelTest {
         vm.onScanned(qr)
         assertEquals(confirm, vm.state.value)
     }
+
+    /** A view model whose chain store blocks until [release] counts down, on a real second thread. */
+    private fun savingSlowly(executor: java.util.concurrent.ExecutorService, entered: CountDownLatch, release: CountDownLatch) =
+        PairingViewModel(
+            keys, enroller,
+            { d, a ->
+                entered.countDown()
+                release.await()
+                saved = d to a
+            },
+            executor.asCoroutineDispatcher(),
+        )
+
+    @Test
+    fun `cancel while the chain is being stored is ignored and the pairing completes`() {
+        val executor = Executors.newSingleThreadExecutor()
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        try {
+            val vm = savingSlowly(executor, entered, release)
+            vm.onScanned(qr)
+            while (vm.state.value !is PairingState.Confirm) Thread.sleep(5)
+            vm.confirm()
+            assertTrue(entered.await(5, TimeUnit.SECONDS))
+            vm.cancel() // "Geri" at the worst moment
+            assertTrue(keys.exists())
+            assertTrue(vm.state.value is PairingState.Enrolling)
+            release.countDown()
+            while (vm.state.value !is PairingState.Done) Thread.sleep(5)
+            assertNotNull(saved)
+            assertTrue(keys.exists())
+        } finally {
+            release.countDown()
+            executor.shutdownNow()
+        }
+    }
+
+    @Test
+    fun `leaving the screen while the chain is being stored keeps the key`() {
+        val executor = Executors.newSingleThreadExecutor()
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        try {
+            val store = androidx.lifecycle.ViewModelStore()
+            val vm = savingSlowly(executor, entered, release)
+            store.put("pairing", vm)
+            vm.onScanned(qr)
+            while (vm.state.value !is PairingState.Confirm) Thread.sleep(5)
+            vm.confirm()
+            assertTrue(entered.await(5, TimeUnit.SECONDS))
+            store.clear() // onCleared
+            release.countDown()
+            executor.shutdown()
+            assertTrue(executor.awaitTermination(5, TimeUnit.SECONDS))
+            assertNotNull(saved) // the chain was stored completely
+            assertTrue(keys.exists()) // and its key was not dropped
+        } finally {
+            release.countDown()
+            executor.shutdownNow()
+        }
+    }
+
+    @Test
+    fun `a screen restored on the success page shows it and back does not delete the key`() {
+        keys.create()
+        val done = PairingState.Done("pixel", "ab12 cd34 ef56 7890", 1_000L, "203.0.113.7:25565", "192.168.1.5:25565")
+        val vm = PairingViewModel(keys, enroller, { _, _ -> }, dispatcher, restore = { done })
+        assertEquals(done, vm.state.value)
+        vm.cancel()
+        assertEquals(done, vm.state.value)
+        assertTrue(keys.exists())
+    }
 }

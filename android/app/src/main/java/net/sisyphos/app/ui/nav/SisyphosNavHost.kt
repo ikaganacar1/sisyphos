@@ -123,6 +123,7 @@ fun SisyphosNavHost(container: AppContainer, debugQr: String?) {
             val vm: PairingViewModel = viewModel(
                 factory = PairingViewModel.Factory(
                     container.keyProvider, EnrollClient(), container.chainStore::save, container::onPaired,
+                    container::restoredPairing,
                 ),
             )
             PairingScreen(vm, debugQr) {

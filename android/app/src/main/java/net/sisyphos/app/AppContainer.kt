@@ -41,7 +41,9 @@ import net.sisyphos.app.net.tls.AndroidKeyStoreProvider
 import net.sisyphos.app.net.tls.ChainStore
 import net.sisyphos.app.net.tls.KeyProvider
 import net.sisyphos.app.net.tls.PinnedTls
+import net.sisyphos.app.pairing.PairingState
 import net.sisyphos.app.pairing.QrPayload
+import net.sisyphos.app.pairing.keySummary
 import net.sisyphos.app.service.AndroidNotificationPoster
 import net.sisyphos.app.service.AppNotifier
 import net.sisyphos.app.service.AppToolNotifier
@@ -265,6 +267,25 @@ class AppContainer(context: Context, val keyProvider: KeyProvider = AndroidKeySt
     val connectionState: StateFlow<ConnectionState> get() = events.state
 
     // ---- pairing ----
+
+    /**
+     * The success page of a pairing that is finished already, or null: a pairing screen restored after a process
+     * death on that page shows it again instead of scanning (see [PairingViewModel]).
+     */
+    fun restoredPairing(): PairingState.Done? {
+        if (!isPaired) return null
+        return runCatching {
+            runBlocking(Dispatchers.IO) {
+                PairingState.Done(
+                    deviceName = settings.deviceName.first() ?: return@runBlocking null,
+                    keySummary = keySummary(keyProvider.publicKey()),
+                    validUntilMillis = chainStore.device()?.notAfter?.time ?: return@runBlocking null,
+                    publicEndpoint = settings.publicEndpoint.first() ?: return@runBlocking null,
+                    lanEndpoint = settings.lanEndpoint.first() ?: return@runBlocking null,
+                )
+            }
+        }.getOrNull()
+    }
 
     /** Called by the pairing flow after the chain is stored (off the main thread). */
     fun onPaired(payload: QrPayload) {
