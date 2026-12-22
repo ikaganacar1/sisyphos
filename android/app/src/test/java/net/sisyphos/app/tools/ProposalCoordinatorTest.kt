@@ -255,7 +255,18 @@ class ProposalCoordinatorTest {
         coordinator().receive(proposal())
         advanceUntilIdle()
         assertEquals("ask", row().decision)
+        assertTrue(row().forcedAsk) // the card shows the forced-ask note
         assertEquals(0, probe.reads)
+    }
+
+    @Test
+    fun anAskPolicyAloneDoesNotSetTheForcedAskNote() = runTest {
+        settings = settings + ("device.status" to ToolSetting(true, Policy.ASK))
+        tainted = true
+        coordinator().receive(proposal())
+        advanceUntilIdle()
+        assertEquals("ask", row().decision)
+        assertFalse(row().forcedAsk)
     }
 
     @Test

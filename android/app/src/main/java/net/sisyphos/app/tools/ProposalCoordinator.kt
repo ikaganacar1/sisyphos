@@ -172,12 +172,10 @@ class ProposalCoordinator(
 
     private suspend fun decide(row: JournalEntity) {
         val spec = registry.get(row.tool)
-        val decision = PolicyEngine.decide(
-            spec = spec,
-            setting = settings()[row.tool],
-            hasPermissions = spec != null && permitted(spec),
-            tainted = row.forcedAsk || taint(row.conversationId),
-        )
+        val setting = settings()[row.tool]
+        val hasPermissions = spec != null && permitted(spec)
+        val localTaint = !row.forcedAsk && taint(row.conversationId)
+        val decision = PolicyEngine.decide(spec, setting, hasPermissions, tainted = row.forcedAsk || localTaint)
         if (decision is Decision.Deny) {
             val moved = journal.moveTo(row.proposalId, JournalState.DENIED, clock(), decision = DECISION_DENY,
                                        reportStatus = decision.status)
@@ -197,6 +195,10 @@ class ProposalCoordinator(
             }
         } else {
             journal.setDecision(row.proposalId, DECISION_ASK, clock()) // the card shows it; the owner moves it on
+            // Only the local taint made it ask: the card has to say so, as it does for the server's forced_ask.
+            if (localTaint && PolicyEngine.decide(spec, setting, hasPermissions, tainted = false) == Decision.Auto) {
+                journal.markForcedAsk(row.proposalId, clock())
+            }
             scheduleExpiry(row)
             if (!isShowing(row.conversationId)) {
                 notifier.show(row.proposalId, row.conversationId, row.deadlineAt - clock())

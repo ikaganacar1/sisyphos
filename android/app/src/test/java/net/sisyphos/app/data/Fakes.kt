@@ -157,6 +157,13 @@ class FakeJournalDao : JournalDao {
         return 1
     }
 
+    override suspend fun markForcedAsk(id: String, now: Long): Int {
+        val row = rows.value[id] ?: return 0
+        if (row.state != "received") return 0
+        rows.value = rows.value + (id to row.copy(forcedAsk = true, updatedAt = now))
+        return 1
+    }
+
     override suspend fun markReported(id: String, now: Long) {
         val row = rows.value[id] ?: return
         if (row.state !in setOf("reported", "denied", "uncertain", "expired")) return
