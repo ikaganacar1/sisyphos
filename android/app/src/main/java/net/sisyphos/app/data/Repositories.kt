@@ -251,14 +251,18 @@ class ChatRepository(
         attachments: List<String> = emptyList(),
         tools: Boolean = false,
         external: Boolean = false,
-        /** The draft this text was typed in: removed in the same transaction that stores the pending row. */
+        /**
+         * The draft this text was typed in: removed in the same transaction that stores the pending row, but only
+         * while it still is [draftText]. Another screen may have written a new one under the same key meanwhile.
+         */
         draftKey: String? = null,
+        draftText: String = text,
     ): String {
         val key = newKey()
         if (deleted.isDeleted(conversationId)) {
             // Deleted elsewhere while the owner wrote: there is nothing to send it to, and nothing typed is lost.
             drafts.append(NEW_CHAT_DRAFT, text, external, System.currentTimeMillis())
-            draftKey?.let { drafts.deleteIfText(it, text) }
+            draftKey?.let { drafts.deleteIfText(it, draftText) }
             return key
         }
         tx.run {
@@ -277,8 +281,8 @@ class ChatRepository(
                     tools = tools,
                     external = external,
                 ),
-                )
-            draftKey?.let { drafts.delete(it) }
+            )
+            draftKey?.let { drafts.deleteIfText(it, draftText) }
         }
         dispatch(conversationId)
         return key
@@ -420,13 +424,17 @@ class ChatRepository(
     suspend fun upload(bytes: ByteArray, filename: String, mime: String): UploadDto = api.upload(bytes, filename, mime)
 
     private suspend fun deliver(pendingId: String) {
-        val row = messages.get(pendingId) ?: return
+        // Read and marked in one step: a deletion in between must not be undone by the write.
+        val row = tx.run {
+            messages.get(pendingId)?.takeIf { it.clientMsgId != null }?.also {
+                messages.upsert(it.copy(status = LocalStatus.SENDING, errorCode = null, errorMessage = null))
+            }
+        } ?: return
         val key = row.clientMsgId ?: return
         val request = PostMessageRequest(
             key, row.text, row.model, row.web, decodeIds(row.attachmentsJson),
             tools = if (row.tools) true else null, external = if (row.external) true else null,
         )
-        messages.upsert(row.copy(status = LocalStatus.SENDING, errorCode = null, errorMessage = null))
         val response = post(row, request) ?: return
         val early = commit(row, response)
         if (early != null) reconcile(row.conversationId, response, early)
@@ -453,8 +461,12 @@ class ChatRepository(
         }
     }
 
-    private suspend fun fail(row: MessageEntity, code: String, message: String?) {
-        messages.upsert(row.copy(status = LocalStatus.SEND_FAILED, errorCode = code, errorMessage = message))
+    private suspend fun fail(row: MessageEntity, code: String, message: String?) = tx.run {
+        // Only a row that is still there: when its conversation was deleted while the POST was on its way, the text
+        // has moved to the new chat's draft, and writing the row back would send it again into nowhere.
+        if (messages.get(row.id) != null) {
+            messages.upsert(row.copy(status = LocalStatus.SEND_FAILED, errorCode = code, errorMessage = message))
+        }
     }
 
     /**

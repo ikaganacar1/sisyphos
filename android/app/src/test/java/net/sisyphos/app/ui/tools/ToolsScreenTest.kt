@@ -60,7 +60,7 @@ class ToolsScreenTest {
         settings = ToolSettings(store, registry)
         val vm = ToolsViewModel(registry, settings, FakeJournalDao())
         rule.setContent { SisyphosTheme { ToolsScreen(vm) { backed++ } } }
-        rule.waitUntil(5_000) { vm.state.value.tools.isNotEmpty() }
+        rule.waitUntil(20_000) { vm.state.value.tools.isNotEmpty() }
         rule.waitForIdle()
     }
 

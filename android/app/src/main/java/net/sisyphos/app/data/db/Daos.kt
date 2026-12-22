@@ -287,6 +287,10 @@ interface DraftDao {
     /** Deletes the draft only while it still holds exactly [text] (someone may have typed something else since). */
     @Query("DELETE FROM drafts WHERE conversation_id = :key AND text = :text")
     suspend fun deleteIfText(key: String, text: String)
+
+    /** Texts whose send had begun before [before] and never got as far as a message row (the process died). */
+    @Query("SELECT * FROM drafts WHERE conversation_id LIKE 'sending:%' AND updated_at < :before ORDER BY updated_at")
+    suspend fun inFlightBefore(before: Long): List<DraftEntity>
 }
 
 /** Puts [text] after what the draft of [key] holds (a blank line between), `external` if either part was. */

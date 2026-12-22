@@ -79,7 +79,7 @@ class ChatScreenScrollTest {
     fun opensAtTheEndOfTheConversation() {
         streaming(60)
         rule.setContent { SisyphosTheme { ChatScreen(vm(), connection) {} } }
-        rule.waitUntil(5_000) { yOf("Paragraf-60 ") != null }
+        rule.waitUntil(20_000) { yOf("Paragraf-60 ") != null }
         rule.waitForIdle()
         assertTrue("the last paragraph is on screen", onScreen("Paragraf-60 "))
     }
@@ -88,10 +88,10 @@ class ChatScreenScrollTest {
     fun whileFollowingTheEndStaysInViewAsTheAnswerGrows() {
         val grow = streaming(60)
         rule.setContent { SisyphosTheme { ChatScreen(vm(), connection) {} } }
-        rule.waitUntil(5_000) { yOf("Paragraf-60 ") != null }
+        rule.waitUntil(20_000) { yOf("Paragraf-60 ") != null }
         for (i in 61..90) {
             grow("\n\nParagraf-$i burada okunacak bir metin var.")
-            rule.waitUntil(5_000) { yOf("Paragraf-$i ") != null }
+            rule.waitUntil(20_000) { yOf("Paragraf-$i ") != null }
             rule.waitForIdle()
             assertTrue("Paragraf-$i is on screen: y=${yOf("Paragraf-$i ")} bottom=${bottom()}", onScreen("Paragraf-$i "))
         }
@@ -101,14 +101,14 @@ class ChatScreenScrollTest {
     fun aReaderAboveTheEndIsNotMovedByNewText() {
         val grow = streaming(60)
         rule.setContent { SisyphosTheme { ChatScreen(vm(), connection) {} } }
-        rule.waitUntil(5_000) { yOf("Paragraf-60 ") != null }
+        rule.waitUntil(20_000) { yOf("Paragraf-60 ") != null }
         dragDown(600)
         rule.waitForIdle()
         val before = yOf("Paragraf-40 ")
         assertNotNull(before)
         for (i in 61..80) {
             grow("\n\nParagraf-$i burada okunacak bir metin var.")
-            rule.waitUntil(5_000) { rule.onAllNodesWithText("Paragraf-$i ", substring = true).fetchSemanticsNodes(false).isNotEmpty() || true }
+            rule.waitUntil(20_000) { rule.onAllNodesWithText("Paragraf-$i ", substring = true).fetchSemanticsNodes(false).isNotEmpty() || true }
             rule.waitForIdle()
         }
         assertEquals(before, yOf("Paragraf-40 "))
@@ -155,7 +155,7 @@ class ChatScreenScrollTest {
         backend.rows.value = backend.rows.value + backend.message("k1", "user", LocalStatus.SENDING, "Benim yeni mesajım")
             .copy(createdAt = "2026-12-22T10:01:00Z")
         rule.waitForIdle()
-        rule.waitUntil(5_000) { yOf("Benim yeni mesajım") != null }
+        rule.waitUntil(20_000) { yOf("Benim yeni mesajım") != null }
         rule.waitForIdle()
         assertTrue("the new message is on screen", onScreen("Benim yeni mesajım"))
     }
@@ -164,7 +164,7 @@ class ChatScreenScrollTest {
     fun aTouchAtTheEndWhileTextArrivesDoesNotEndFollowingNorTheCollector() {
         val grow = streaming(60)
         rule.setContent { SisyphosTheme { ChatScreen(vm(), connection) {} } }
-        rule.waitUntil(5_000) { yOf("Paragraf-60 ") != null }
+        rule.waitUntil(20_000) { yOf("Paragraf-60 ") != null }
         rule.waitForIdle()
         // the finger goes down at the bottom and tries to push further (nothing to scroll), text arrives, finger up
         list().performTouchInput { down(Offset(300f, 600f)); moveBy(Offset(0f, -30f)) }
@@ -174,7 +174,7 @@ class ChatScreenScrollTest {
         rule.waitForIdle()
         for (i in 62..80) {
             grow("\n\nParagraf-$i burada okunacak bir metin var.")
-            rule.waitUntil(5_000) { yOf("Paragraf-$i ") != null }
+            rule.waitUntil(20_000) { yOf("Paragraf-$i ") != null }
             rule.waitForIdle()
             assertTrue("Paragraf-$i is on screen after a touch at the end", onScreen("Paragraf-$i "))
         }

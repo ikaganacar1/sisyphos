@@ -63,7 +63,8 @@ class RepositoryChatBackend(
         tools: Boolean,
         external: Boolean,
         draftKey: String?,
-    ) = chat.send(conversationId, text, model, web, attachments, tools, external, draftKey)
+        draftText: String,
+    ) = chat.send(conversationId, text, model, web, attachments, tools, external, draftKey, draftText)
 
     override suspend fun resend(pendingId: String) = chat.resend(pendingId)
     override suspend fun retry(assistantMessageId: String) = chat.retry(assistantMessageId)
@@ -95,6 +96,12 @@ class RepositoryChatBackend(
     override suspend fun appendDraft(key: String, text: String, external: Boolean) = drafts.append(key, text, external)
 
     override suspend fun deleteDraftIf(key: String, text: String) = drafts.deleteIfText(key, text)
+
+    override suspend fun holdDraft(from: String, holdKey: String, text: String, external: Boolean) =
+        drafts.hold(from, holdKey, text, external)
+
+    override suspend fun takeOverDraft(moved: String, text: String, external: Boolean) =
+        drafts.takeOver(moved, text, external)
 
     override val deletions = deleted.gone
 }

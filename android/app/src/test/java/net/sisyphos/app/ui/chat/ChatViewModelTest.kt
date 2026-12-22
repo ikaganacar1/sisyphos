@@ -136,13 +136,14 @@ class FakeChatBackend : ChatBackend {
         tools: Boolean,
         external: Boolean,
         draftKey: String?,
+        draftText: String,
     ): String {
         sentTools += tools
         sentExternal += external
         calls += "send:$conversationId:$text:$model:$web:${attachments.joinToString(",")}"
         sendGate?.await()
         failSend?.let { throw it }
-        draftKey?.let { drafts.remove(it) } // the real one does this in the transaction of the pending row
+        draftKey?.let { deleteDraftIf(it, draftText) } // the real one does this in the transaction of the pending row
         return "k"
     }
 
@@ -218,6 +219,20 @@ class FakeChatBackend : ChatBackend {
 
     override suspend fun deleteDraftIf(key: String, text: String) {
         if (drafts[key]?.text == text) drafts.remove(key)
+    }
+
+    override suspend fun holdDraft(from: String, holdKey: String, text: String, external: Boolean) {
+        drafts[holdKey] = net.sisyphos.app.data.db.DraftEntity(holdKey, text, external, 0)
+        deleteDraftIf(from, text)
+    }
+
+    override suspend fun takeOverDraft(moved: String, text: String, external: Boolean) {
+        val old = drafts[""]
+        if (moved.isNotBlank() && old != null && old.text.endsWith(moved)) {
+            drafts[""] = old.copy(text = old.text.removeSuffix(moved) + text, external = external || old.external)
+        } else {
+            appendDraft("", text, external)
+        }
     }
 
     override val deletions: kotlinx.coroutines.flow.Flow<net.sisyphos.app.data.ConversationGone> get() = gone
@@ -654,6 +669,37 @@ class ChatViewModelTest {
         assertEquals("yeni sohbetin metni", backend.drafts["new-c"]!!.text)
         assertNull(backend.drafts[""]) // not in the next new chat
         assertEquals("", vm(null).state.value.draft)
+    }
+
+    @Test
+    fun aSecondNewChatNeitherShowsNorLosesTextWhileTheFirstOneIsStillBeingCreated() {
+        val (store, first) = dying(null)
+        backend.createGate = kotlinx.coroutines.CompletableDeferred()
+        first.setDraft("ilk sohbetin metni")
+        first.send()
+        store.clear() // left while the create call waits
+        val second = vm(null)
+        assertEquals("", second.state.value.draft) // the first text is on its way, not a draft
+        second.setDraft("ikinci sohbetin metni")
+        second.screenPaused() // stored under the key every new chat shares
+        backend.createGate!!.complete(Unit)
+        assertTrue(backend.calls.contains("send:new-c:ilk sohbetin metni:muse-fast:false:"))
+        assertEquals("ikinci sohbetin metni", backend.drafts[""]!!.text)
+        assertEquals(setOf(""), backend.drafts.keys) // nothing of the first is left behind
+    }
+
+    @Test
+    fun theDraftOfAConversationDeletedElsewhereMovesOnceWithWhatWasTypedSince() {
+        val vm = vm()
+        vm.setDraft("yarım kalan")
+        vm.screenPaused() // stored
+        vm.screenResumed()
+        vm.setDraft("yarım kalan cümle") // not stored yet
+        // the data layer applies the deletion: the stored draft goes to the new chat
+        backend.drafts.remove("c1")
+        backend.drafts[""] = net.sisyphos.app.data.db.DraftEntity("", "eski taslak\n\nyarım kalan", false, 0)
+        backend.gone.tryEmit(net.sisyphos.app.data.ConversationGone("c1", true))
+        assertEquals("eski taslak\n\nyarım kalan cümle", backend.drafts[""]!!.text)
     }
 
     @Test

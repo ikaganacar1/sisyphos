@@ -24,12 +24,14 @@ import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.util.concurrent.atomic.AtomicLong
 import net.sisyphos.app.data.ChatRepository
 import net.sisyphos.app.data.ConversationGone
+import net.sisyphos.app.data.IN_FLIGHT_DRAFT
 import net.sisyphos.app.data.NEW_CHAT_DRAFT
 import net.sisyphos.app.data.ModelInfo
 import net.sisyphos.app.data.db.ConversationEntity
@@ -59,7 +61,7 @@ interface ChatBackend {
     suspend fun refreshModels()
     suspend fun create(model: String?): String
     suspend fun send(conversationId: String, text: String, model: String?, web: Boolean,
-        attachments: List<String>, tools: Boolean, external: Boolean, draftKey: String?): String
+        attachments: List<String>, tools: Boolean, external: Boolean, draftKey: String?, draftText: String): String
     suspend fun resend(pendingId: String)
     suspend fun retry(assistantMessageId: String): String?
     suspend fun cancel(runId: String)
@@ -91,6 +93,12 @@ interface ChatBackend {
 
     /** Removes the draft of [key] if it still holds exactly [text]. */
     suspend fun deleteDraftIf(key: String, text: String)
+
+    /** Moves the draft [from] to [holdKey] while its send creates the conversation. */
+    suspend fun holdDraft(from: String, holdKey: String, text: String, external: Boolean)
+
+    /** What the field of a deleted conversation holds goes to the new chat, in place of the stored copy [moved]. */
+    suspend fun takeOverDraft(moved: String, text: String, external: Boolean)
 
     /** Conversations deleted somewhere else (after Room has been changed). */
     val deletions: Flow<ConversationGone>
@@ -352,7 +360,7 @@ class ChatViewModel(
             val kept = movedText || typed.text.isNotBlank()
             if (typed.text.isNotBlank()) {
                 try {
-                    backend.appendDraft(NEW_CHAT_DRAFT, typed.text, typed.external)
+                    backend.takeOverDraft(persisted.text, typed.text, typed.external)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) {
@@ -508,7 +516,7 @@ class ChatViewModel(
         val webOn = web.value
         val toolsOn = tools.value && state.value.toolsAvailable
         val model = state.value.model
-        val oldKey = draftKey()
+        var heldKey = draftKey()
         // The text is in the store before anything else happens; it stays there until the message row exists.
         val stored = flushDraft()
         // Cleared before the (slow) create, otherwise a second tap would create a second conversation.
@@ -519,6 +527,12 @@ class ChatViewModel(
         backend.scope.launch {
             try {
                 stored.join()
+                if (heldKey == NEW_CHAT_DRAFT) {
+                    // Every new chat shares that key: give this text its own while the conversation is created.
+                    val own = IN_FLIGHT_DRAFT + java.util.UUID.randomUUID()
+                    if (runCatching { backend.holdDraft(heldKey, own, sentDraft, external) }.isSuccess) heldKey = own
+                    coroutineContext.ensureActive()
+                }
                 val id = conversationId.value ?: try {
                     backend.create(model).also { created ->
                         conversationId.value = created
@@ -533,17 +547,17 @@ class ChatViewModel(
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    giveBack(sentDraft, external, sentAttachments, oldKey)
+                    giveBack(sentDraft, external, sentAttachments, heldKey)
                     events.trySend(ChatEvent.Error(ChatError.CREATE))
                     return@launch
                 }
                 try {
                     // The draft goes in the same transaction that stores the pending row (never both, never neither).
-                    backend.send(id, text, model, webOn, files, toolsOn, external, draftKey = oldKey)
+                    backend.send(id, text, model, webOn, files, toolsOn, external, heldKey, sentDraft)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    giveBack(sentDraft, external, sentAttachments, oldKey)
+                    giveBack(sentDraft, external, sentAttachments, heldKey)
                     events.trySend(ChatEvent.Error(ChatError.SEND))
                 }
             } finally {
@@ -572,7 +586,10 @@ class ChatViewModel(
         draft.update {
             Draft(if (it.text.isEmpty()) text else text + "\n" + it.text, it.version + 1, it.external || external)
         }
-        if (fromKey != null && fromKey != key) backend.deleteDraftIf(fromKey, text)
+        if (fromKey != null && fromKey != key) {
+            flushDraft().join() // stored under its own key first, so that it is never in neither place
+            backend.deleteDraftIf(fromKey, text)
+        }
         if (attachments.value.isEmpty()) attachments.value = files
     }
 

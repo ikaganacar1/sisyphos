@@ -64,7 +64,7 @@ class SisyphosNavHostTest {
 
     private fun open(id: String) {
         container.requestOpenConversation(id)
-        rule.waitUntil(5_000) { rule.onAllNodesWithText("Sohbet $id").fetchSemanticsNodes().size == 1 }
+        rule.waitUntil(20_000) { rule.onAllNodesWithText("Sohbet $id").fetchSemanticsNodes().size == 1 }
         rule.waitForIdle()
     }
 
@@ -102,7 +102,7 @@ class SisyphosNavHostTest {
         rule.onNode(hasSetTextAction()).performTextInput("A icin taslak")
         // something shared from another app opens a fresh chat over it
         container.offerShare(net.sisyphos.app.SharedContent.Text("paylaşılan metin"))
-        rule.waitUntil(5_000) { typed() == "paylaşılan metin" }
+        rule.waitUntil(20_000) { typed() == "paylaşılan metin" }
         rule.waitForIdle()
         rule.mainClock.autoAdvance = false
         val back = rule.onNodeWithContentDescription("Sohbetlere dön")

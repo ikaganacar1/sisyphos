@@ -141,6 +141,9 @@ class FakeDraftDao : net.sisyphos.app.data.db.DraftDao {
     override suspend fun deleteIfText(key: String, text: String) {
         if (rows.value[key]?.text == text) delete(key)
     }
+
+    override suspend fun inFlightBefore(before: Long) =
+        rows.value.values.filter { it.conversationId.startsWith("sending:") && it.updatedAt < before }.sortedBy { it.updatedAt }
 }
 
 class FakeSyncDao : SyncDao {

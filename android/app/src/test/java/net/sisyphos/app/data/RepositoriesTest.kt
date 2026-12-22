@@ -524,6 +524,49 @@ class RepositoriesTest {
     }
 
     @Test
+    fun aPostThatFailsAfterTheDeletionDoesNotBringTheRowBack() = runTest {
+        fakes.messages.upsert(
+            net.sisyphos.app.data.db.MessageEntity(
+                "K9", "c1", "user", "yolda", LocalStatus.SENDING, null, createdAt = "t", clientMsgId = "K9",
+            ),
+        )
+        server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse {
+                kotlinx.coroutines.runBlocking {
+                    deleted.mark("c1")
+                    fakes.messages.deleteByConversation("c1")
+                }
+                return error(503, "busy") // counts as "did not get through": it would even be sent again by itself
+            }
+        }
+        chat.resend("K9")
+        assertNull(fakes.messages.get("K9"))
+        assertTrue(fakes.messages.resumable().isEmpty())
+    }
+
+    @Test
+    fun aSendRemovesOnlyTheDraftItWasTypedIn() = runTest {
+        fakes.drafts.upsert(net.sisyphos.app.data.db.DraftEntity("c1", "başka ekranda yazılan", false, 1))
+        server.enqueue(accepted())
+        chat.send("c1", "merhaba", draftKey = "c1", draftText = "merhaba ")
+        assertEquals("başka ekranda yazılan", fakes.drafts.get("c1")!!.text)
+    }
+
+    @Test
+    fun aTextWhoseSendDiedWithTheProcessComesBackAsTheNewChatsDraft() = runTest {
+        val store = DraftStore(fakes.tx, fakes.drafts) { 50 }
+        store.save("", "ilk", false)
+        store.hold("", "sending:1", "ilk", true) // the send began, the process died while the conversation was created
+        assertNull(fakes.drafts.get(""))
+        store.recoverInFlight(before = 50) // a send of this process is not touched
+        assertNull(fakes.drafts.get(""))
+        store.recoverInFlight(before = 51)
+        assertEquals("ilk", fakes.drafts.get("")!!.text)
+        assertTrue(fakes.drafts.get("")!!.external)
+        assertNull(fakes.drafts.get("sending:1"))
+    }
+
+    @Test
     fun aDraftMovesToTheNewChatWhenTheListShowsItsConversationIsGoneAndAnOwnDeleteDropsIt() = runTest {
         fakes.conversations.upsert(net.sisyphos.app.data.db.ConversationEntity("c8", "a", null, "t", "t"))
         fakes.conversations.upsert(net.sisyphos.app.data.db.ConversationEntity("c9", "b", null, "t", "t"))
