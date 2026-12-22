@@ -50,7 +50,7 @@ STOPPED=false  # this run stopped the gateway and has not started it again yet
 say() { printf '%s\n' "$*" >&2 || true; }   # messages never stop a restore: a dead terminal makes printf fail
 note() { printf '%s\n' "$*" || true; }
 step() { printf '\n== %s\n' "$*" || true; }
-die() { printf 'install-gateway: %s\n' "$*" >&2; exit 1; }
+die() { say "install-gateway: $*"; exit 1; }
 
 as_owner() {  # run a command as the checkout's owner with a clean environment: never as root inside the checkout
     runuser -u "$OWNER" -- env -i PATH=/usr/bin:/bin LC_ALL=C.UTF-8 GIT_NO_REPLACE_OBJECTS=1 "$@"
@@ -90,13 +90,13 @@ unit_wanted() {  # $1 = unit: was it meant to run? A crash-looping one is "activ
 }
 gateway_wanted() { unit_wanted sisyphos-gateway; }
 
-probe_edge() {  # the unit is active and a TLS connection is accepted (HTTP 400 without a certificate counts)
+probe_edge() {  # the unit is active and answers a client without a certificate with 400, as the edge must
     local deadline=$((SECONDS + PROBE_SECONDS)) code
     while ((SECONDS < deadline)); do
         if systemctl is-active --quiet sisyphos-edge; then
             code="$(curl -sk -o /dev/null -w '%{http_code}' --connect-timeout 2 --max-time 5 "$EDGE_URL" 2>/dev/null \
                     || true)"
-            if [[ -n $code && $code != 000 ]]; then return 0; fi
+            if [[ $code == 400 ]]; then return 0; fi  # nginx itself rejects a client without a certificate
         fi
         sleep "$PROBE_SLEEP"
     done
@@ -132,11 +132,14 @@ refresh_edge() {  # $1 = a copy of the edge unit that was installed before ("" i
     return 1
 }
 
-gateway_answers() {  # once: any HTTP answer from the app counts (a 401 is expected)
-    local code
-    code="$(curl -s -o /dev/null -w '%{http_code}' --connect-timeout 2 --max-time 5 \
-                --unix-socket "$SOCKET" http://localhost/api/v1/devices 2>/dev/null || true)"
-    [[ -n $code && $code != 000 ]]
+gateway_answers() {  # once: the app itself must answer /hello without a certificate header with 401 and its own code
+    local out code body
+    out="$(curl -s -w '\n%{http_code}' --connect-timeout 2 --max-time 5 \
+               --unix-socket "$SOCKET" http://localhost/api/v1/hello 2>/dev/null || true)"
+    code="${out##*$'\n'}"
+    body="${out%$'\n'*}"
+    # A listening but broken release (500, 502, 503, an HTML error page) must not pass, nor get a .good mark.
+    [[ $code == 401 && $body == *'"code":"unauthorized"'* ]]
 }
 
 probe_gateway() {  # gives up after PROBE_SECONDS
@@ -186,6 +189,87 @@ save_bundle() {  # $1 = the release link being replaced; the gateway must be sto
 put() {  # $1 = file, $2 = place: copy keeping owner and mode, then rename into place
     cp -p "$1" "$2.restore" && mv -f "$2.restore" "$2"
 }
+
+# The device state of the database being replaced, carried into the restored snapshot. Run as the service user with the
+# system Python in isolated mode: never code from the checkout. Exit 0: done and checked; 2: the current database cannot
+# be read; 3: the schemas have too few columns in common; 4: the result did not check out (nothing is committed then).
+read -r -d '' RECONCILE_PY <<'PY' || true
+import sqlite3, sys
+
+def fail(code, message):
+    print("reconcile: " + message, file=sys.stderr)
+    sys.exit(code)
+
+current_path, restored_path = sys.argv[1], sys.argv[2]
+try:
+    cur = sqlite3.connect(current_path, timeout=5)
+    if cur.execute("PRAGMA quick_check").fetchone()[0] != "ok":
+        fail(2, "the current database fails its integrity check")
+    cur_cols = [row[1] for row in cur.execute("PRAGMA table_info(devices)")]
+except sqlite3.Error as error:
+    fail(2, "cannot read the current database: %s" % error)
+if not cur_cols:
+    fail(2, "the current database has no devices table")
+rest = sqlite3.connect(restored_path, timeout=5, isolation_level=None)
+rest_cols = [row[1] for row in rest.execute("PRAGMA table_info(devices)")]
+common = [column for column in cur_cols if column in rest_cols]
+if not {"id", "name", "cert_sha256", "created_at", "revoked_at"} <= set(common):
+    fail(3, "the two devices tables share too few columns: %s" % common)
+select = ", ".join(common)
+cur_rows = [dict(zip(common, row)) for row in cur.execute("SELECT %s FROM devices ORDER BY created_at" % select)]
+known = {row[0]: row[1] for row in rest.execute("SELECT cert_sha256, revoked_at FROM devices")}
+ids = {row[0] for row in rest.execute("SELECT id FROM devices")}
+revoked, added, skipped = 0, 0, []
+rest.execute("BEGIN IMMEDIATE")
+try:
+    for row in cur_rows:  # first the revocations: a name freed here may be taken by a device added below
+        fingerprint = row["cert_sha256"]
+        if fingerprint in known and row["revoked_at"] and not known[fingerprint]:
+            rest.execute("UPDATE devices SET revoked_at = ? WHERE cert_sha256 = ?", (row["revoked_at"], fingerprint))
+            revoked += 1
+    for row in cur_rows:  # then the phones paired (and maybe revoked) since the snapshot
+        if row["cert_sha256"] in known:
+            continue
+        if row["id"] in ids:
+            skipped.append(row["name"])
+            continue
+        rest.execute("SAVEPOINT one")
+        try:
+            rest.execute("INSERT INTO devices (%s) VALUES (%s)" % (select, ", ".join("?" * len(common))),
+                         [row[column] for column in common])
+            rest.execute("RELEASE one")
+            added += 1
+        except sqlite3.IntegrityError:
+            rest.execute("ROLLBACK TO one")
+            rest.execute("RELEASE one")
+            skipped.append(row["name"])
+    for row in cur_rows:  # check before anything is committed: every revocation holds
+        if row["revoked_at"]:
+            found = rest.execute("SELECT revoked_at FROM devices WHERE cert_sha256 = ?", (row["cert_sha256"],)).fetchone()
+            if found is not None and not found[0]:
+                raise RuntimeError("revocation of %s did not hold" % row["name"])
+    rest.execute("COMMIT")
+except Exception as error:
+    rest.execute("ROLLBACK")
+    fail(4, "not applied: %s" % error)
+if rest.execute("PRAGMA quick_check").fetchone()[0] != "ok":
+    fail(4, "the restored database fails its integrity check")
+print("devices carried over: %d revocations, %d phones paired since the snapshot" % (revoked, added))
+if skipped:
+    print("not carried over (a clash with the snapshot; they must pair again): %s" % ", ".join(skipped))
+PY
+
+read -r -d '' LIST_PY <<'PY' || true
+import sqlite3, sys
+connection = sqlite3.connect(sys.argv[1], timeout=5)
+for name, fingerprint, created in connection.execute(
+        "SELECT name, cert_sha256, created_at FROM devices WHERE revoked_at IS NULL ORDER BY created_at"):
+    print("  %s  (certificate %s, paired %s)" % (name, fingerprint[:12], created))
+PY
+
+as_service() { runuser -u sisyphos -- "$@"; }  # the service user owns the database files; root does not run this code
+reconcile_devices() { as_service /usr/bin/python3 -I -c "$RECONCILE_PY" "$1" "$2"; }
+list_devices_of() { as_service /usr/bin/python3 -I -c "$LIST_PY" "$1"; }
 
 release_is_good() {  # $1 = release link (releases/<sha>): see the header for how the two rules combine
     if [[ -f $PREFIX/$1/.good ]]; then return 0; fi
@@ -247,7 +331,7 @@ switch_release() {  # $1 = sha; the release, PKI and staged configuration are re
 }
 
 rollback_release() {
-    local release file name running=false answer saved edge_changed=false edge_prev="" edge_ok=true
+    local release file name running=false answer saved work reconcile_status hold=false edge_changed=false edge_prev="" edge_ok=true
     [[ -f $PREFIX/rollback/release ]] || die "there is no rollback bundle in $PREFIX/rollback; nothing to roll back to"
     release="$(<"$PREFIX/rollback/release")"
     [[ $release =~ ^releases/[0-9a-f]{40}$ && -f $PREFIX/$release/.complete ]] \
@@ -272,10 +356,33 @@ rollback_release() {
         saved="$PREFIX/rolled-back/$(date -u +%Y%m%dT%H%M%SZ)"
         install -d -m 0700 "$PREFIX/rolled-back"
         mkdir -m 0700 "$saved" || die "$saved exists already; not overwriting it"
+        # A working copy of the current database, readable by the service user, for the device reconcile below.
+        work="$STATE/.rollback-current.sqlite"
+        rm -f "$work" "$work-journal"
+        if [[ -e $STATE/gateway.sqlite ]]; then cp -p "$STATE/gateway.sqlite" "$work"; fi
+        if [[ -e $STATE/gateway.sqlite-journal ]]; then cp -p "$STATE/gateway.sqlite-journal" "$work-journal"; fi
         for name in gateway.sqlite gateway.sqlite-journal; do
             if [[ -e $STATE/$name ]]; then mv -f "$STATE/$name" "$saved/$name"; fi
             if [[ -e $PREFIX/rollback/$name ]]; then put "$PREFIX/rollback/$name" "$STATE/$name"; fi
         done
+        # The snapshot predates the upgrade: a phone revoked since then would be authorized again. Carry the device
+        # state of the database being replaced into the restored one, before the gateway can start.
+        if [[ -e $work ]]; then
+            reconcile_status=0
+            reconcile_devices "$work" "$STATE/gateway.sqlite" || reconcile_status=$?
+            rm -f "$work" "$work-journal"
+            if [[ $reconcile_status -ne 0 ]]; then
+                say "install-gateway: THE DEVICE STATE OF THE CURRENT DATABASE COULD NOT BE CARRIED OVER (exit $reconcile_status)."
+                say "  Phones revoked since the upgrade may be authorized again. The restored database authorizes:"
+                list_devices_of "$STATE/gateway.sqlite" >&2 || say "  (it cannot be read either)"
+                printf 'Type "authorize" to start the gateway with exactly these phones, anything else leaves it stopped: ' || true
+                read -r answer || answer=""
+                if [[ $answer != authorize ]]; then
+                    hold=true
+                    STOPPED=false  # cleanup must not start it
+                fi
+            fi
+        fi
     else
         note "The bundle has no database (there was none): the current one is left as it is."
     fi
@@ -291,11 +398,16 @@ rollback_release() {
     ln -sfn "$release" "$PREFIX/current.new"
     mv -T "$PREFIX/current.new" "$PREFIX/current"
     systemctl daemon-reload
-    if [[ $running == true ]]; then systemctl restart sisyphos-gateway; STOPPED=false; fi
+    if [[ $running == true && $hold == false ]]; then systemctl restart sisyphos-gateway; STOPPED=false; fi
     refresh_edge "$edge_prev" "$edge_changed" || edge_ok=false
     note ""
     note "Rolled back to $release."
-    if [[ $running == true ]]; then
+    if [[ $hold == true ]]; then
+        say "install-gateway: the gateway is LEFT STOPPED. Files, release and database are restored. To go on:"
+        say "  sudo sisyphos-pair list; sudo sisyphos-pair revoke <name>   (revoke every phone you know was revoked before)"
+        say "  then sudo systemctl restart sisyphos-gateway   (the current database is kept in $saved)"
+        exit 1
+    elif [[ $running == true ]]; then
         probe_or_die
         touch "$PREFIX/$release/.good"
     else

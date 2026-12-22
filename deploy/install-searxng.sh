@@ -16,6 +16,7 @@ DIR=/etc/sisyphos/searxng
 PORT=127.0.0.1:8890
 HEALTH_SECONDS=60  # the health check deadline
 HEALTH_SLEEP=2     # pause between health probes
+LOCK=/run/sisyphos-searxng-install.lock  # /run is root-only
 SEARXNG_ID=977  # uid and gid of the image's `searxng` user (measured)
 
 say() { printf '%s\n' "$*" >&2 || true; }   # messages never stop a rollback: a dead terminal makes printf fail
@@ -23,10 +24,10 @@ note() { printf '%s\n' "$*" || true; }
 step() { printf '\n== %s\n' "$*" || true; }
 die() { say "install-searxng: $*"; exit 1; }
 
-write_settings() {  # $1 = secret_key; the file is created under umask 077, then handed to the container's group
+write_settings() {  # $1 = secret_key; staged beside the live file (the live one stays until the cutover)
     (
         umask 077
-        cat > "$DIR/settings.yml.new" <<YAML
+        cat > "$DIR/settings.yml.stage" <<YAML
 use_default_settings:
   engines:
     keep_only: [duckduckgo, yahoo, yandex]
@@ -49,9 +50,8 @@ outgoing:
   request_timeout: 4.0
 YAML
     )
-    chown "root:$SEARXNG_ID" "$DIR/settings.yml.new"
-    chmod 0640 "$DIR/settings.yml.new"
-    mv -f "$DIR/settings.yml.new" "$DIR/settings.yml"
+    chown "root:$SEARXNG_ID" "$DIR/settings.yml.stage"
+    chmod 0640 "$DIR/settings.yml.stage"
 }
 
 check_answer() {  # stdin: SearXNG's JSON answer; succeeds when it has a `results` list, and reports what it saw
@@ -97,11 +97,13 @@ recover_leftovers() {  # an interrupted run left $NAME-prev (and maybe settings.
 
 WANT=""        # the label of the container this run creates
 PENDING=false  # the swap has begun and the new container has not passed the health check yet
+RESTORED=""    # after a rollback: "answers", "silent" (restored but not answering) or "none" (nothing to restore)
 
 set_traps() {  # HUP is a dropped terminal (ssh): it is handled like INT and TERM
     trap 'on_signal 130' INT
     trap 'on_signal 143' TERM
     trap 'on_signal 129' HUP
+    trap on_exit EXIT
 }
 
 rollback() {  # bring the old container and settings back; nothing may interrupt it, or both containers could be lost
@@ -112,8 +114,10 @@ rollback() {  # bring the old container and settings back; nothing may interrupt
         docker rm -f "$NAME" >/dev/null 2>&1 || true   # the new one (or nothing, if the swap had just begun)
         if [[ -f $DIR/settings.yml.prev ]]; then mv -f "$DIR/settings.yml.prev" "$DIR/settings.yml"; fi
         docker rename "$NAME-prev" "$NAME"
-        docker start "$NAME" >/dev/null
-        say "install-searxng: the previous $NAME is running again"
+        if docker start "$NAME" >/dev/null; then RESTORED=silent; else
+            RESTORED=failed
+            say "install-searxng: docker start of the previous $NAME FAILED"
+        fi
     else
         # No old container was set aside: $NAME is either the new one (remove it) or, if the swap had not begun, the
         # old one that still runs (leave it).
@@ -122,8 +126,37 @@ rollback() {  # bring the old container and settings back; nothing may interrupt
             docker rm -f "$NAME" >/dev/null 2>&1 || true
         fi
         if [[ -f $DIR/settings.yml.prev ]]; then mv -f "$DIR/settings.yml.prev" "$DIR/settings.yml"; fi
+        RESTORED=none
     fi
-    set_traps
+    set_traps  # the restore is done: from here a signal may end the run
+    if [[ $RESTORED == silent ]]; then
+        # Judge the restored container the way a new one is judged: it must really answer.
+        if wait_healthy; then
+            RESTORED=answers
+            say "install-searxng: the previous $NAME is running again and answers"
+        else
+            say "install-searxng: the previous $NAME was started again but DOES NOT ANSWER with a results list (journalctl or docker logs $NAME)"
+        fi
+    fi
+}
+
+restored_note() {  # what to add to a message after a rollback, honestly
+    case $RESTORED in
+        answers) printf 'the previous container answers again' ;;
+        silent) printf 'the previous container was restored but DOES NOT ANSWER' ;;
+        failed) printf 'the previous container was restored but COULD NOT BE STARTED' ;;
+        *) printf 'there was no previous container to restore' ;;
+    esac
+}
+
+on_exit() {  # an ordinary shell error after the cutover began (set -e) must restore too
+    local result=$?
+    rm -f "$DIR/settings.yml.stage"  # a staged file that never became live
+    if [[ $PENDING == true && $result -ne 0 ]]; then
+        say "install-searxng: failed after the swap began; putting the old container and settings back"
+        rollback
+    fi
+    exit "$result"
 }
 
 on_signal() {  # $1 = exit status; a second signal while this runs is ignored
@@ -142,6 +175,8 @@ main() {
     require_root
     set_traps
     [[ $# -eq 0 ]] || die "usage: sudo deploy/install-searxng.sh"
+    exec 9>"$LOCK"
+    flock -n 9 || die "another install is running"
     local secret="" want current running replaced=false
 
     step "Settings in $DIR"
@@ -152,23 +187,30 @@ main() {
             || true
     fi
     if [[ -z $secret ]]; then secret="$(openssl rand -hex 32)"; fi
-    if [[ -f $DIR/settings.yml ]]; then cp -p "$DIR/settings.yml" "$DIR/settings.yml.prev"; fi
-    write_settings "$secret"
+    write_settings "$secret"   # staged beside the live file: nothing live changes before the pull has worked
 
     step "Container $NAME"
-    docker pull "$IMAGE"
+    if ! docker pull "$IMAGE"; then
+        rm -f "$DIR/settings.yml.stage"
+        die "docker pull failed; nothing was changed"
+    fi
     local -a RUN_ARGS=(--restart unless-stopped -p "$PORT:8080" --user "$SEARXNG_ID:$SEARXNG_ID"
                        -e FORCE_OWNERSHIP=false --cap-drop ALL --security-opt no-new-privileges
                        --log-opt max-size=10m --log-opt max-file=3 --pids-limit 256 --memory 1g
                        -v "$DIR:/etc/searxng:ro" "$IMAGE")
-    want="$({ cat "$DIR/settings.yml"; printf '%s\n' "${RUN_ARGS[@]}"; } | sha256sum | cut -d' ' -f1)"
+    want="$({ cat "$DIR/settings.yml.stage"; printf '%s\n' "${RUN_ARGS[@]}"; } | sha256sum | cut -d' ' -f1)"
     WANT="$want"
     current="$(docker inspect --format '{{ index .Config.Labels "sisyphos.want" }}' "$NAME" 2>/dev/null || true)"
     running="$(docker inspect --format '{{ .State.Running }}' "$NAME" 2>/dev/null || true)"
     if [[ $current == "$want" && $running == true ]]; then
+        rm -f "$DIR/settings.yml.stage"
         note "unchanged: $NAME already runs this configuration"
     else
-        PENDING=true  # before the first change: the old container is renamed, stopped, and may need to come back
+        # The protected cutover: from here every failure (a signal, a shell error, a bad health check) goes through
+        # rollback, which needs settings.yml.prev and, if it was set aside, $NAME-prev.
+        PENDING=true
+        if [[ -f $DIR/settings.yml ]]; then cp -p "$DIR/settings.yml" "$DIR/settings.yml.prev"; fi
+        mv -f "$DIR/settings.yml.stage" "$DIR/settings.yml"
         if [[ $running == true ]]; then
             docker rename "$NAME" "$NAME-prev"
             docker stop "$NAME-prev" >/dev/null
@@ -178,7 +220,7 @@ main() {
         replaced=true
         if ! docker run -d --name "$NAME" --label "sisyphos.want=$want" "${RUN_ARGS[@]}"; then
             rollback
-            die "docker run failed; rolled back"
+            die "docker run failed; rolled back, $(restored_note)"
         fi
     fi
 
@@ -186,7 +228,7 @@ main() {
     if ! wait_healthy; then
         if [[ $replaced == true ]]; then
             rollback
-            die "SearXNG did not return a JSON answer with a results list within 60 s; rolled back"
+            die "SearXNG did not return a JSON answer with a results list within 60 s; rolled back, $(restored_note)"
         fi
         rm -f "$DIR/settings.yml.prev"   # the settings did not change: the backup is a stale copy
         die "the running $NAME (unchanged) does not answer with a results list; left as it is"
