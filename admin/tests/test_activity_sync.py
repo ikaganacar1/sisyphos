@@ -1,8 +1,10 @@
 import asyncio
+import time
 from datetime import datetime, timezone
 
 import pytest
 
+from history import daily_date
 from telemetry import Telemetry
 
 
@@ -40,7 +42,8 @@ class Response:
 
 
 def requests_counted(store):
-    return store.daily.read("requests", "alpha", datetime.now().date(), datetime.now().date())["metrics"]["requests"][0]["total"]
+    today = daily_date(time.time())  # the panel's own day (Istanbul), not this machine's: they differ for three hours in UTC
+    return store.daily.read("requests", "alpha", today, today)["metrics"]["requests"][0]["total"]
 
 
 def test_counting_resumes_after_the_router_database_restarts(tmp_path):
