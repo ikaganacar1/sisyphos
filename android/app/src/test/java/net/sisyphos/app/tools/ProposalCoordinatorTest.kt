@@ -29,10 +29,12 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ProposalCoordinatorTest {
-    private class FakeToolApi : ToolResultApi {
+    private class FakeToolApi(private val journal: net.sisyphos.app.data.FakeJournalDao) : ToolResultApi {
         val posted = mutableListOf<Pair<String, ToolResultRequest>>()
         var failWith: Exception? = null
-        var pending: List<ToolProposalData> = emptyList()
+        /** Proposals the gateway no longer lists as pending (timed out there); every journal row is pending else. */
+        val notPending = mutableSetOf<String>()
+        var runFailsWith: Exception? = null
 
         override suspend fun postToolResult(runId: String, request: ToolResultRequest): ToolResultResponse {
             failWith?.let { failWith = null; throw it }
@@ -40,7 +42,12 @@ class ProposalCoordinatorTest {
             return ToolResultResponse(true)
         }
 
-        override suspend fun run(id: String) = RunDto(id = id, pendingProposals = pending)
+        override suspend fun run(id: String): RunDto {
+            runFailsWith?.let { throw it }
+            val pending = journal.rows.value.values.filter { it.runId == id && it.proposalId !in notPending }
+                .map { ToolProposalData(proposalId = it.proposalId, runId = id, tool = it.tool) }
+            return RunDto(id = id, pendingProposals = pending)
+        }
     }
 
     private class RecordingNotifier : ToolNotifier {
@@ -57,7 +64,7 @@ class ProposalCoordinatorTest {
 
     private val daos = Fakes()
     private var now = 1_000_000L
-    private val api = FakeToolApi()
+    private val api = FakeToolApi(daos.journal)
     private val notifier = RecordingNotifier()
     private val probe = FakeDeviceProbe(battery = 80)
     private var registry = ToolRegistry.default(probe)
@@ -329,10 +336,38 @@ class ProposalCoordinatorTest {
         c.receive(proposal(tool = "test.critical"))
         advanceUntilIdle()
         assertEquals("ask", row().decision)
-        c.approve("P1") // the gateway no longer lists it as pending
+        api.notPending += "P1" // the gateway no longer lists it as pending
+        c.approve("P1")
         advanceUntilIdle()
         assertEquals(JournalState.EXPIRED.wire, row().state)
         assertEquals(0, calls)
+    }
+
+    @Test
+    fun aReplayedProposalTheGatewayTimedOutNeverRuns() = runTest {
+        api.notPending += "P1"
+        val c = coordinator()
+        c.receive(proposal())
+        advanceUntilIdle()
+        assertEquals(JournalState.EXPIRED.wire, row().state)
+        assertEquals(0, probe.reads)
+        assertTrue(api.posted.isEmpty())
+        assertTrue("P1" in notifier.cancelled)
+    }
+
+    @Test
+    fun aGatewayErrorBeforeExecutingLeavesTheRowApprovedUntilResume() = runTest {
+        api.runFailsWith = IOException()
+        val c = coordinator()
+        c.receive(proposal())
+        advanceUntilIdle()
+        assertEquals(JournalState.APPROVED.wire, row().state)
+        assertEquals(0, probe.reads)
+        api.runFailsWith = null
+        c.resume()
+        advanceUntilIdle()
+        assertEquals(JournalState.REPORTED.wire, row().state)
+        assertEquals(1, probe.reads)
     }
 
     @Test
@@ -342,10 +377,8 @@ class ProposalCoordinatorTest {
             listOf(testSpec("test.critical", Risk.CRITICAL, { calls++; JsonObject(emptyMap()) }, Policy.ASK)),
         )
         settings = mapOf("test.critical" to ToolSetting(true, Policy.ASK))
-        val data = proposal(tool = "test.critical")
-        api.pending = listOf(data)
         val c = coordinator()
-        c.receive(data)
+        c.receive(proposal(tool = "test.critical"))
         advanceUntilIdle()
         c.approve("P1")
         advanceUntilIdle()

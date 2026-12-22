@@ -194,9 +194,16 @@ class ProposalCoordinator(
     private suspend fun execute(id: String) {
         val row = journal.get(id) ?: return
         val spec = registry.get(row.tool) ?: return
-        if (spec.risk == Risk.CRITICAL && !stillPending(row)) { // §11.3: ask the gateway right before acting
-            journal.moveTo(id, JournalState.EXPIRED, clock())
-            return
+        // §11.3: ask the gateway right before acting; its deadline is the authoritative one, so a replayed
+        // proposal that already timed out there can never get a fresh window here.
+        when (pendingAtGateway(row)) {
+            null -> return // cannot tell: stays APPROVED, resume() tries again and expireIfLate ends it
+            false -> {
+                journal.moveTo(id, JournalState.EXPIRED, clock()) // the server settled it already: no report
+                notifier.cancel(id)
+                return
+            }
+            true -> Unit
         }
         // EXECUTING is on disk before the tool runs: a crash in between can never run it twice unnoticed (§11.3).
         if (!journal.moveTo(id, JournalState.EXECUTING, clock())) return
@@ -229,12 +236,13 @@ class ProposalCoordinator(
         if (moved) report(row.proposalId)
     }
 
-    private suspend fun stillPending(row: JournalEntity): Boolean = try {
+    /** Does the gateway still list the proposal as pending? Null when it cannot be told (network or API error). */
+    private suspend fun pendingAtGateway(row: JournalEntity): Boolean? = try {
         api.run(row.runId).pendingProposals.any { it.proposalId == row.proposalId }
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
-        false
+        null
     }
 
     private suspend fun report(id: String) {
