@@ -786,3 +786,20 @@ def test_install_sh_removes_what_it_installed_when_it_fails_before_the_cutover()
     assert text.index("created=1") < text.index("install -m 0755 \"$stage/llama-swap\"")
     assert text.index("created=1") > text.index("exec 9>") and text.index("created=1") < text.index("changed=1")
     subprocess.run(["bash", "-n", str(ROOT / "install.sh")], check=True)
+
+
+def test_the_ci_workflow_is_read_only_and_pins_every_action_to_a_commit():
+    import yaml
+
+    path = ROOT / ".github" / "workflows" / "tests.yml"
+    workflow = yaml.safe_load(path.read_text())
+    assert workflow["permissions"] == {"contents": "read"}
+    assert set(workflow[True]) == {"push", "pull_request"}  # YAML reads the key `on` as True
+    assert set(workflow["jobs"]) == {"gateway", "android"}
+    uses = re.findall(r"(?m)^\s*-?\s*uses:\s*(\S+)", path.read_text())
+    assert uses
+    for action in uses:
+        assert re.fullmatch(r"[\w./-]+@[0-9a-f]{40}", action), action
+    text = path.read_text()
+    assert "--require-hashes" in text and 'python-version: "3.12"' in text
+    assert "testDebugUnitTest assembleDebug" in text and "cache: pip" in text
