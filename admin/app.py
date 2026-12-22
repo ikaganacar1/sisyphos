@@ -4,6 +4,7 @@ import json
 import logging
 import math
 import os
+import re
 import shutil
 import subprocess
 from contextlib import asynccontextmanager, closing, suppress
@@ -151,6 +152,18 @@ def mutation(request: Request):
             raise HTTPException(403, "İstek panelin kendi adresinden gelmeli.")
 
 
+HOST_HEADER = re.compile(r"(?:\[([0-9A-Fa-f:.]+)\]|([A-Za-z0-9.-]+))(?::\d{1,5})?")
+
+
+def host_name(request):
+    """The Host header's name, lowercased, or None if the raw header is not a plain host[:port].
+
+    request.url falls back to the server's own address for a header it cannot parse.
+    """
+    match = HOST_HEADER.fullmatch(request.headers.get("host", ""))
+    return (match[1] or match[2]).lower().rstrip(".") if match else None
+
+
 def origin_allowed(origin):
     if origin.strip().lower().rstrip("/") in ALLOWED_ORIGINS:
         return True
@@ -189,7 +202,7 @@ async def security_headers(request, call_next):
         )
         if not allowed:
             return JSONResponse({"detail": "Panel erişimi yerel ağ ve Tailscale ile sınırlı."}, status_code=403)
-        if request.url.hostname is None or request.url.hostname.lower().rstrip(".") not in PANEL_HOSTS:
+        if host_name(request) not in PANEL_HOSTS:
             return JSONResponse({"detail": "Yönetim panelinin adresi tanınmıyor."}, status_code=403)
     response = await call_next(request)
     if not panel_request and (origin := request.headers.get("Origin")):
