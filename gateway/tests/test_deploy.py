@@ -624,3 +624,27 @@ def test_searxng_a_signal_while_the_configuration_is_unchanged_leaves_the_contai
     result, containers, settings, prev = drive(tmp_path, body)
     assert result.returncode == 130
     assert list(containers) == ["sisyphos-searxng"] and containers["sisyphos-searxng"][0] == "running"
+
+
+def test_the_panel_stops_quickly_while_a_live_stream_is_open():
+    line = next(l for l in (ROOT / "llama-swap-admin.service").read_text().splitlines() if l.startswith("ExecStart="))
+    assert "--timeout-graceful-shutdown 3" in line
+
+
+def test_the_edge_unit_is_sandboxed_and_its_root_master_keeps_only_what_nginx_needs():
+    edge = unit("sisyphos-edge.service")
+    for name in ("NoNewPrivileges", "PrivateTmp", "PrivateDevices", "ProtectHome", "ProtectKernelTunables",
+                 "ProtectKernelModules", "ProtectKernelLogs", "ProtectControlGroups", "ProtectClock",
+                 "ProtectHostname", "RestrictSUIDSGID", "RestrictNamespaces", "RestrictRealtime",
+                 "LockPersonality", "MemoryDenyWriteExecute", "RemoveIPC"):
+        assert edge[name] == ["yes"], name
+    assert edge["ProtectSystem"] == ["strict"] and edge["ProtectProc"] == ["invisible"] and edge["ProcSubset"] == ["pid"]
+    assert edge["SystemCallArchitectures"] == ["native"] and edge["SystemCallFilter"] == ["@system-service"]
+    assert edge["RestrictAddressFamilies"] == ["AF_UNIX AF_INET AF_INET6"]
+    # root master: chown its temp dirs and logs, open files that now belong to www-data, drop to www-data, signal workers
+    assert sorted(edge["CapabilityBoundingSet"][0].split()) == sorted(
+        ["CAP_CHOWN", "CAP_DAC_OVERRIDE", "CAP_SETUID", "CAP_SETGID", "CAP_KILL"])
+    assert "AmbientCapabilities" not in edge and edge["UMask"] == ["0027"]
+    assert edge["RuntimeDirectory"] == ["sisyphos-edge"] and edge["LogsDirectory"] == ["sisyphos-edge"]
+    for path in re.findall(r"/\S+", " ".join(edge.get("ReadWritePaths", []))):
+        assert path.startswith(("/run/sisyphos-edge", "/var/log/sisyphos-edge")), path

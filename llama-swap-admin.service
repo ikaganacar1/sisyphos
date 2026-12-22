@@ -12,7 +12,7 @@ WorkingDirectory=/opt/llama-swap-admin
 Environment="LLAMA_ADMIN_PANEL_HOSTS=10.10.10.10,10.10.10.11,100.101.152.12,sisyphos,sisyphos.tail0ecdf6.ts.net"
 Environment="LLAMA_ADMIN_LAN_NETWORKS=10.10.10.0/24"
 Environment="PYTHONDONTWRITEBYTECODE=1"
-ExecStart=/opt/llama-swap-admin/venv/bin/uvicorn app:app --host 0.0.0.0 --port 11435 --no-proxy-headers
+ExecStart=/opt/llama-swap-admin/venv/bin/uvicorn app:app --host 0.0.0.0 --port 11435 --no-proxy-headers --timeout-graceful-shutdown 3
 Restart=on-failure
 RestartSec=3s
 NoNewPrivileges=yes
