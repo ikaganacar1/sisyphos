@@ -117,7 +117,7 @@ def test_the_install_script_never_does_the_cutover():
 
 
 def test_the_scripts_are_valid_bash_and_executable():
-    for path in (SCRIPT, SEARXNG, ROOT / "deploy" / "make-lock.sh"):
+    for path in (SCRIPT, SEARXNG, ROOT / "deploy" / "make-lock.sh", ROOT / "deploy" / "install-panel.sh"):
         subprocess.run(["bash", "-n", str(path)], check=True)
         assert os.access(path, os.X_OK)
 
@@ -648,3 +648,116 @@ def test_the_edge_unit_is_sandboxed_and_its_root_master_keeps_only_what_nginx_ne
     assert edge["RuntimeDirectory"] == ["sisyphos-edge"] and edge["LogsDirectory"] == ["sisyphos-edge"]
     for path in re.findall(r"/\S+", " ".join(edge.get("ReadWritePaths", []))):
         assert path.startswith(("/run/sisyphos-edge", "/var/log/sisyphos-edge")), path
+
+
+# ---- install-panel.sh: update_panel driven with a fake systemctl, curl, systemd-analyze and pip ----
+
+PANEL_SCRIPT = ROOT / "deploy" / "install-panel.sh"
+
+PANEL_FAKES = r'''
+T="$FAKE_T"; mkdir -p "$T"
+PANEL="$T/opt"; UNIT="$T/llama-swap-admin.service"; BACKUP="$T/backup/panel-previous"; PROBE_SECONDS=1; PROBE_SLEEP=0
+sleep() { :; }
+systemctl() { echo "systemctl $*" >> "$T/calls"; [[ $1 == restart ]] && echo "$(<"$PANEL/app.py")" > "$T/running"; return 0; }
+systemd-analyze() { echo "systemd-analyze $*" >> "$T/calls"; }
+curl() {  # the panel answers when the app it runs has "good" in it
+    [[ -f $T/running ]] && grep -q good "$T/running"
+}
+setup() {
+    mkdir -p "$PANEL/venv/bin" "$T/backup" "$T/new/admin/tests" "$T/state"
+    ln -s "$(command -v python3)" "$PANEL/venv/bin/python"
+    printf '#!/bin/bash\necho "pip $*" >> "%s/calls"\n' "$T" > "$PANEL/venv/bin/pip"; chmod +x "$PANEL/venv/bin/pip"
+    echo 'x = "good-old"' > "$PANEL/app.py"; echo old-js > "$PANEL/app.js"; echo gone-soon > "$PANEL/removed.py"
+    echo "fastapi==1" > "$PANEL/requirements.txt"; echo keep > "$T/state/observations.sqlite"
+    printf '[Service]\nEnvironment="LLAMA_ADMIN_PANEL_HOSTS=10.10.10.10,my-real-host"\nExecStart=old\n' > "$UNIT"
+    echo 'x = "good-new"' > "$T/new/admin/app.py"; echo new-js > "$T/new/admin/app.js"; echo added > "$T/new/admin/extra.py"
+    echo "fastapi==1" > "$T/new/admin/requirements.txt"; echo fixture > "$T/new/admin/tests/data"
+    printf '[Service]\nEnvironment="LLAMA_ADMIN_PANEL_HOSTS=10.10.10.10,placeholder.example"\nExecStart=new\n' \
+        > "$T/new/llama-swap-admin.service"
+}
+'''
+
+
+def panel(tmp_path: Path, body: str):
+    program = f"source {shlex.quote(str(PANEL_SCRIPT))}; {PANEL_FAKES}\n{body}"
+    result = subprocess.run(["bash", "-c", program], capture_output=True, text=True, cwd="/", timeout=60,
+                            env={**os.environ, "FAKE_T": str(tmp_path / "t")})
+    return result, tmp_path / "t"
+
+
+def test_a_panel_update_installs_the_files_and_keeps_the_venv_the_state_and_the_hosts_line(tmp_path):
+    result, root = panel(tmp_path, 'setup; update_panel "$T/new"')
+    assert result.returncode == 0, result.stderr
+    opt = root / "opt"
+    assert (opt / "app.py").read_text() == 'x = "good-new"\n' and (opt / "extra.py").read_text() == "added\n"
+    assert not (opt / "tests").exists() and not list(opt.glob(".*.new"))  # only top-level files, no temp leftovers
+    backup = root / "backup" / "panel-previous"
+    assert (backup / "files" / "app.py").read_text() == 'x = "good-old"\n' and (backup / "files" / "removed.py").exists()
+    assert "my-real-host" in (backup / "llama-swap-admin.service").read_text()
+    unit_text = (root / "llama-swap-admin.service").read_text()
+    assert "ExecStart=new" in unit_text and "my-real-host" in unit_text and "placeholder.example" not in unit_text
+    assert not [c for c in calls(root) if c.startswith("pip")]  # requirements.txt did not change
+    assert "systemctl restart llama-swap-admin" in calls(root)
+    assert (root / "state" / "observations.sqlite").read_text() == "keep\n"
+    assert not any("llama-swap.service" in c or "/etc/llama-swap" in c for c in calls(root))
+
+
+def test_a_panel_update_installs_new_pins_only_when_requirements_changed(tmp_path):
+    body = 'setup; echo "fastapi==2" > "$T/new/admin/requirements.txt"; update_panel "$T/new"'
+    result, root = panel(tmp_path, body)
+    assert result.returncode == 0, result.stderr
+    assert [c for c in calls(root) if c.startswith("pip")] == [
+        f"pip install --disable-pip-version-check -r {root}/opt/requirements.txt"]
+
+
+def test_a_panel_that_does_not_answer_gets_the_previous_files_unit_and_pins_back(tmp_path):
+    body = ('setup; echo "fastapi==2" > "$T/new/admin/requirements.txt"; echo \'x = "broken"\' > "$T/new/admin/app.py"\n'
+            'trap cleanup EXIT\nupdate_panel "$T/new"')
+    result, root = panel(tmp_path, body)
+    assert result.returncode != 0 and "does not answer" in result.stderr
+    assert "the previous panel answers again" in result.stderr
+    opt = root / "opt"
+    assert (opt / "app.py").read_text() == 'x = "good-old"\n' and (opt / "app.js").read_text() == "old-js\n"
+    assert (opt / "requirements.txt").read_text() == "fastapi==1\n"
+    assert not (opt / "extra.py").exists() and (opt / "removed.py").exists()
+    assert "my-real-host" in (root / "llama-swap-admin.service").read_text()
+    assert "ExecStart=old" in (root / "llama-swap-admin.service").read_text()
+    assert calls(root).count("systemctl restart llama-swap-admin") == 2
+    assert len([c for c in calls(root) if c.startswith("pip")]) == 2  # new pins, then the old ones again
+
+
+def test_a_failure_while_installing_also_puts_the_previous_panel_back(tmp_path):
+    body = ('setup; install_files() { echo half > "$PANEL/app.py"; INSTALLED=(app.py); return 1; }\n'
+            'trap cleanup EXIT\nupdate_panel "$T/new"')
+    result, root = panel(tmp_path, body)
+    assert result.returncode != 0
+    assert (root / "opt" / "app.py").read_text() == 'x = "good-old"\n'
+
+
+def test_a_new_python_file_that_does_not_parse_is_refused_before_anything_changes(tmp_path):
+    body = 'setup; echo "def (" > "$T/new/admin/app.py"; update_panel "$T/new"'
+    result, root = panel(tmp_path, body)
+    assert result.returncode != 0 and "app.py does not parse" in result.stderr
+    assert (root / "opt" / "app.py").read_text() == 'x = "good-old"\n'
+    assert not (root / "backup" / "panel-previous").exists() and "systemctl restart llama-swap-admin" not in calls(root)
+
+
+def test_a_panel_update_without_an_installed_panel_points_to_install_sh(tmp_path):
+    result, root = panel(tmp_path, 'setup; rm -rf "$PANEL/venv"; update_panel "$T/new"')
+    assert result.returncode != 0 and "install.sh" in result.stderr
+
+
+def test_the_panel_installer_has_the_standard_shape_and_never_touches_the_router():
+    script = PANEL_SCRIPT.read_text()
+    assert script.startswith("#!/usr/bin/env bash\n") and "set -euo pipefail" in script and os.access(PANEL_SCRIPT, os.X_OK)
+    assert script.rstrip().splitlines()[-1] == 'if [[ ${BASH_SOURCE[0]} == "$0" ]]; then main "$@"; exit $?; fi'
+    assert 'cmp -s - "$SCRIPT"' in script and "^[0-9a-f]{40}$" in script and "flock -n 9" in script
+    assert "contains links or special files" in script and 'as_owner git -C "$REPO" archive' in script
+    assert not re.search(r"(?m)^\s*(?!as_owner)\S.*\bgit -C\b", script.replace("as_owner() {", "")
+                         .replace("# ", "#"))
+    code = "\n".join(l for l in script.splitlines() if not l.lstrip().startswith("#"))
+    for forbidden in ("/etc/llama-swap/", "/var/lib/llama-swap", "restart llama-swap.service", "usr/local/bin/llama-swap"):
+        assert forbidden not in code, forbidden
+    assert "http://127.0.0.1:11435/api/status" in script
+    result = subprocess.run(["bash", str(PANEL_SCRIPT)], capture_output=True, text=True, cwd="/")
+    assert result.returncode != 0 and "sudo" in result.stderr
