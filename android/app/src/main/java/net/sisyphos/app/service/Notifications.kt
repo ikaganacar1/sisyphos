@@ -135,6 +135,7 @@ class AndroidNotificationPoster(private val context: Context) : NotificationPost
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setPublicVersion(public)
             .setAutoCancel(true)
+            .setOnlyAlertOnce(true) // onBackground() posts the same card again: no new sound each time
             .setContentIntent(openApp(context, conversationId))
             .build()
         post(toolNotificationId(proposalId), notification)
