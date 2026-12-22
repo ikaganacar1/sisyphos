@@ -553,6 +553,15 @@ function showConfig(data) {
   window.dispatchEvent(new Event("models-changed"));
 }
 
+// llama-swap reloads after every save: it stops all models and cuts running answers.
+async function confirmReload() {
+  let impact;
+  try { impact = await api("config/impact"); } catch { return true; }
+  if (!impact.loaded && !impact.inflight) return true;
+  return confirm("Kaydetmek llama-swap’ı yeniden yükler. " + impact.loaded + " model yüklü, " + impact.inflight
+    + " istek çalışıyor. Modeller durdurulur ve süren yanıtlar yarıda kesilir. Yine de kaydedilsin mi?");
+}
+
 async function save(action, payload) {
   if (!config) throw new Error("Yapılandırma yükleniyor.");
   if (configSaving) throw new Error("Bir kayıt işlemi sürüyor.");
@@ -561,10 +570,13 @@ async function save(action, payload) {
   configSaving = true;
   syncRawEditor();
   try {
+    if (!await confirmReload()) throw new Error("Kayıt iptal edildi.");
     const revised = await api("config", "PUT", {revision, action, payload});
     if (action === "raw") rawBase = undefined;
     showConfig(revised);
-    tell("Yapılandırma kaydedildi.");
+    tell(revised.reloaded === false
+      ? "Yapılandırma kaydedildi. Yeniden yükleme henüz görünmedi, birkaç saniye sonra durumu kontrol edin."
+      : "Yapılandırma kaydedildi.");
     overview();
   } finally {
     configSaving = false;
