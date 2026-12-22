@@ -807,7 +807,7 @@ def test_the_ci_workflow_is_read_only_and_pins_every_action_to_a_commit():
     workflow = yaml.safe_load(path.read_text())
     assert workflow["permissions"] == {"contents": "read"}
     assert set(workflow[True]) == {"push", "pull_request"}  # YAML reads the key `on` as True
-    assert set(workflow["jobs"]) == {"gateway", "android"}
+    assert set(workflow["jobs"]) == {"gateway", "panel", "android"}
     uses = re.findall(r"(?m)^\s*-?\s*uses:\s*(\S+)", path.read_text())
     assert uses
     for action in uses:
