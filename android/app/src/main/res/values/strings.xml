@@ -20,6 +20,8 @@
     <string name="pairing_scan_hint_after">çalıştırın ve ev Wi-Fi\'sinden QR\'ı okutun.</string>
     <string name="pairing_scan_window">Eşleştirme penceresi 120 sn açık kalır ve yalnız ev ağında çalışır.</string>
     <string name="pairing_torch">Feneri aç / kapat</string>
+    <string name="state_on">Açık</string>
+    <string name="state_off">Kapalı</string>
     <string name="pairing_back">Geri</string>
     <string name="pairing_camera_rationale_title">Kamera izni gerekli</string>
     <string name="pairing_camera_rationale">Sunucunun gösterdiği eşleştirme QR kodunu okumak için kamerayı kullanırız. Görüntü kaydedilmez ve telefondan çıkmaz.</string>
@@ -59,7 +61,7 @@
 
     <string name="repair_title">Cihaz iptal edildi</string>
     <string name="repair_body">Sunucu bu cihazı artık kabul etmiyor. Devam etmek için yeniden eşleştirmeniz gerekir.</string>
-    <string name="repair_expired_title">Cihaz sertifikası süresi doldu</string>
+    <string name="repair_expired_title">Cihaz sertifikasının süresi doldu</string>
     <string name="repair_expired_body">Bu cihazın sertifikasının geçerlilik süresi doldu, bu yüzden sunucuya bağlanılamıyor. Devam etmek için yeniden eşleştirmeniz gerekir.</string>
     <string name="share_failed">Paylaşılan dosya eklenemedi.</string>
     <string name="repair_button">Yeniden eşleştir</string>
@@ -148,6 +150,16 @@
     <string name="chat_sending">Gönderiliyor…</string>
     <string name="chat_send_failed">Gönderilemedi</string>
     <string name="chat_resend">Yeniden gönder</string>
+    <string name="chat_edit">Düzenle</string>
+    <string name="chat_discard">Sil</string>
+    <string name="chat_waiting">Bağlantı bekleniyor…</string>
+    <string name="chat_send_refused">Sunucu bu mesajı kabul etmedi.</string>
+    <string name="chat_send_unreachable">Sunucuya ulaşılamadı.</string>
+    <string name="chat_loading">Sohbet yükleniyor…</string>
+    <string name="chat_load_failed">Sohbet yüklenemedi</string>
+    <string name="chat_load_failed_body">Bağlantı kurulunca kendiliğinden yeniden denenir.</string>
+    <string name="chat_deleted">Sohbet silindi.</string>
+    <string name="chat_deleted_kept">Sohbet silindi. Gönderilmemiş mesajınız yeni sohbette duruyor.</string>
     <string name="chat_answer_failed">Cevap yarıda kaldı</string>
     <string name="chat_answer_failed_body">Yazılan kısım saklandı.</string>
     <string name="chat_answer_cancelled">Durduruldu</string>
@@ -156,7 +168,8 @@
     <string name="chat_sources">Kaynaklar · %1$d</string>
     <string name="chat_sources_title">Kaynaklar</string>
     <string name="chat_sources_read">%1$d sayfa okundu</string>
-    <string name="chat_sources_read_snippets">%1$d sayfa okundu · %2$d\'i yalnız özet</string>
+    <string name="chat_sources_read_snippets">%1$d sayfa okundu · %2$d kaynakta yalnız özet</string>
+    <string name="chat_sources_snippets_only">%1$d kaynakta yalnız özet</string>
     <string name="chat_source_snippet">özet</string>
     <string name="chat_source_open">Kaynağı aç</string>
     <string name="chat_menu_rename">Yeniden adlandır</string>
@@ -172,4 +185,10 @@
     <string name="chat_err_rename">Ad değiştirilemedi.</string>
     <string name="chat_err_delete">Sohbet silinemedi.</string>
     <string name="chat_err_open_link">Bağlantıyı açacak uygulama yok.</string>
+    <string name="cert_warn_title">Sertifika süresi doluyor</string>
+    <string name="cert_warn_title_expired">Sertifika süresi doldu</string>
+    <string name="cert_warn_device">Bu telefonun sertifikası %1$s tarihinde bitiyor. Telefonu yeniden eşleştirin.</string>
+    <string name="cert_warn_device_expired">Bu telefonun sertifikası %1$s tarihinde bitti. Telefonu yeniden eşleştirin.</string>
+    <string name="cert_warn_server">Sunucu sertifikası %1$s tarihinde bitiyor. Sunucuda sudo sisyphos-pair renew-server komutunu çalıştırın.</string>
+    <string name="cert_warn_server_expired">Sunucu sertifikası %1$s tarihinde bitti. Sunucuda sudo sisyphos-pair renew-server komutunu çalıştırın.</string>
 </resources>

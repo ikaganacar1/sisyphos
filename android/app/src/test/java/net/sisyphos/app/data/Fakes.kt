@@ -26,6 +26,7 @@ class FakeConversationDao : ConversationDao {
 
     override suspend fun get(id: String) = rows.value[id]
     override suspend fun allIds() = rows.value.keys.toList()
+    override suspend fun stamps() = rows.value.values.map { net.sisyphos.app.data.db.ConversationStamp(it.id, it.updatedAt) }
     override suspend fun idsUpdatedSince(since: String) =
         rows.value.values.filter { it.updatedAt >= since }.map { it.id }
     override suspend fun upsert(conversation: ConversationEntity) {
@@ -73,7 +74,7 @@ class FakeMessageDao : MessageDao {
 
     override suspend fun countIn(id: String) = rows.value.values.count { it.conversationId == id }
     override suspend fun untrustedIn(id: String) = rows.value.values.count {
-        it.conversationId == id && (it.sourcesJson != "[]" || it.attachmentsJson != "[]" || it.web)
+        it.conversationId == id && (it.sourcesJson != "[]" || it.attachmentsJson != "[]" || it.web || it.external)
     }
 
     override suspend fun upsert(message: MessageEntity) {
@@ -91,6 +92,12 @@ class FakeMessageDao : MessageDao {
 
     override suspend fun deleteByConversation(conversationId: String) {
         rows.value = rows.value.filterValues { it.conversationId != conversationId }
+    }
+
+    override suspend fun deleteAcceptedByConversation(conversationId: String) {
+        rows.value = rows.value.filterValues {
+            it.conversationId != conversationId || LocalStatus.isLocalOnly(it.status)
+        }
     }
 }
 
@@ -204,6 +211,9 @@ class FakeJournalDao : JournalDao {
 
     override fun recent(limit: Int): Flow<List<JournalEntity>> =
         rows.map { m -> m.values.sortedByDescending { it.receivedAt }.take(limit) }
+
+    override suspend fun proposalIdsIn(conversationId: String) =
+        rows.value.values.filter { it.conversationId == conversationId }.map { it.proposalId }
 
     override suspend fun deleteByConversation(conversationId: String) {
         rows.value = rows.value.filterValues { it.conversationId != conversationId }

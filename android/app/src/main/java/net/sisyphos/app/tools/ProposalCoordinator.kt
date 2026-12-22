@@ -102,6 +102,12 @@ class ProposalCoordinator(
 
     override suspend fun onSyncReset() = history.clear()
 
+    override suspend fun onConversationDeleted(conversationId: String): () -> Unit {
+        val ids = journal.proposalIdsIn(conversationId)
+        journal.deleteByConversation(conversationId)
+        return { ids.forEach(notifier::cancel) }
+    }
+
     override fun process(proposalId: String) {
         scope.launch { locked(proposalId) { step(proposalId) } }
     }
@@ -181,7 +187,14 @@ class ProposalCoordinator(
             guarded {
                 for (row in journal.openCards().first()) {
                     locked(row.proposalId) {
-                        if (!expireIfLate(row)) notifier.show(row.proposalId, row.conversationId, row.deadlineAt - clock())
+                        // The list is a snapshot: the card may have been settled since it was read.
+                        val current = journal.get(row.proposalId)
+                        if (current == null || current.state != JournalState.RECEIVED.wire || current.decision != DECISION_ASK) {
+                            return@locked
+                        }
+                        if (!expireIfLate(current)) {
+                            notifier.show(current.proposalId, current.conversationId, current.deadlineAt - clock())
+                        }
                     }
                 }
             }
@@ -231,7 +244,9 @@ class ProposalCoordinator(
                 execute(row.proposalId)
             }
         } else {
-            journal.setDecision(row.proposalId, DECISION_ASK, clock()) // the card shows it; the owner moves it on
+            // The card shows it; the owner moves it on. 0 rows: the row was settled meanwhile (a replayed
+            // tool.resolved), so there is no card and no notification for it.
+            if (journal.setDecision(row.proposalId, DECISION_ASK, clock()) == 0) return
             // Only the local taint made it ask: the card has to say so, as it does for the server's forced_ask.
             if (localTaint && PolicyEngine.decide(spec, setting, hasPermissions, tainted = false) == Decision.Auto) {
                 journal.markForcedAsk(row.proposalId, clock())

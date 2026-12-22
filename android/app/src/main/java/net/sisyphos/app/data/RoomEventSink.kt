@@ -4,6 +4,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicLong
+import net.sisyphos.app.data.db.ConversationDao
+import net.sisyphos.app.data.db.HistoryDao
 import net.sisyphos.app.data.db.MessageDao
 import net.sisyphos.app.data.db.MessageEntity
 import net.sisyphos.app.data.db.RunDao
@@ -32,6 +34,9 @@ interface EventNotifier {
     fun onAlert(alert: ActiveAlert) {}
     fun onAlertResolved(alertId: String) {}
 
+    /** The open alerts of a fresh snapshot: a notification of any other alert is stale (it resolved unseen). */
+    fun onAlertsSnapshot(openIds: Set<String>) {}
+
     /** A run ended; `error` is null for `run.done`. */
     fun onRunFinished(conversationId: String?, assistantMessageId: String, error: RunErrorData?) {}
 }
@@ -49,6 +54,8 @@ class RoomEventSink(
     private val messages: MessageDao,
     private val runs: RunDao,
     private val sync: SyncDao,
+    private val conversations: ConversationDao,
+    private val history: HistoryDao,
     private val refresher: RestRefresher,
     private val models: ModelsState,
     private val alerts: AlertsState,
@@ -145,6 +152,7 @@ class RoomEventSink(
             background { refresher.refreshModels() }
         }
         is ServerEvent.ModelLoading -> suspend { models.onLoading(event.data) }
+        is ServerEvent.ConversationDeleted -> conversationDeleted(event.data.conversationId)
         is ServerEvent.MonitorAlert -> suspend { notifier.onAlert(alerts.raise(event.data)) }
         is ServerEvent.MonitorResolved -> suspend {
             alerts.resolve(event.data.alertId)
@@ -163,6 +171,20 @@ class RoomEventSink(
             suspend { tools.resolved(event.data.proposalId) }
         }
         is ServerEvent.Unknown -> null // skipped, but last_seq still advances
+    }
+
+    /**
+     * Another device deleted the conversation: drop it here too, with its runs, journal rows and history mark. What
+     * the server has not accepted yet (`sending`, `send_failed`) exists only on this phone, so those messages stay
+     * and so does the conversation row that holds them.
+     */
+    private suspend fun conversationDeleted(id: String): suspend () -> Unit {
+        messages.deleteAcceptedByConversation(id)
+        runs.deleteByConversation(id)
+        history.delete(id)
+        val afterTools = tools.onConversationDeleted(id)
+        if (id !in messages.conversationIdsWithUnsent()) conversations.deleteAll(listOf(id))
+        return suspend { afterTools() }
     }
 
     private suspend fun status(data: RunStatusData) {

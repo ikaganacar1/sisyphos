@@ -367,4 +367,75 @@ class RepositoriesTest {
         assertTrue(fakes.journal.rows.value.isEmpty())
         assertEquals(false, fakes.history.isComplete("gone"))
     }
+
+    @Test
+    fun retryAfterARestReloadKeepsTheToolsFlag() = runTest {
+        // run.error always reloads the conversation over REST; the reload must not reset the client-only flags
+        server.enqueue(accepted())
+        chat.send("c1", "saat kaç", tools = true, external = true)
+        server.takeRequest()
+        server.enqueue(
+            MockResponse().setBody(
+                """{"conversation":{"id":"c1","title":"T"},"messages":[""" +
+                    """{"id":"u1","role":"user","text":"saat kaç","status":"done","run_id":"r1","created_at":"2026-12-22T10:00:00Z"},""" +
+                    """{"id":"a1","role":"assistant","text":"","status":"error","run_id":"r1","created_at":"2026-12-22T10:00:01Z"}],""" +
+                    """"has_more":false}""",
+            ),
+        )
+        chat.refresh("c1")
+        server.takeRequest()
+        server.enqueue(accepted("r2", "u2", "a2"))
+        chat.retry("a1")
+        val body = bodyOf(server.takeRequest())
+        assertEquals("true", body["tools"]!!.jsonPrimitive.content)
+        assertEquals("true", body["external"]!!.jsonPrimitive.content)
+    }
+
+    @Test
+    fun externalIsLeftOutOfTheRequestWhenFalse() = runTest {
+        server.enqueue(accepted())
+        chat.send("c1", "merhaba")
+        assertTrue("external" !in bodyOf(server.takeRequest()))
+    }
+
+    @Test
+    fun aListAnswerDoesNotPurgeAConversationReloadedWhileItWasInFlight() = runTest {
+        fun conv(id: String, updated: String) =
+            net.sisyphos.app.data.db.ConversationEntity(id, id, null, "t", updated)
+        // "deep" lies beyond the first page; a send in it reloads it with a newer updated_at while the list is on its way
+        fakes.conversations.upsertAll(listOf(conv("deep", "2026-01-01"), conv("top", "2026-12-21")))
+        server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest) = MockResponse().setBody(
+                """{"items":[{"id":"top","title":"K","updated_at":"2026-12-21"}],"next_cursor":"CUR"}""",
+            ).setBodyDelay(500, java.util.concurrent.TimeUnit.MILLISECONDS)
+        }
+        val refresh = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).async { convs.refresh() }
+        Thread.sleep(150)
+        fakes.conversations.upsert(conv("deep", "2026-12-22T10:00:00Z"))
+        refresh.await()
+        assertTrue("deep" in fakes.conversations.rows.value)
+    }
+
+    @Test
+    fun aMonitorSnapshotTellsTheNotifierWhichAlertsAreOpen() = runTest {
+        val api = SisyphosApi(OkHttpClient(), { server.url("/") })
+        val told = mutableListOf<Set<String>>()
+        server.enqueue(
+            MockResponse().setBody(
+                """{"alerts":[{"alert_id":"a1","level":"warning","title":"t","body":"b"}]}""",
+            ),
+        )
+        MonitorRepository(api, AlertsState()) { told += it }.refresh()
+        assertEquals(listOf(setOf("a1")), told)
+    }
+
+    @Test
+    fun aChatScreenClearsTheOpenMarkerOnlyWhileItIsStillItsOwn() {
+        chat.markOpen("A")
+        chat.markOpen("B") // a new chat opened on top of A
+        chat.clearOpen("A") // A's late pause must not wipe B
+        assertEquals("B", chat.openConversationId)
+        chat.clearOpen("B")
+        assertNull(chat.openConversationId)
+    }
 }

@@ -8,7 +8,10 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.drop
@@ -38,13 +41,18 @@ import net.sisyphos.app.net.api.SisyphosApi
 import net.sisyphos.app.net.events.ConnectionState
 import net.sisyphos.app.net.events.EventsClient
 import net.sisyphos.app.net.tls.AndroidKeyStoreProvider
+import net.sisyphos.app.net.tls.CertificateExpiry
 import net.sisyphos.app.net.tls.ChainStore
 import net.sisyphos.app.net.tls.KeyProvider
 import net.sisyphos.app.net.tls.PinnedTls
+import net.sisyphos.app.net.tls.ServerLeafRecorder
+import net.sisyphos.app.pairing.PairingState
 import net.sisyphos.app.pairing.QrPayload
+import net.sisyphos.app.pairing.keySummary
 import net.sisyphos.app.service.AndroidNotificationPoster
 import net.sisyphos.app.service.AppNotifier
 import net.sisyphos.app.service.AppToolNotifier
+import net.sisyphos.app.service.ConnectivityWatcher
 import net.sisyphos.app.service.ForegroundTracker
 import net.sisyphos.app.tools.AndroidDeviceProbe
 import net.sisyphos.app.tools.LocalTaint
@@ -59,6 +67,7 @@ import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.WebSocket
 import java.io.File
+import java.util.concurrent.TimeUnit
 
 private val Context.settingsStore by preferencesDataStore(name = "settings")
 
@@ -73,16 +82,20 @@ sealed interface SharedContent {
  * [conversations], [chat], [models], [monitor] (repositories), [modelsState], [alertsState] (in-memory live
  * state), [connectionState], [settings], [foreground], [pendingConversationId], [paired] and [unpair].
  */
-class AppContainer(context: Context) {
+class AppContainer(context: Context, val keyProvider: KeyProvider = AndroidKeyStoreProvider()) {
     private val appContext = context.applicationContext
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
-    val keyProvider: KeyProvider = AndroidKeyStoreProvider()
     val chainStore = ChainStore(File(appContext.filesDir, "pki"))
 
     /** True when both the device key and the issued chain are in place. */
     val isPaired: Boolean
         get() = chainStore.isPaired() && keyProvider.exists()
+
+    // `settings` and `db` come before `session`: its initializer may run a wipe that reads both, and a property
+    // declared further down would still be null there (the app crashed in onCreate at every start).
+    val settings: Settings by lazy { Settings(appContext.settingsStore) }
+    internal val db: SisyphosDb by lazy { SisyphosDb.open(appContext) }
 
     /**
      * The pairing's background work scope (see [PairingSession]). The wipe runs here, before anything reads Room;
@@ -103,12 +116,14 @@ class AppContainer(context: Context) {
         }
     }
 
+    /** The pairing's background scope, for work that must outlive a screen (a message being sent). */
+    val sessionScope: CoroutineScope get() = session.scope
+
     private val _paired = MutableStateFlow(isPaired)
 
     /** Flips to true when a pairing finishes and to false on [unpair]. */
     val paired: StateFlow<Boolean> = _paired.asStateFlow()
 
-    val settings: Settings by lazy { Settings(appContext.settingsStore) }
     val foreground = ForegroundTracker()
 
     /** A conversation a notification asked to open; the chat UI takes it with `consumePendingConversation()`. */
@@ -154,7 +169,37 @@ class AppContainer(context: Context) {
     @Synchronized
     private fun http(): OkHttpClient = httpClient ?: PinnedTls.client(keyProvider, chainStore).newBuilder()
         .addInterceptor(RevocationInterceptor { events.markNeedsPairing() })
+        .addNetworkInterceptor(ServerLeafRecorder(::onServerLeaf))
         .build().also { httpClient = it }
+
+    @Volatile
+    private var lastServerLeaf: Long? = null
+
+    private fun onServerLeaf(notAfter: Long) {
+        if (lastServerLeaf == notAfter) return
+        lastServerLeaf = notAfter
+        appScope.launch { settings.setServerCertNotAfter(notAfter) }
+    }
+
+    /**
+     * When the device and the server certificate end, and whether that is within 30 days (or past). The UI shows
+     * it; nothing notifies. Re-judged every hour, because the process can live for weeks.
+     */
+    val certificateExpiry: StateFlow<CertificateExpiry> by lazy {
+        val hourly = flow {
+            while (true) {
+                emit(Unit)
+                delay(TimeUnit.HOURS.toMillis(1))
+            }
+        }
+        combine(_paired, settings.serverCertNotAfter, hourly) { paired, server, _ ->
+            CertificateExpiry(
+                deviceNotAfter = if (paired) runCatching { chainStore.device()?.notAfter?.time }.getOrNull() else null,
+                serverNotAfter = if (paired) server else null,
+                now = System.currentTimeMillis(),
+            )
+        }.stateIn(appScope, SharingStarted.Eagerly, CertificateExpiry(null, null, System.currentTimeMillis()))
+    }
 
     /** Detaches the client; the caller closes it with [closeHttp]. */
     @Synchronized
@@ -183,7 +228,6 @@ class AppContainer(context: Context) {
 
     // ---- data ----
 
-    internal val db: SisyphosDb by lazy { SisyphosDb.open(appContext) }
     private val tx by lazy { RoomTransactionRunner(db) }
 
     val modelsState = ModelsState()
@@ -195,7 +239,7 @@ class AppContainer(context: Context) {
         ChatRepository(api, tx, db.conversations(), db.messages(), db.runs(), db.history(), scope = session.scope)
     }
     val models: ModelsRepository by lazy { ModelsRepository(api, modelsState) }
-    val monitor: MonitorRepository by lazy { MonitorRepository(api, alertsState) }
+    val monitor: MonitorRepository by lazy { MonitorRepository(api, alertsState) { notifier.onAlertsSnapshot(it) } }
 
     // ---- tools ----
 
@@ -233,7 +277,8 @@ class AppContainer(context: Context) {
 
     private val sink: RoomEventSink by lazy {
         RoomEventSink(
-            tx, db.messages(), db.runs(), db.sync(), ApiRestRefresher(api, conversations, chat, models, monitor),
+            tx, db.messages(), db.runs(), db.sync(), db.conversations(), db.history(),
+            ApiRestRefresher(api, conversations, chat, models, monitor),
             modelsState, alertsState, notifier, session.scope, tools = proposals,
         )
     }
@@ -255,6 +300,7 @@ class AppContainer(context: Context) {
             beforeConnect = { selectorReady.await() },
             certificateExpired = { chainStore.isDeviceExpired() },
             tools = { ToolAnnouncer.announcement(toolRegistry, toolSettings.snapshot(), permitted) },
+            network = ConnectivityWatcher(appContext),
         )
     }
 
@@ -262,10 +308,29 @@ class AppContainer(context: Context) {
 
     // ---- pairing ----
 
+    /**
+     * The success page of a pairing that is finished already, or null: a pairing screen restored after a process
+     * death on that page shows it again instead of scanning (see [PairingViewModel]).
+     */
+    fun restoredPairing(): PairingState.Done? {
+        if (!isPaired) return null
+        return runCatching {
+            runBlocking(Dispatchers.IO) {
+                PairingState.Done(
+                    deviceName = settings.deviceName.first() ?: return@runBlocking null,
+                    keySummary = keySummary(keyProvider.publicKey()),
+                    validUntilMillis = chainStore.device()?.notAfter?.time ?: return@runBlocking null,
+                    publicEndpoint = settings.publicEndpoint.first() ?: return@runBlocking null,
+                    lanEndpoint = settings.lanEndpoint.first() ?: return@runBlocking null,
+                )
+            }
+        }.getOrNull()
+    }
+
     /** Called by the pairing flow after the chain is stored (off the main thread). */
     fun onPaired(payload: QrPayload) {
         runBlocking {
-            session.awaitIdle()
+            session.awaitCleanSlate()
             settings.setEndpoints(payload.publicEndpoint, payload.lanEndpoint)
             settings.setLastEndpoint(null)
             settings.setDeviceName(payload.name)
@@ -296,6 +361,7 @@ class AppContainer(context: Context) {
         selector.clear()
         modelsState.clear()
         alertsState.replaceAll(emptyList())
+        notifier.onAlertsSnapshot(emptySet()) // an alert of the old server must not stay on the lock screen
     }
 
     init {

@@ -15,6 +15,7 @@ import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.key
 import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
@@ -123,6 +124,7 @@ fun SisyphosNavHost(container: AppContainer, debugQr: String?) {
             val vm: PairingViewModel = viewModel(
                 factory = PairingViewModel.Factory(
                     container.keyProvider, EnrollClient(), container.chainStore::save, container::onPaired,
+                    container::restoredPairing,
                 ),
             )
             PairingScreen(vm, debugQr) {
@@ -147,7 +149,7 @@ fun SisyphosNavHost(container: AppContainer, debugQr: String?) {
             val vm: ToolsViewModel = viewModel(
                 factory = ToolsViewModel.Factory(container.toolRegistry, container.toolSettings, container.db.journal()),
             )
-            ToolsScreen(vm) { nav.popBackStack() }
+            ToolsScreen(vm) { nav.backToMain() }
         }
         composable(
             Routes.CHAT,
@@ -162,7 +164,7 @@ fun SisyphosNavHost(container: AppContainer, debugQr: String?) {
             val backend = remember(container) {
                 RepositoryChatBackend(
                     container.chat, container.conversations, container.models, container.modelsState,
-                    container.db, container.toolRegistry, container.toolSettings, container.proposals,
+                    container.db, container.toolRegistry, container.toolSettings, container.proposals, container.sessionScope,
                 )
             }
             val preparer = remember(context) { AttachmentPreparer(context.applicationContext) }
@@ -180,9 +182,18 @@ fun SisyphosNavHost(container: AppContainer, debugQr: String?) {
                     }
                 }
             }
-            ChatScreen(vm, connection) { nav.popBackStack() }
+            // The entry is reused when a notification opens another chat (launchSingleTop), and with it everything
+            // rememberSaveable holds: keyed by the conversation, one chat's draft and dialogs can never show in another.
+            key(id, shareSerial) {
+                ChatScreen(vm, connection) { nav.backToMain() }
+            }
         }
     }
+}
+
+/** Back to the main screen; a second tap during the pop animation finds it already there and does nothing. */
+private fun NavHostController.backToMain() {
+    popBackStack(Routes.MAIN, inclusive = false)
 }
 
 @Composable

@@ -7,6 +7,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -32,7 +34,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -42,14 +50,22 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mikepenz.markdown.m3.Markdown
+import com.mikepenz.markdown.model.markdownAnnotator
+import com.mikepenz.markdown.model.rememberMarkdownState
+import org.intellij.markdown.MarkdownTokenTypes
+import org.intellij.markdown.ast.getTextInNode
+import org.intellij.markdown.flavours.gfm.GFMFlavourDescriptor
+import org.intellij.markdown.parser.MarkdownParser
 import com.mikepenz.markdown.m3.markdownColor
 import com.mikepenz.markdown.m3.markdownTypography
 import net.sisyphos.app.R
+import net.sisyphos.app.data.ChatRepository
 import net.sisyphos.app.net.api.ReadStatus
 import net.sisyphos.app.net.api.RunStage
 import net.sisyphos.app.net.api.SourceDto
@@ -60,7 +76,12 @@ import net.sisyphos.app.ui.theme.TextMuted
 private val UserShape = RoundedCornerShape(18.dp, 18.dp, 6.dp, 18.dp)
 
 @Composable
-fun UserBubble(item: ChatItem.User, onResend: (String) -> Unit) {
+fun UserBubble(
+    item: ChatItem.User,
+    onResend: (String) -> Unit,
+    onEdit: (String) -> Unit = {},
+    onDiscard: (String) -> Unit = {},
+) {
     val failed = item.delivery == UserDelivery.FAILED
     Column(
         Modifier.fillMaxWidth(),
@@ -107,13 +128,55 @@ fun UserBubble(item: ChatItem.User, onResend: (String) -> Unit) {
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            UserDelivery.FAILED -> Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Icon(Icons.Outlined.ErrorOutline, null, tint = Tones.Red, modifier = Modifier.size(16.dp))
-                Text(stringResource(R.string.chat_send_failed), style = MaterialTheme.typography.bodySmall,
-                    color = Tones.Red)
+            UserDelivery.WAITING -> Text(
+                stringResource(R.string.chat_waiting),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            UserDelivery.FAILED -> FailedSend(item, onResend, onEdit, onDiscard)
+            UserDelivery.SENT -> Unit
+        }
+    }
+}
+
+/** The gateway's answers that the same message would get again. Any other failure is worth another try. */
+internal val FINAL_REFUSALS = setOf(
+    "empty_message", "invalid_request", "too_large", "model_not_found", "upload_not_found", "no_vision_model",
+    "conversation_not_found", "idempotency_conflict",
+)
+
+/** Why a message did not go (the gateway's own Turkish reason when it refused it), and what can be done. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun FailedSend(
+    item: ChatItem.User,
+    onResend: (String) -> Unit,
+    onEdit: (String) -> Unit,
+    onDiscard: (String) -> Unit,
+) {
+    val refused = item.message.errorCode in FINAL_REFUSALS
+    val reason = item.message.errorMessage?.takeIf { it.isNotBlank() }
+        ?: stringResource(if (refused) R.string.chat_send_refused else R.string.chat_send_unreachable)
+    Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(Icons.Outlined.ErrorOutline, null, tint = Tones.Red, modifier = Modifier.size(16.dp))
+            Text(stringResource(R.string.chat_send_failed), style = MaterialTheme.typography.bodySmall,
+                color = Tones.Red)
+        }
+        Text(
+            reason,
+            modifier = Modifier.widthIn(max = 300.dp),
+            style = MaterialTheme.typography.bodySmall,
+            color = Tones.SoftText,
+            textAlign = TextAlign.End,
+        )
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
+            // Only a final refusal comes back the same way; everything else (no network, a busy or restarting
+            // server) can work the next time.
+            if (!refused) {
                 OutlinedButton(
                     onClick = { onResend(item.message.id) },
                     modifier = Modifier.heightIn(min = 44.dp),
@@ -123,7 +186,18 @@ fun UserBubble(item: ChatItem.User, onResend: (String) -> Unit) {
                     Text(stringResource(R.string.chat_resend), modifier = Modifier.padding(start = 6.dp))
                 }
             }
-            UserDelivery.SENT -> Unit
+            if (item.attachmentCount == 0) {
+                OutlinedButton(
+                    onClick = { onEdit(item.message.id) },
+                    modifier = Modifier.heightIn(min = 44.dp),
+                    border = BorderStroke(1.dp, Tones.ChipBorder),
+                ) { Text(stringResource(R.string.chat_edit)) }
+            }
+            OutlinedButton(
+                onClick = { onDiscard(item.message.id) },
+                modifier = Modifier.heightIn(min = 44.dp),
+                border = BorderStroke(1.dp, Tones.ChipBorder),
+            ) { Text(stringResource(R.string.chat_discard)) }
         }
     }
 }
@@ -145,10 +219,10 @@ fun AssistantBlock(
         if (item.sources.isNotEmpty()) SourcesSummary(item.sources)
         if (text.isNotBlank()) {
             val shown = remember(text, item.sources, streaming) {
-                val linked = Citations.linkify(text, item.sources)
+                val linked = Citations.literalBlockHtml(Citations.linkify(text, item.sources))
                 if (streaming && !linked.hasOpenFence()) "$linked ▍" else linked
             }
-            AnswerMarkdown(shown)
+            AnswerMarkdown(rememberThrottled(shown, active = streaming))
         }
         if (live != null && (live.showsSpinner || text.isBlank())) {
             Row(
@@ -184,17 +258,52 @@ fun AssistantBlock(
     }
 }
 
+/**
+ * [value], but while [active] it is taken over only every [windowMs]: a long answer is parsed again for every new
+ * text, and the gateway sends about ten deltas a second. The newest value arrives at the next tick, and at once
+ * when [active] ends (or begins).
+ */
+@Composable
+internal fun rememberThrottled(value: String, active: Boolean, windowMs: Long = 250L): String {
+    val latest by rememberUpdatedState(value)
+    var shown by remember { mutableStateOf(value) }
+    LaunchedEffect(active) {
+        shown = latest
+        while (active) {
+            delay(windowMs)
+            shown = latest
+        }
+    }
+    return if (active) shown else value
+}
+
+/** The renderer drops inline HTML (`List<String>`, `a<br>b`); an answer is text, so it shows as written. */
+internal val LiteralHtmlAnnotator = markdownAnnotator { content, child ->
+    if (child.type == MarkdownTokenTypes.HTML_TAG) {
+        append(child.getTextInNode(content).toString())
+        true
+    } else {
+        false
+    }
+}
+
 private fun String.hasOpenFence(): Boolean = Regex("```").findAll(this).count() % 2 == 1
 
 @Composable
-private fun AnswerMarkdown(text: String) {
+internal fun AnswerMarkdown(text: String) {
     val body = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp, lineHeight = 22.sp, color = Tones.BodyText)
     val mono = body.copy(fontFamily = FontFamily.Monospace, fontSize = 12.5.sp)
     val context = LocalContext.current
     val webOnly = remember(context) { WebOnlyUriHandler { openWebUrl(context, it) } }
+    // retainState: while a longer text is parsed in the background the last rendered one stays, instead of an empty
+    // box (which blanked the answer at every delta and threw a reader scrolled up to the end).
+    val flavour = remember { GFMFlavourDescriptor() }
+    val parser = remember(flavour) { MarkdownParser(flavour) }
+    val markdown = rememberMarkdownState(content = text, retainState = true, flavour = flavour, parser = parser)
     CompositionLocalProvider(LocalUriHandler provides webOnly) {
     Markdown(
-        content = text,
+        markdownState = markdown,
+        annotator = LiteralHtmlAnnotator,
         colors = markdownColor(
             text = Tones.BodyText,
             codeBackground = Tones.CodeBackground,
@@ -221,13 +330,17 @@ private fun AnswerMarkdown(text: String) {
 
 @Composable
 private fun SourcesSummary(sources: List<SourceDto>) {
+    // Only pages that were read count as read; a source the gateway has just a search snippet of is said apart.
     val snippets = sources.count { it.readStatusValue == ReadStatus.SNIPPET }
-    val read = sources.size
+    val read = sources.size - snippets
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         Icon(Icons.Outlined.Language, null, tint = TextMuted, modifier = Modifier.size(14.dp))
         Text(
-            if (snippets > 0) stringResource(R.string.chat_sources_read_snippets, read, snippets)
-            else stringResource(R.string.chat_sources_read, read),
+            when {
+                snippets == 0 -> stringResource(R.string.chat_sources_read, read)
+                read == 0 -> stringResource(R.string.chat_sources_snippets_only, snippets)
+                else -> stringResource(R.string.chat_sources_read_snippets, read, snippets)
+            },
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -263,7 +376,7 @@ private fun FailedAnswer(item: ChatItem.Assistant, onRetry: (String) -> Unit) {
                 )
             }
         }
-        OutlinedButton(
+        if (item.canRetry) OutlinedButton(
             onClick = { onRetry(item.message.id) },
             modifier = Modifier.heightIn(min = 44.dp),
             shape = RoundedCornerShape(22.dp),

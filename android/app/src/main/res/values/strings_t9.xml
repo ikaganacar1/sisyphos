@@ -41,7 +41,7 @@
     <string name="server_alerts_none">Açık uyarı yok.</string>
     <string name="server_alert_critical">Kritik</string>
     <string name="server_alert_warning">Uyarı</string>
-    <string name="server_alert_since">%1$s\'den beri</string>
+    <string name="server_alert_since">%1$s itibarıyla</string>
     <string name="server_gpu_title">GPU %1$d · %2$s</string>
     <string name="server_gpu_title_noname">GPU %1$d</string>
     <string name="server_vram">VRAM %%%1$d</string>

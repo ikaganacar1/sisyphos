@@ -36,6 +36,14 @@ private class FakeConversationsBackend : ConversationsBackend {
         if (refreshFails) throw IOException("offline")
     }
 
+    var loadMoreGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+
+    override suspend fun loadMore() {
+        calls += "loadMore"
+        loadMoreGate?.await()
+        if (refreshFails) throw IOException("offline")
+    }
+
     override suspend fun rename(id: String, title: String) {
         calls += "rename:$id:$title"
     }
@@ -126,5 +134,27 @@ class ConversationsViewModelTest {
         vm.rename("a", "   ")
         vm.delete("b")
         assertEquals(listOf("refresh", "rename:a:Yeni ad", "delete:b"), backend.calls)
+    }
+
+    @Test
+    fun nearTheEndOfTheListTheNextPageIsLoadedOnceAtATime() {
+        val vm = vm()
+        backend.loadMoreGate = kotlinx.coroutines.CompletableDeferred()
+        vm.loadMore()
+        vm.loadMore() // the list is still near the end while the page is on its way
+        backend.loadMoreGate!!.complete(Unit)
+        assertEquals(1, backend.calls.count { it == "loadMore" })
+        vm.loadMore()
+        assertEquals(2, backend.calls.count { it == "loadMore" })
+    }
+
+    @Test
+    fun aPageThatCannotBeLoadedIsNotAnErrorForTheOwnerAndCanBeTriedAgain() {
+        val vm = vm()
+        backend.refreshFails = true
+        vm.loadMore()
+        backend.refreshFails = false
+        vm.loadMore()
+        assertEquals(2, backend.calls.count { it == "loadMore" })
     }
 }

@@ -41,6 +41,9 @@ import net.sisyphos.app.net.events.ConnectionState
 import net.sisyphos.app.ui.components.settings.InfoCard
 import net.sisyphos.app.ui.components.settings.SectionLabel
 import net.sisyphos.app.ui.components.settings.StatusChip
+import net.sisyphos.app.net.tls.CertificateExpiry
+import net.sisyphos.app.ui.components.settings.CertificateWarning
+import net.sisyphos.app.ui.conversations.TimeLabels
 import net.sisyphos.app.ui.theme.Amber
 import net.sisyphos.app.ui.theme.ErrorRed
 import net.sisyphos.app.ui.theme.MetricStyle
@@ -72,11 +75,12 @@ fun ServerTab(container: AppContainer) {
             now = System.currentTimeMillis()
         }
     }
-    ServerContent(ui, now)
+    val expiry by container.certificateExpiry.collectAsState()
+    ServerContent(ui, now, expiry)
 }
 
 @Composable
-internal fun ServerContent(ui: ServerUiState, nowMs: Long) {
+internal fun ServerContent(ui: ServerUiState, nowMs: Long, expiry: CertificateExpiry) {
     LazyColumn(
         Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
@@ -98,6 +102,7 @@ internal fun ServerContent(ui: ServerUiState, nowMs: Long) {
                 )
             }
         }
+        if (expiry.expiresSoon) item { CertificateWarning(expiry) }
         item { ConnectionCard(ui.connection, nowMs) }
         if (ui.unreachable) {
             item { Text(stringResource(R.string.server_unreachable), color = ErrorRed) }
@@ -228,9 +233,9 @@ private fun AlertCard(alert: ActiveAlert) {
                 color,
                 filled = true,
             )
-            alert.openedAt?.let { opened ->
+            alert.openedAt?.let { TimeLabels.clock(it) }?.let { opened ->
                 Text(
-                    stringResource(R.string.server_alert_since, opened.substringAfter('T').take(5)),
+                    stringResource(R.string.server_alert_since, opened),
                     style = MetricStyle,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

@@ -18,6 +18,7 @@ object TimeLabels {
     private val dayMonth = DateTimeFormatter.ofPattern("d MMM", tr)
 
     fun parse(raw: String): Instant? = runCatching { Instant.parse(raw) }.getOrNull()
+        ?: runCatching { java.time.OffsetDateTime.parse(raw).toInstant() }.getOrNull()
 
     fun row(updatedAt: String, now: Instant, zone: ZoneId, words: TimeWords): String {
         val then = parse(updatedAt) ?: return ""
@@ -41,4 +42,8 @@ object TimeLabels {
 
     fun clock(epochMs: Long, zone: ZoneId = ZoneId.systemDefault()): String =
         clock.format(Instant.ofEpochMilli(epochMs).atZone(zone))
+
+    /** The local clock time of a server timestamp, or null if it cannot be read. */
+    fun clock(raw: String, zone: ZoneId = ZoneId.systemDefault()): String? =
+        parse(raw)?.let { clock(it.toEpochMilli(), zone) }
 }

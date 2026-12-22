@@ -34,6 +34,8 @@ class ModelsViewModelTest {
     private var failure: Exception? = null
     private var inflight: Int? = 0
     private var refreshes = 0
+    private var asked = 0
+    private var inflightGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
 
     @Before
     fun setUp() = Dispatchers.setMain(UnconfinedTestDispatcher())
@@ -45,7 +47,7 @@ class ModelsViewModelTest {
         models, defaults,
         refresh = { refreshes++; failure?.let { throw it } },
         action = { n, a -> calls += n to a; failure?.let { throw it } },
-        inflight = { inflight },
+        inflight = { asked++; inflightGate?.await(); inflight },
     )
 
     @Test
@@ -83,6 +85,31 @@ class ModelsViewModelTest {
         vm.confirmUnload()
         assertEquals(listOf("b-ready" to "unload"), calls)
         assertNull(vm.state.value.pendingUnload)
+    }
+
+    @Test
+    fun aDoubleTapOnUnloadAsksTheGatewayOnceAndLeavesNoDialogBehindAfterTheAnswer() {
+        inflightGate = kotlinx.coroutines.CompletableDeferred()
+        val vm = vm()
+        vm.requestUnload("b-ready")
+        vm.requestUnload("b-ready") // the second tap, while the gateway has not answered yet
+        inflightGate!!.complete(Unit)
+        assertEquals(1, asked) // one question to the gateway, one dialog
+        vm.confirmUnload()
+        assertEquals(listOf("b-ready" to "unload"), calls)
+        assertNull(vm.state.value.pendingUnload) // not asked a second time
+    }
+
+    @Test
+    fun theUnreachableNoticeGoesWhenTheConnectionIsBack() {
+        failure = IOException("offline")
+        val vm = vm()
+        vm.refresh()
+        assertEquals(ModelsNotice.NETWORK, vm.state.value.notice)
+        failure = null
+        vm.onConnected()
+        assertNull(vm.state.value.notice)
+        assertEquals(2, refreshes)
     }
 
     @Test

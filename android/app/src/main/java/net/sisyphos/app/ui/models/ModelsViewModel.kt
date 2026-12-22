@@ -92,6 +92,9 @@ class ModelsViewModel(
 
     /** Asks for confirmation first; the dialog warns when requests are running. */
     fun requestUnload(name: String) {
+        val l = local.value
+        // A second tap while the first is still asking, or once the unload has begun, must not open the dialog again.
+        if (name in l.acting || l.pendingUnload != null || !asking.add(name)) return
         viewModelScope.launch {
             val active = try {
                 inflight()
@@ -100,9 +103,15 @@ class ModelsViewModel(
             } catch (e: Exception) {
                 null
             }
-            local.update { it.copy(pendingUnload = PendingUnload(name, active ?: 0)) }
+            asking.remove(name)
+            if (name !in local.value.acting) local.update { it.copy(pendingUnload = PendingUnload(name, active ?: 0)) }
         }
     }
+
+    private val asking = mutableSetOf<String>()
+
+    /** The connection came back: read the list again, which also clears an "unreachable" notice. */
+    fun onConnected() = refresh()
 
     fun confirmUnload() {
         val pending = local.value.pendingUnload ?: return

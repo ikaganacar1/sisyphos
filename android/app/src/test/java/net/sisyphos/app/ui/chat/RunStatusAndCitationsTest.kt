@@ -3,6 +3,12 @@ package net.sisyphos.app.ui.chat
 import java.time.ZoneId
 import net.sisyphos.app.net.api.RunStage
 import net.sisyphos.app.net.api.SourceDto
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.TextStyle
+import com.mikepenz.markdown.annotator.DefaultAnnotatorSettings
+import com.mikepenz.markdown.annotator.buildMarkdownAnnotatedString
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -62,14 +68,41 @@ class RunStatusAndCitationsTest {
         SourceDto(3, "C", "javascript:alert(1)", ""),
     )
 
+    /** What the renderer makes of [markdown]: the visible text and the urls of its links. */
+    private fun rendered(markdown: String): Pair<String, List<String>> {
+        val text = markdown.buildMarkdownAnnotatedString(
+            TextStyle(),
+            DefaultAnnotatorSettings(
+                linkTextSpanStyle = TextLinkStyles(), codeSpanStyle = SpanStyle(), annotator = LiteralHtmlAnnotator,
+            ),
+        )
+        val urls = text.getLinkAnnotations(0, text.length).map { (it.item as LinkAnnotation.Url).url }
+        return text.text to urls
+    }
+
     @Test
     fun citationsBecomeLinksToTheirSources() {
-        val out = Citations.linkify("Önce [1] sonra [2][1].", sources)
-        assertEquals(
-            "Önce [\\[1\\]](https://a.example/x) sonra " +
-                "[\\[2\\]](http://b.example/y(z%29)[\\[1\\]](https://a.example/x).",
-            out,
-        )
+        val (text, urls) = rendered(Citations.linkify("Önce [1] sonra [2][1].", sources))
+        assertEquals("Önce [1] sonra [2][1].", text)
+        assertEquals(listOf("https://a.example/x", "http://b.example/y%28z%29", "https://a.example/x"), urls)
+    }
+
+    @Test
+    fun aSourceUrlWithParenthesesStaysOneLink() {
+        // Wikipedia style: the first version escaped only ")" and the text showed the raw Markdown
+        val wiki = listOf(SourceDto(1, "T", "https://tr.wikipedia.org/wiki/Ankara_(il)", "tr.wikipedia.org"))
+        val (text, urls) = rendered(Citations.linkify("Nüfus 5,8 milyon [1].", wiki))
+        assertEquals("Nüfus 5,8 milyon [1].", text)
+        assertEquals(listOf("https://tr.wikipedia.org/wiki/Ankara_%28il%29"), urls)
+    }
+
+    @Test
+    fun aLineThatStartsWithATagShowsAsWrittenButCodeAndAutolinksAreLeftAlone() {
+        val (text, _) = rendered(Citations.literalBlockHtml("<div>blok</div>\n\nsonra"))
+        assertTrue(text, text == "<div>blok</div>")
+        val code = "```\n<div>x</div>\n```\n<https://a.example>"
+        assertEquals(code, Citations.literalBlockHtml(code))
+        assertEquals("a<br>b", Citations.literalBlockHtml("a<br>b"))
     }
 
     @Test

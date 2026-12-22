@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
@@ -31,6 +32,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import net.sisyphos.app.R
 import net.sisyphos.app.tools.Policy
@@ -94,7 +96,10 @@ fun ToolsScreen(viewModel: ToolsViewModel, onBack: () -> Unit) {
 @Composable
 private fun ToolCard(row: ToolRow, onEnabled: (String, Boolean) -> Unit, onPolicy: (String, Policy) -> Unit) {
     InfoCard {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            Modifier.toggleable(value = row.enabled, role = Role.Switch, onValueChange = { onEnabled(row.name, it) }),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             Column(Modifier.weight(1f).padding(end = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(stringResource(row.titleRes), style = MaterialTheme.typography.titleMedium)
                 Text(
@@ -103,7 +108,7 @@ private fun ToolCard(row: ToolRow, onEnabled: (String, Boolean) -> Unit, onPolic
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            Switch(checked = row.enabled, onCheckedChange = { onEnabled(row.name, it) })
+            Switch(checked = row.enabled, onCheckedChange = null)
         }
         StatusChip(
             stringResource(

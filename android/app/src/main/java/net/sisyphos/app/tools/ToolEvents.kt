@@ -17,6 +17,12 @@ interface ToolEvents {
     /** After the sync.reset commit: proposals skipped by the cursor jump must be fetched again (plan P4a B3). */
     fun afterSyncReset() = Unit
 
+    /**
+     * Inside the transaction of a `conversation.deleted` event: drops the conversation's journal rows. The returned
+     * action runs after the commit and cancels the notifications of those proposals.
+     */
+    suspend fun onConversationDeleted(conversationId: String): () -> Unit = {}
+
     /** After the commit. */
     fun process(proposalId: String)
     fun resolved(proposalId: String)

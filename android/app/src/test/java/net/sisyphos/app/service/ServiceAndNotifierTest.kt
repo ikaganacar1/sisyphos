@@ -38,6 +38,11 @@ class ServiceAndNotifierTest {
             cancelled += alertId
         }
 
+        val keptAlerts = mutableListOf<Set<String>>()
+        override fun cancelAlertsExcept(openIds: Set<String>) {
+            keptAlerts += openIds
+        }
+
         val toolRequests = mutableListOf<Pair<String, String>>()
         val toolTimeouts = mutableListOf<Long>()
         val toolCancelled = mutableListOf<String>()
@@ -108,5 +113,12 @@ class ServiceAndNotifierTest {
         assertEquals(1, poster.allToolsCancelled)
         assertEquals(listOf("p1" to "c1"), poster.toolRequests)
         assertEquals(listOf("p1"), poster.toolCancelled)
+    }
+
+    @Test
+    fun aSnapshotKeepsOnlyTheNotificationsOfOpenAlerts() {
+        val poster = FakePoster()
+        notifier(poster).onAlertsSnapshot(setOf("a1", "a2"))
+        assertEquals(listOf(setOf("a1", "a2")), poster.keptAlerts)
     }
 }

@@ -34,4 +34,15 @@ class SettingsEndpointsTest {
         assertTrue(settings.keepConnected.first())
         assertTrue(settings.notificationPermissionAsked.first())
     }
+
+    @Test
+    fun theServerCertificateExpiryIsKeptUntilThePairingIsCleared() = runTest {
+        val store = PreferenceDataStoreFactory.create(scope = backgroundScope) { tmp.newFile("c.preferences_pb") }
+        val settings = Settings(store)
+        assertNull(settings.serverCertNotAfter.first())
+        settings.setServerCertNotAfter(1_800_000_000_000L)
+        assertEquals(1_800_000_000_000L, settings.serverCertNotAfter.first())
+        settings.clearPairing()
+        assertNull(settings.serverCertNotAfter.first())
+    }
 }

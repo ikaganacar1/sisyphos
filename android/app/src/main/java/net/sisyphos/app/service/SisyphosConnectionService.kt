@@ -1,5 +1,6 @@
 package net.sisyphos.app.service
 
+import android.app.Notification
 import android.app.Service
 import android.content.Context
 import android.content.Intent
@@ -13,13 +14,14 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import net.sisyphos.app.AppLog
 import net.sisyphos.app.SisyphosApp
 
 /**
  * The foreground service that keeps the events connection alive (A13). The [net.sisyphos.app.net.events.EventsClient]
  * itself lives in the app container, so the UI sees the same connection whether or not the service runs.
  */
-class SisyphosConnectionService : Service() {
+open class SisyphosConnectionService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var watcher: Job? = null
 
@@ -29,12 +31,15 @@ class SisyphosConnectionService : Service() {
         val container = (application as SisyphosApp).container
         val events = container.events
         // startForegroundService() demands this within seconds, so it comes first.
-        ServiceCompat.startForeground(
-            this,
-            AndroidNotificationPoster.SERVICE_NOTIFICATION_ID,
-            AndroidNotificationPoster.connectionNotification(this, events.state.value),
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
-        )
+        try {
+            enterForeground(AndroidNotificationPoster.connectionNotification(this, events.state.value))
+        } catch (e: IllegalStateException) {
+            // A system restart of the sticky service in the background is refused (ForegroundServiceStartNotAllowed).
+            // Stop cleanly; the controller starts the service again the next time the app is in the foreground.
+            return refused(e)
+        } catch (e: SecurityException) {
+            return refused(e)
+        }
         ServiceStatus.running = true
         // The controller may have withdrawn the wish while this start was pending; the service decides.
         if (!container.isPaired || ServiceStatus.wanted == false) {
@@ -55,6 +60,23 @@ class SisyphosConnectionService : Service() {
             }
         }
         return START_STICKY
+    }
+
+    /** The `startForeground` call; a seam so that a test can refuse it. */
+    protected open fun enterForeground(notification: Notification) {
+        ServiceCompat.startForeground(
+            this,
+            AndroidNotificationPoster.SERVICE_NOTIFICATION_ID,
+            notification,
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
+        )
+    }
+
+    private fun refused(e: Exception): Int {
+        AppLog.d("ConnectionService", "foreground start refused: ${e.message}")
+        ServiceStatus.running = false
+        stopSelf()
+        return START_NOT_STICKY
     }
 
     override fun onDestroy() {

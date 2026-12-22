@@ -7,6 +7,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -50,11 +51,20 @@ class PairingViewModel(
     private val io: CoroutineDispatcher = Dispatchers.IO,
     /** Persists the endpoints of the QR once the chain is stored (the connection layer reads them). */
     private val saveEndpoints: (QrPayload) -> Unit = {},
+    /**
+     * The finished pairing when this phone is paired already: a screen restored after a process death on the
+     * success page would otherwise scan again, and "Geri" there would delete the valid key.
+     */
+    restore: () -> PairingState.Done? = { null },
 ) : ViewModel() {
-    private val _state = MutableStateFlow<PairingState>(PairingState.Scanning())
+    private val _state = MutableStateFlow<PairingState>(restore() ?: PairingState.Scanning())
     val state: StateFlow<PairingState> = _state.asStateFlow()
 
     private var job: Job? = null
+
+    /** True from the moment the chain is being stored: from then on the pairing is finished, never undone. */
+    @Volatile
+    private var saving = false
 
     /** A scanned QR text. Ignored unless the screen is waiting for one. */
     fun onScanned(text: String) {
@@ -89,7 +99,9 @@ class PairingViewModel(
         job = viewModelScope.launch {
             try {
                 val chain = withContext(io) { enroller.enroll(current.payload, keys) }
-                withContext(io) {
+                saving = true
+                // Not cancellable: leaving the screen now must not stop between the chain and the endpoints.
+                withContext(io + NonCancellable) {
                     saveChain(chain[0], chain[1])
                     saveEndpoints(current.payload)
                 }
@@ -107,6 +119,7 @@ class PairingViewModel(
                 fail(e.message ?: GENERIC_ERROR)
             } catch (e: Exception) {
                 coroutineContext.ensureActive()
+                saving = false // storing failed: nothing is paired, the key goes with the failure
                 fail(GENERIC_ERROR)
             }
         }
@@ -114,7 +127,7 @@ class PairingViewModel(
 
     /** Back / "İptal" before pairing finished: stops the request, drops the key, scans again. */
     fun cancel() {
-        if (_state.value is PairingState.Done) return
+        if (_state.value is PairingState.Done || saving) return
         stopWork()
         dropKey()
         _state.value = PairingState.Scanning()
@@ -143,7 +156,7 @@ class PairingViewModel(
     }
 
     override fun onCleared() {
-        if (_state.value !is PairingState.Done) {
+        if (_state.value !is PairingState.Done && !saving) {
             stopWork()
             dropKey()
         }
@@ -154,10 +167,11 @@ class PairingViewModel(
         private val enroller: Enroller,
         private val saveChain: (X509Certificate, X509Certificate) -> Unit,
         private val saveEndpoints: (QrPayload) -> Unit = {},
+        private val restore: () -> PairingState.Done? = { null },
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T =
-            PairingViewModel(keys, enroller, saveChain, saveEndpoints = saveEndpoints) as T
+            PairingViewModel(keys, enroller, saveChain, saveEndpoints = saveEndpoints, restore = restore) as T
     }
 
     private companion object {

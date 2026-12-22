@@ -1,5 +1,10 @@
 package net.sisyphos.app.ui.chat
 
+import androidx.lifecycle.SavedStateHandle
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.viewmodel.CreationExtras
 import java.io.IOException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -57,6 +62,15 @@ class FakeChatBackend : ChatBackend {
     var hasMore = false
     var openId: String? = "unset"
     val sentTools = mutableListOf<Boolean>()
+    val sentExternal = mutableListOf<Boolean>()
+    val unsent = mutableListOf<String>()
+    var failDiscard = false
+    var failRefresh = false
+    var modelGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+    var retryGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+    /** The "session scope": it ends with the test, not with a view model. */
+    override val scope: kotlinx.coroutines.CoroutineScope =
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.Main)
     val cards = MutableStateFlow<List<JournalEntity>>(emptyList())
     val toolsOn = MutableStateFlow(false)
     override val toolRegistry: ToolRegistry = ToolRegistry(
@@ -86,6 +100,7 @@ class FakeChatBackend : ChatBackend {
 
     override suspend fun refresh(conversationId: String): Boolean {
         calls += "refresh:$conversationId"
+        if (failRefresh) throw IOException("offline")
         return hasMore
     }
 
@@ -113,8 +128,10 @@ class FakeChatBackend : ChatBackend {
         web: Boolean,
         attachments: List<String>,
         tools: Boolean,
+        external: Boolean,
     ): String {
         sentTools += tools
+        sentExternal += external
         calls += "send:$conversationId:$text:$model:$web:${attachments.joinToString(",")}"
         failSend?.let { throw it }
         return "k"
@@ -126,6 +143,7 @@ class FakeChatBackend : ChatBackend {
 
     override suspend fun retry(assistantMessageId: String): String? {
         calls += "retry:$assistantMessageId"
+        retryGate?.await()
         return retryResult
     }
 
@@ -141,6 +159,10 @@ class FakeChatBackend : ChatBackend {
 
     override suspend fun changeModel(conversationId: String, model: String) {
         calls += "model:$conversationId:$model"
+        modelGate?.await()
+        conversations.value[conversationId]?.let {
+            conversations.value = conversations.value + (conversationId to it.copy(model = model))
+        }
     }
 
     override suspend fun rename(conversationId: String, title: String) {
@@ -151,9 +173,25 @@ class FakeChatBackend : ChatBackend {
         calls += "delete:$conversationId"
     }
 
-    override fun setOpen(conversationId: String?) {
+    override suspend fun discard(pendingId: String) {
+        calls += "discard:$pendingId"
+        if (failDiscard) throw IOException("x")
+        rows.value = rows.value.filterNot { it.id == pendingId }
+    }
+
+    override fun markOpen(conversationId: String) {
         openId = conversationId
     }
+
+    override fun clearOpen(conversationId: String) {
+        if (openId == conversationId) openId = null
+    }
+
+    override fun keepUnsent(text: String) {
+        unsent += text
+    }
+
+    override fun takeUnsent(): String? = unsent.takeIf { it.isNotEmpty() }?.joinToString("\n\n")?.also { unsent.clear() }
 
     fun message(
         id: String,
@@ -191,8 +229,10 @@ class ChatViewModelTest {
         "image/jpeg") }
 
     @Test
-    fun openingMarksTheConversationOpenAndLoadsIt() {
+    fun openingLoadsTheConversationAndOnlyAResumedScreenMarksItOpen() {
         val vm = vm()
+        assertEquals("unset", backend.openId) // not on screen yet
+        vm.screenResumed()
         assertEquals("c1", backend.openId)
         assertTrue("refresh:c1" in backend.calls)
         assertEquals("Başlık", vm.state.value.title)
@@ -265,13 +305,14 @@ class ChatViewModelTest {
     @Test
     fun newConversationIsCreatedOnFirstSendWithThePickedModel() {
         val vm = vm(null)
+        vm.screenResumed()
         vm.selectModel("qwen")
         vm.setDraft("selam")
         vm.send()
+        assertEquals("new-c", backend.openId) // the screen is up: the new conversation is the open one
         assertEquals(listOf("create:qwen"), backend.calls.filter { it.startsWith("create") })
         assertTrue(backend.calls.contains("send:new-c:selam:qwen:false:"))
         assertEquals("new-c", vm.state.value.conversationId)
-        assertEquals("new-c", backend.openId)
     }
 
     @Test
@@ -370,12 +411,14 @@ class ChatViewModelTest {
     }
 
     @Test
-    fun failedSendIsReportedWithoutLosingTheMessage() = runTest {
+    fun aSendThatFailsBeforeAnyRowExistsPutsTheMessageBackAndReportsIt() = runTest {
         backend.failSend = IOException("x")
         val vm = vm()
         vm.setDraft("selam")
         vm.send()
         assertEquals(ChatEvent.Error(ChatError.SEND), vm.effects.first())
+        assertEquals("selam", vm.state.value.draft) // it is not lost: it is in the field again
+        assertTrue(vm.state.value.canSend)
     }
 
     @Test
@@ -384,6 +427,260 @@ class ChatViewModelTest {
         vm.delete()
         assertEquals("delete:c1", backend.calls.last())
         assertEquals(ChatEvent.Left, vm.effects.first())
+    }
+
+    // ---- review findings ----
+
+    private fun dying(id: String?, saved: SavedStateHandle = SavedStateHandle()): Pair<ViewModelStore, ChatViewModel> {
+        val store = ViewModelStore()
+        val vm = ViewModelProvider.create(store, object : ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST")
+            override fun <T : ViewModel> create(modelClass: Class<T>, extras: CreationExtras): T =
+                ChatViewModel(backend, id, saved) { PreparedFile(ByteArray(3), "f.jpg", "image/jpeg") } as T
+        }).get(ChatViewModel::class.java)
+        return store to vm
+    }
+
+    @Test
+    fun aNewChatThatWasCreatedIsStillThatChatAfterTheScreenIsRestored() {
+        val saved = SavedStateHandle()
+        val (_, first) = dying(null, saved)
+        first.setDraft("ilk soru")
+        first.send()
+        assertEquals("new-c", first.state.value.conversationId)
+        // process death: the view model is gone, only what was saved survives
+        val restored = SavedStateHandle(saved.keys().associateWith { saved.get<Any>(it) })
+        val (_, second) = dying(null, restored)
+        assertEquals("new-c", second.state.value.conversationId)
+        second.setDraft("devam")
+        second.send()
+        assertEquals(1, backend.calls.count { it.startsWith("create") }) // no second conversation
+        assertTrue(backend.calls.contains("send:new-c:devam:muse-fast:false:"))
+    }
+
+    @Test
+    fun aMessageIsStillCreatedAndSentWhenTheScreenIsLeftRightAfterSend() {
+        val (store, vm) = dying(null)
+        backend.createGate = kotlinx.coroutines.CompletableDeferred()
+        vm.setDraft("merhaba")
+        vm.send()
+        store.clear() // "Geri" before the create call has returned
+        backend.createGate!!.complete(Unit)
+        assertTrue(backend.calls.toString(), backend.calls.contains("send:new-c:merhaba:muse-fast:false:"))
+    }
+
+    @Test
+    fun aCreateThatFailsAfterTheScreenWasLeftKeepsTheTextForTheNextNewChat() {
+        val (store, vm) = dying(null)
+        backend.createGate = kotlinx.coroutines.CompletableDeferred()
+        backend.failCreate = true
+        vm.setDraft("kaybolmasın")
+        vm.send()
+        store.clear()
+        backend.createGate!!.complete(Unit)
+        assertFalse(backend.calls.any { it.startsWith("send") })
+        val next = vm(null)
+        assertEquals("kaybolmasın", next.state.value.draft)
+    }
+
+    @Test
+    fun retryIsOfferedOnTheNewestAnswerOnlyAndGoesOutOnce() {
+        val vm = vm()
+        backend.rows.value = listOf(
+            backend.message("u1", "user", "done", "soru", runId = "r1"),
+            backend.message("a1", "assistant", "error", "yarım", runId = "r1"),
+            backend.message("u2", "user", "done", "soru 2", runId = "r2"),
+            backend.message("a2", "assistant", "error", "yarım", runId = "r2"),
+        )
+        val items = vm.state.value.items.filterIsInstance<ChatItem.Assistant>()
+        assertEquals(listOf(false, true), items.map { it.canRetry })
+        vm.retry("a1") // an older answer: ignored
+        assertFalse(backend.calls.any { it.startsWith("retry") })
+        backend.retryGate = kotlinx.coroutines.CompletableDeferred()
+        vm.retry("a2")
+        vm.retry("a2") // a double tap
+        backend.retryGate!!.complete(Unit)
+        assertEquals(1, backend.calls.count { it.startsWith("retry") })
+    }
+
+    @Test
+    fun noRetryWhileAnotherAnswerIsRunning() {
+        val vm = vm()
+        backend.rows.value = listOf(
+            backend.message("u1", "user", "done", "soru", runId = "r1"),
+            backend.message("a1", "assistant", "error", "yarım", runId = "r1"),
+            backend.message("k2", "user", LocalStatus.SENDING, "yeni"),
+        )
+        assertFalse((vm.state.value.items.filterIsInstance<ChatItem.Assistant>().single()).canRetry)
+        vm.retry("a1")
+        assertFalse(backend.calls.any { it.startsWith("retry") })
+    }
+
+    @Test
+    fun messagesQueuedBehindOneThatFailedOnTheNetworkReadAsWaitingForTheConnection() {
+        val vm = vm()
+        backend.rows.value = listOf(
+            backend.message("k1", "user", LocalStatus.SEND_FAILED, "bir").copy(errorCode = "network"),
+            backend.message("k2", "user", LocalStatus.SENDING, "iki"),
+            backend.message("k3", "user", LocalStatus.SENDING, "üç"),
+        )
+        assertEquals(
+            listOf(UserDelivery.FAILED, UserDelivery.WAITING, UserDelivery.WAITING),
+            vm.state.value.items.map { (it as ChatItem.User).delivery },
+        )
+        // a refused message does not hold the later ones up: they are really being sent
+        backend.rows.value = listOf(
+            backend.message("k1", "user", LocalStatus.SEND_FAILED, "bir").copy(errorCode = "model_busy"),
+            backend.message("k2", "user", LocalStatus.SENDING, "iki"),
+        )
+        assertEquals(UserDelivery.SENDING, (vm.state.value.items.last() as ChatItem.User).delivery)
+    }
+
+    @Test
+    fun aRefusedMessageCanBeDeletedOrTakenBackIntoTheField() {
+        val vm = vm()
+        backend.rows.value = listOf(
+            backend.message("k1", "user", LocalStatus.SEND_FAILED, "yanlış model").copy(
+                errorCode = "model_not_found", errorMessage = "Bu model yok.", external = true,
+            ),
+            backend.message("k2", "user", LocalStatus.SEND_FAILED, "başka").copy(errorCode = "model_busy"),
+        )
+        vm.edit("k1")
+        assertEquals("discard:k1", backend.calls.last())
+        assertEquals("yanlış model", vm.state.value.draft)
+        assertEquals(listOf("k2"), vm.state.value.items.map { it.key })
+        vm.discard("k2")
+        assertEquals("discard:k2", backend.calls.last())
+        assertTrue(vm.state.value.items.isEmpty())
+        backend.setExternalCheck(vm)
+    }
+
+    private fun FakeChatBackend.setExternalCheck(vm: ChatViewModel) {
+        vm.send()
+        assertEquals(listOf(true), sentExternal) // the taint of the original message came back with its text
+    }
+
+    @Test
+    fun anUncachedChatOpenedOfflineIsFailedNotEmptyAndLoadsWhenTheConnectionComesBack() {
+        backend.failRefresh = true
+        val vm = vm()
+        assertEquals(ChatLoad.FAILED, vm.state.value.load)
+        backend.failRefresh = false
+        backend.hasMore = true
+        vm.onConnected()
+        assertEquals(ChatLoad.LOADED, vm.state.value.load)
+        assertTrue(vm.state.value.hasMore) // the older messages are reachable now
+        assertEquals(2, backend.calls.count { it == "refresh:c1" })
+        vm.onConnected() // loaded: nothing more to do
+        assertEquals(2, backend.calls.count { it == "refresh:c1" })
+    }
+
+    @Test
+    fun aNewChatIsLoadedNotLoading() {
+        assertEquals(ChatLoad.LOADED, vm(null).state.value.load)
+    }
+
+    @Test
+    fun theOpenMarkerFollowsResumeAndPause() {
+        val vm = vm()
+        vm.screenResumed()
+        assertEquals("c1", backend.openId)
+        backend.openId = "other" // another screen took the marker meanwhile
+        vm.screenPaused()
+        assertEquals("other", backend.openId) // only its own marker is cleared
+        backend.openId = "c1"
+        vm.screenPaused()
+        assertNull(backend.openId)
+        vm.screenResumed()
+        assertEquals("c1", backend.openId)
+        assertEquals(2, backend.calls.count { it == "refresh:c1" }) // read again after having been away
+    }
+
+    @Test
+    fun sharedTextAndALargePasteMarkTheSendAsExternalUntilTheDraftIsEmptied() {
+        val vm = vm()
+        vm.setDraft("a".repeat(79))
+        vm.setDraft("a".repeat(79 + 79)) // two edits of 79: typing
+        vm.send()
+        assertEquals(listOf(false), backend.sentExternal)
+        backend.rows.value = emptyList()
+        vm.setDraft("b".repeat(80)) // one edit of 80: a paste
+        vm.setDraft("b") // cut down to one character: still marked
+        vm.send()
+        assertEquals(listOf(false, true), backend.sentExternal)
+        vm.appendDraft("paylaşılan")
+        vm.setDraft("")
+        vm.setDraft("elle")
+        backend.rows.value = emptyList()
+        vm.send()
+        assertEquals(listOf(false, true, false), backend.sentExternal)
+        vm.appendDraft("paylaşılan")
+        vm.send()
+        assertEquals(true, backend.sentExternal.last())
+    }
+
+    @Test
+    fun aMessageGivenBackAfterAFailureKeepsItsExternalMark() {
+        val vm = vm()
+        backend.failSend = IOException("x")
+        vm.setDraft("c".repeat(100))
+        vm.send()
+        backend.failSend = null
+        backend.rows.value = emptyList()
+        vm.send()
+        assertEquals(listOf(true, true), backend.sentExternal)
+    }
+
+    @Test
+    fun aConversationDeletedElsewhereLeavesWithAMessageAndKeepsWhatWasNotSent() = runTest {
+        val vm = vm()
+        vm.setDraft("yazdığım")
+        backend.rows.value = listOf(backend.message("k1", "user", LocalStatus.SENDING, "gitmedi"))
+        backend.conversations.value = emptyMap() // conversation.deleted
+        assertEquals(ChatEvent.Deleted(kept = true), vm.effects.first())
+        assertEquals(listOf("gitmedi\n\nyazdığım"), backend.unsent)
+        assertEquals("", vm.state.value.draft)
+    }
+
+    @Test
+    fun aConversationDeletedElsewhereWithNothingUnsentJustLeaves() = runTest {
+        val vm = vm()
+        backend.conversations.value = emptyMap()
+        assertEquals(ChatEvent.Deleted(kept = false), vm.effects.first())
+        assertTrue(backend.unsent.isEmpty())
+    }
+
+    @Test
+    fun theOwnersDeleteLeavesOnceAndIsNotTakenForADeletionElsewhere() = runTest {
+        val vm = vm()
+        vm.delete()
+        backend.conversations.value = emptyMap()
+        assertEquals(ChatEvent.Left, vm.effects.first())
+        assertTrue(backend.unsent.isEmpty())
+    }
+
+    @Test
+    fun thePickedModelIsUsedAtOnceAndTheSavedOneTakesOver() {
+        val vm = vm()
+        backend.modelGate = kotlinx.coroutines.CompletableDeferred()
+        vm.selectModel("qwen") // the patch is still on its way
+        vm.setDraft("selam")
+        vm.send()
+        assertTrue(backend.calls.toString(), backend.calls.contains("send:c1:selam:qwen:false:"))
+        backend.modelGate!!.complete(Unit)
+        assertEquals("qwen", vm.state.value.model) // now it is the conversation's own
+    }
+
+    @Test
+    fun aSecondModelChoiceSurvivesTheSaveOfTheFirst() = runTest {
+        val vm = vm()
+        val first = kotlinx.coroutines.CompletableDeferred<Unit>()
+        backend.modelGate = first
+        vm.selectModel("qwen")
+        backend.modelGate = kotlinx.coroutines.CompletableDeferred()
+        vm.selectModel("muse-fast")
+        first.complete(Unit) // the first save ends while the second is still on its way
+        assertEquals("muse-fast", vm.state.value.model)
     }
 
     // ---- tools (Task 10) ----

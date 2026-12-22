@@ -11,6 +11,8 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import net.sisyphos.app.data.db.ConversationDao
 import net.sisyphos.app.data.db.ConversationEntity
 import net.sisyphos.app.data.db.HistoryDao
@@ -67,6 +69,7 @@ class ConversationsRepository(
     /** Reloads the first page into Room and drops local rows the server no longer lists inside that window. */
     suspend fun refresh() {
         val mark = createdSeq.get()
+        val before = conversations.stamps().associate { it.id to it.updatedAt }
         val page = api.conversations()
         // A conversation created here while the request was in flight is missing from the answer; it is not gone.
         val createdSince = created.filterValues { it > mark }.keys
@@ -81,7 +84,9 @@ class ConversationsRepository(
                 fresh.minOfOrNull { it.updatedAt }?.let { conversations.idsUpdatedSince(it) }.orEmpty()
             }
             // Never purge a conversation that holds a message the server has not accepted yet, or a new one.
-            val keep = messages.conversationIdsWithUnsent().toSet() + createdSince
+            // A row that changed here while the request was in flight (a reload of that chat) is newer than the answer.
+            val changed = conversations.stamps().filter { before[it.id] != it.updatedAt }.map { it.id }
+            val keep = messages.conversationIdsWithUnsent().toSet() + createdSince + changed
             val gone = window.filterNot { it in listed || it in keep }
             if (gone.isNotEmpty()) purge(gone)
         }
@@ -158,12 +163,22 @@ class ChatRepository(
      */
     private val scope: CoroutineScope? = null,
 ) {
-    /** Keys being delivered right now: a resume and a user resend must not POST the same key at the same time. */
-    private val inFlight: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    private val locks = ConcurrentHashMap<String, Mutex>()
 
     /** The conversation on screen; the sink reloads it on `sync.reset` and after a run ends. */
     @Volatile
     var openConversationId: String? = null
+
+    /** A chat screen came to the front (resume): it is the open conversation now. */
+    fun markOpen(conversationId: String) {
+        openConversationId = conversationId
+    }
+
+    /** A chat screen went away (pause): clears the marker only while it still names that screen's own chat. */
+    @Synchronized
+    fun clearOpen(conversationId: String) {
+        if (openConversationId == conversationId) openConversationId = null
+    }
 
     fun observe(conversationId: String): Flow<List<MessageEntity>> = messages.observe(conversationId)
 
@@ -213,6 +228,7 @@ class ChatRepository(
         web: Boolean = false,
         attachments: List<String> = emptyList(),
         tools: Boolean = false,
+        external: Boolean = false,
     ): String {
         val key = newKey()
         messages.upsert(
@@ -228,36 +244,80 @@ class ChatRepository(
                 clientMsgId = key,
                 web = web,
                 tools = tools,
+                external = external,
             ),
         )
-        dispatch(key)
+        dispatch(conversationId)
         return key
     }
 
     /** Tries a stored outgoing message again with the same `client_msg_id` (a network retry, A12). */
-    suspend fun resend(pendingId: String) = dispatch(pendingId)
+    suspend fun resend(pendingId: String) {
+        val conversationId = messages.get(pendingId)?.conversationId ?: return
+        launchInOrder(conversationId) { deliver(pendingId) }
+    }
+
+    /** Drops an outgoing message the server did not accept (the owner chose "Sil" or took the text back to edit). */
+    suspend fun discard(pendingId: String) {
+        val row = messages.get(pendingId) ?: return
+        if (row.status == LocalStatus.SEND_FAILED) messages.delete(pendingId)
+    }
 
     /**
      * Delivers what a restart (or a cleared view model) left in `sending`. Called when the events connection
-     * comes up and once at start; deliveries already running are skipped, see [inFlight].
+     * comes up and once at start; one conversation at a time keeps its order, see [drain].
      */
     suspend fun resumePending() {
-        for (row in messages.resumable()) dispatch(row.id)
+        for (conversationId in messages.resumable().map { it.conversationId }.distinct()) {
+            launchInOrder(conversationId) { drain(conversationId) }
+        }
     }
 
-    private suspend fun dispatch(pendingId: String) {
-        val owner = scope ?: return deliver(pendingId)
+    /** Runs [work] outside the caller when there is a [scope] (a send outlives its screen), inline otherwise. */
+    private suspend fun launchInOrder(conversationId: String, work: suspend () -> Unit) {
+        val owner = scope ?: return inOrder(conversationId, work)
         owner.launch {
             try {
-                deliver(pendingId)
+                inOrder(conversationId, work)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Never crash the process from a background send; each row says what happened to it.
+            }
+        }
+    }
+
+    /** One delivery at a time per conversation: the next message is not posted before the one before it is settled. */
+    private suspend fun inOrder(conversationId: String, work: suspend () -> Unit) {
+        val lock = locks.getOrPut(conversationId) { Mutex() }
+        lock.withLock { work() }
+    }
+
+    /**
+     * Delivers the conversation's undelivered messages oldest first. A message the server refused is settled (it
+     * will not arrive), so the ones after it still go. A message that failed on the network may have reached the
+     * server anyway, so nothing is posted past it: the later ones stay `sending` until the next resume retries
+     * the oldest first. Messages of other conversations are not held up.
+     */
+    private suspend fun drain(conversationId: String) {
+        val tried = mutableSetOf<String>()
+        while (true) {
+            val row = messages.resumable().firstOrNull { it.conversationId == conversationId } ?: return
+            if (!tried.add(row.id)) return
+            try {
+                deliver(row.id)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                // Never crash the process from a background send; the row says what happened.
-                messages.get(pendingId)?.takeIf { it.status == LocalStatus.SENDING }
-                    ?.let { fail(it, INTERNAL_ERROR, null) }
+                messages.get(row.id)?.takeIf { it.status == LocalStatus.SENDING }?.let { fail(it, INTERNAL_ERROR, null) }
             }
+            val after = messages.get(row.id)
+            if (after != null && after.status == LocalStatus.SEND_FAILED && after.errorCode == NETWORK_ERROR) return
         }
+    }
+
+    private suspend fun dispatch(conversationId: String) {
+        launchInOrder(conversationId) { drain(conversationId) }
     }
 
     /**
@@ -276,6 +336,7 @@ class ChatRepository(
             web = question.web || decodeSources(answer.sourcesJson).isNotEmpty(),
             attachments = decodeIds(question.attachmentsJson),
             tools = question.tools,
+            external = question.external,
         )
     }
 
@@ -291,20 +352,16 @@ class ChatRepository(
     suspend fun upload(bytes: ByteArray, filename: String, mime: String): UploadDto = api.upload(bytes, filename, mime)
 
     private suspend fun deliver(pendingId: String) {
-        if (!inFlight.add(pendingId)) return
-        try {
-            val row = messages.get(pendingId) ?: return
-            val key = row.clientMsgId ?: return
-            val request = PostMessageRequest(
-                key, row.text, row.model, row.web, decodeIds(row.attachmentsJson), tools = if (row.tools) true else null,
-            )
-            messages.upsert(row.copy(status = LocalStatus.SENDING, errorCode = null, errorMessage = null))
-            val response = post(row, request) ?: return
-            val early = commit(row, response)
-            if (early != null) reconcile(row.conversationId, response, early)
-        } finally {
-            inFlight.remove(pendingId)
-        }
+        val row = messages.get(pendingId) ?: return
+        val key = row.clientMsgId ?: return
+        val request = PostMessageRequest(
+            key, row.text, row.model, row.web, decodeIds(row.attachmentsJson),
+            tools = if (row.tools) true else null, external = if (row.external) true else null,
+        )
+        messages.upsert(row.copy(status = LocalStatus.SENDING, errorCode = null, errorMessage = null))
+        val response = post(row, request) ?: return
+        val early = commit(row, response)
+        if (early != null) reconcile(row.conversationId, response, early)
     }
 
     /** The POST with its network retries (same key); null after the row was marked `send_failed`. */
@@ -428,9 +485,17 @@ class ModelsRepository(private val api: SisyphosApi, private val state: ModelsSt
     suspend fun refresh() = state.replaceAll(api.models())
 }
 
-class MonitorRepository(private val api: SisyphosApi, private val alerts: AlertsState) {
+class MonitorRepository(
+    private val api: SisyphosApi,
+    private val alerts: AlertsState,
+    /** Told the ids of the open alerts after each snapshot, so that notifications of resolved ones go away. */
+    private val onSnapshot: (Set<String>) -> Unit = {},
+) {
     /** Reads the snapshot, seeds the open alerts, and returns it for the server screen. */
-    suspend fun refresh() = api.monitorSnapshot().also { alerts.replaceAll(it.alerts) }
+    suspend fun refresh() = api.monitorSnapshot().also {
+        alerts.replaceAll(it.alerts)
+        onSnapshot(it.alerts.map { alert -> alert.alertId }.toSet())
+    }
 }
 
 /** The REST side of the sink, built from the repositories. */
