@@ -185,4 +185,10 @@
     <string name="chat_err_rename">Ad değiştirilemedi.</string>
     <string name="chat_err_delete">Sohbet silinemedi.</string>
     <string name="chat_err_open_link">Bağlantıyı açacak uygulama yok.</string>
+    <string name="cert_warn_title">Sertifika süresi doluyor</string>
+    <string name="cert_warn_title_expired">Sertifika süresi doldu</string>
+    <string name="cert_warn_device">Bu telefonun sertifikası %1$s tarihinde bitiyor. Telefonu yeniden eşleştirin.</string>
+    <string name="cert_warn_device_expired">Bu telefonun sertifikası %1$s tarihinde bitti. Telefonu yeniden eşleştirin.</string>
+    <string name="cert_warn_server">Sunucu sertifikası %1$s tarihinde bitiyor. Sunucuda sudo sisyphos-pair renew-server komutunu çalıştırın.</string>
+    <string name="cert_warn_server_expired">Sunucu sertifikası %1$s tarihinde bitti. Sunucuda sudo sisyphos-pair renew-server komutunu çalıştırın.</string>
 </resources>

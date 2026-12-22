@@ -45,6 +45,8 @@ import net.sisyphos.app.AppContainer
 import net.sisyphos.app.R
 import net.sisyphos.app.net.api.EndpointKind
 import net.sisyphos.app.service.BatteryOptimization
+import net.sisyphos.app.net.tls.CertificateExpiry
+import net.sisyphos.app.ui.components.settings.CertificateWarning
 import net.sisyphos.app.ui.components.settings.InfoCard
 import net.sisyphos.app.ui.components.settings.SectionLabel
 import net.sisyphos.app.ui.components.settings.StatusChip
@@ -130,8 +132,10 @@ fun SettingsTab(container: AppContainer, onOpenTools: () -> Unit) {
         runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull() ?: "0"
     }
 
+    val expiry by container.certificateExpiry.collectAsState()
     SettingsContent(
         ui = ui,
+        expiry = expiry,
         batteryExempt = batteryExempt,
         localNetworkApplicable = needsLocalNetworkPermission(),
         localNetworkGranted = localNetworkGranted,
@@ -155,6 +159,7 @@ private fun isLocalNetworkGranted(context: Context): Boolean =
 @Composable
 internal fun SettingsContent(
     ui: SettingsUiState,
+    expiry: CertificateExpiry,
     batteryExempt: Boolean,
     localNetworkApplicable: Boolean,
     localNetworkGranted: Boolean,
@@ -174,6 +179,7 @@ internal fun SettingsContent(
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Text(stringResource(R.string.settings_title), style = MaterialTheme.typography.headlineMedium)
+        if (expiry.expiresSoon) CertificateWarning(expiry)
 
         SectionLabel(stringResource(R.string.settings_device))
         DeviceCard(ui, appVersion)
