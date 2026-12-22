@@ -45,11 +45,14 @@ def parse_origins(text):
 
 class WithoutPolling(logging.Filter):
     """Successful reads are the open pages asking again every few seconds; they were three quarters of the system journal.
-    Actions and refusals stay: without a login those lines are the only record of who used the panel."""
+    Actions, refusals and opening the panel stay: without a login those lines are the only record of who used the panel."""
 
     def filter(self, record):
         args = record.args  # uvicorn: (client address, method, path, HTTP version, status)
-        return not (isinstance(args, tuple) and len(args) == 5 and args[1] == "GET" and args[4] < 400)
+        if not isinstance(args, tuple) or len(args) != 5:
+            return True
+        opened = args[2].split("?")[0] == "/"
+        return args[1] != "GET" or args[4] >= 400 or opened
 
 
 logging.getLogger("uvicorn.access").addFilter(WithoutPolling())
