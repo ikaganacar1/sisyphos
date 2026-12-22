@@ -8,6 +8,7 @@ object Routes {
     const val MODELS = "models"
     const val SERVER = "server"
     const val SETTINGS = "settings"
+    const val TOOLS = "tools"
 
     /** A chat screen; `new` stands for a conversation that is created with its first message. */
     const val CHAT = "chat/{id}"

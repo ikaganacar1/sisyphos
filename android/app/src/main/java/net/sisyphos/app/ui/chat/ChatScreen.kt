@@ -127,6 +127,8 @@ fun ChatScreen(
                 onResend = viewModel::resend,
                 onOpenUrl = openUrl,
                 onShowSources = { sources = it },
+                onAllow = viewModel::approve,
+                onDeny = viewModel::deny,
                 onLoadOlder = viewModel::loadOlder,
             )
             SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp))
@@ -137,6 +139,7 @@ fun ChatScreen(
             onSend = viewModel::send,
             onStop = viewModel::stop,
             onToggleWeb = viewModel::toggleWeb,
+            onToggleTools = viewModel::toggleTools,
             onAttach = { picker.launch(arrayOf("image/*", "application/pdf", "text/*")) },
             onRemoveAttachment = viewModel::removeAttachment,
         )
@@ -293,6 +296,8 @@ private fun MessageList(
     onResend: (String) -> Unit,
     onOpenUrl: (String) -> Unit,
     onShowSources: (List<SourceDto>) -> Unit,
+    onAllow: (String) -> Unit,
+    onDeny: (String) -> Unit,
     onLoadOlder: () -> Unit,
 ) {
     val labels = StageLabels(
@@ -327,7 +332,7 @@ private fun MessageList(
         items(newestFirst, key = { it.key }) { item ->
             when (item) {
                 is ChatItem.User -> UserBubble(item, onResend)
-                is ChatItem.Assistant -> AssistantBlock(item, labels, onRetry, onOpenUrl, onShowSources)
+                is ChatItem.Assistant -> AssistantBlock(item, labels, onRetry, onOpenUrl, onShowSources, onAllow, onDeny)
             }
         }
     }

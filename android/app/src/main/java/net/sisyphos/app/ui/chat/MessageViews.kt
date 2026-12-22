@@ -135,6 +135,8 @@ fun AssistantBlock(
     onRetry: (String) -> Unit,
     onOpenUrl: (String) -> Unit,
     onShowSources: (List<SourceDto>) -> Unit,
+    onAllow: (String) -> Unit,
+    onDeny: (String) -> Unit,
 ) {
     val text = item.message.text
     val live = item.live
@@ -169,6 +171,7 @@ fun AssistantBlock(
                 color = MaterialTheme.colorScheme.primary,
             )
         }
+        item.proposals.forEach { ProposalCardView(it, onAllow, onDeny) }
         if (item.failed) FailedAnswer(item, onRetry)
         if (item.cancelled) {
             Text(

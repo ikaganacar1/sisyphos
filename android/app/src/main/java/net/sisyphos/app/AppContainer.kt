@@ -1,6 +1,7 @@
 package net.sisyphos.app
 
 import android.content.Context
+import android.content.pm.PackageManager
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -10,7 +11,11 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.launchIn
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.SharingStarted
@@ -40,7 +45,16 @@ import net.sisyphos.app.net.tls.PinnedTls
 import net.sisyphos.app.pairing.QrPayload
 import net.sisyphos.app.service.AndroidNotificationPoster
 import net.sisyphos.app.service.AppNotifier
+import net.sisyphos.app.service.AppToolNotifier
 import net.sisyphos.app.service.ForegroundTracker
+import net.sisyphos.app.tools.AndroidDeviceProbe
+import net.sisyphos.app.tools.LocalTaint
+import net.sisyphos.app.tools.ProposalCoordinator
+import net.sisyphos.app.tools.ToolAnnouncer
+import net.sisyphos.app.tools.ToolNotifier
+import net.sisyphos.app.tools.ToolRegistry
+import net.sisyphos.app.tools.ToolSettings
+import net.sisyphos.app.tools.ToolSpec
 import net.sisyphos.app.ui.chat.PreparedFile
 import okhttp3.Call
 import okhttp3.OkHttpClient
@@ -187,6 +201,27 @@ class AppContainer(context: Context) {
     val models: ModelsRepository by lazy { ModelsRepository(api, modelsState) }
     val monitor: MonitorRepository by lazy { MonitorRepository(api, alertsState) }
 
+    // ---- tools ----
+
+    val toolRegistry: ToolRegistry by lazy { ToolRegistry.default(AndroidDeviceProbe(appContext)) }
+    val toolSettings: ToolSettings by lazy { ToolSettings(appContext.settingsStore, toolRegistry) }
+
+    private val permitted: (ToolSpec) -> Boolean = { spec ->
+        spec.permissions.all { appContext.checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }
+    }
+    private val toolNotifier: ToolNotifier by lazy { AppToolNotifier(AndroidNotificationPoster(appContext)) }
+
+    val proposals: ProposalCoordinator by lazy {
+        val taint = LocalTaint(db.messages(), db.history(), db.journal(), toolRegistry) { chat.loadOlder(it) }
+        ProposalCoordinator(
+            journal = db.journal(), history = db.history(), registry = toolRegistry,
+            settings = { toolSettings.snapshot() }, permitted = permitted, taint = taint::isTainted,
+            api = api, notifier = toolNotifier,
+            isShowing = { id -> foreground.isForeground && chat.openConversationId == id },
+            scope = session.scope,
+        )
+    }
+
     // ---- events ----
 
     private val notifier: AppNotifier by lazy {
@@ -203,7 +238,7 @@ class AppContainer(context: Context) {
     private val sink: RoomEventSink by lazy {
         RoomEventSink(
             tx, db.messages(), db.runs(), db.sync(), ApiRestRefresher(api, conversations, chat, models, monitor),
-            modelsState, alertsState, notifier, session.scope,
+            modelsState, alertsState, notifier, session.scope, tools = proposals,
         )
     }
 
@@ -223,6 +258,7 @@ class AppContainer(context: Context) {
             log = { AppLog.d("EventsClient", it) },
             beforeConnect = { selectorReady.await() },
             certificateExpired = { chainStore.isDeviceExpired() },
+            tools = { ToolAnnouncer.announcement(toolRegistry, toolSettings.snapshot(), permitted) },
         )
     }
 
@@ -243,6 +279,7 @@ class AppContainer(context: Context) {
         events.acknowledgePairing()
         _paired.value = true
         session.scope.launch { chat.resumePending() }
+        proposals.resume()
     }
 
     /**
@@ -265,7 +302,15 @@ class AppContainer(context: Context) {
     }
 
     init {
-        if (isPaired) session.scope.launch { chat.resumePending() }
+        if (isPaired) {
+            session.scope.launch { chat.resumePending() }
+            proposals.resume()
+        }
+        // Once, for the life of the process (not of one pairing): a changed offer makes the socket say hello again,
+        // and a card that was on screen when it arrived still gets its notification when the owner leaves the app.
+        ToolAnnouncer.changes(toolSettings.all, toolRegistry, permitted)
+            .onEach { events.refreshHello() }.launchIn(appScope)
+        foreground.state.drop(1).filter { !it }.onEach { proposals.onBackground() }.launchIn(appScope)
         // A message left in `sending` is delivered whenever the connection comes up (it needs the server anyway).
         appScope.launch {
             events.state.collect { state ->

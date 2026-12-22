@@ -24,6 +24,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.AttachFile
+import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.filled.Stop
@@ -62,6 +63,7 @@ fun Composer(
     onSend: () -> Unit,
     onStop: () -> Unit,
     onToggleWeb: () -> Unit,
+    onToggleTools: () -> Unit,
     onAttach: () -> Unit,
     onRemoveAttachment: (Long) -> Unit,
 ) {
@@ -121,6 +123,7 @@ fun Composer(
                 Icon(Icons.Outlined.AttachFile, stringResource(R.string.chat_attach), tint = Tones.SoftText)
             }
             WebToggle(state.web, onToggleWeb)
+            if (state.toolsAvailable) ToolsToggle(state.tools, onToggleTools)
             Box(Modifier.weight(1f))
             if (state.activeRunId != null) {
                 RoundButton(onClick = onStop, enabled = true, label = stringResource(R.string.chat_stop)) {
@@ -179,6 +182,44 @@ private fun WebToggle(on: Boolean, onToggle: () -> Unit) {
             ) {
                 Icon(
                     Icons.Outlined.Language,
+                    null,
+                    tint = if (on) MaterialTheme.colorScheme.primary else Tones.SoftText,
+                    modifier = Modifier.size(17.dp),
+                )
+                Text(
+                    label,
+                    style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp),
+                    color = if (on) MaterialTheme.colorScheme.primary else Tones.SoftText,
+                    fontWeight = if (on) FontWeight.SemiBold else FontWeight.Medium,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ToolsToggle(on: Boolean, onToggle: () -> Unit) {
+    val label = stringResource(R.string.composer_tools)
+    Box(
+        Modifier
+            .height(44.dp)
+            .clickable(role = Role.Switch, onClick = onToggle)
+            .semantics { selected = on },
+        contentAlignment = Alignment.Center,
+    ) {
+        Surface(
+            modifier = Modifier.height(34.dp),
+            shape = RoundedCornerShape(17.dp),
+            color = if (on) Tones.AmberSurface else Color.Transparent,
+            border = BorderStroke(1.dp, if (on) Tones.AmberBorder else Tones.ChipBorder),
+        ) {
+            Row(
+                Modifier.padding(start = 10.dp, end = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Icon(
+                    Icons.Outlined.Build,
                     null,
                     tint = if (on) MaterialTheme.colorScheme.primary else Tones.SoftText,
                     modifier = Modifier.size(17.dp),
