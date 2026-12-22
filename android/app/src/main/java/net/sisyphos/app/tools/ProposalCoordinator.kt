@@ -8,8 +8,10 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -30,7 +32,7 @@ import net.sisyphos.app.net.events.ToolResolvedData
 
 /**
  * From a `tool.proposal` to its report (spec §7, §11.2, §11.3; plan P4a T18–T22). Every journal change is a
- * compare-and-set and one mutex serialises the work, so a replayed proposal, a second socket or a restart can never
+ * compare-and-set and one mutex per proposal serialises the work on that proposal (network I/O of one row never holds up another), so a replayed proposal, a second socket or a restart can never
  * run a tool twice.
  */
 class ProposalCoordinator(
@@ -49,7 +51,24 @@ class ProposalCoordinator(
     private val clock: () -> Long = System::currentTimeMillis,
     private val executeTimeoutMs: Long = EXECUTE_TIMEOUT_MS,
 ) : ToolEvents {
-    private val mutex = Mutex()
+    private val locks = ConcurrentHashMap<String, Mutex>()
+
+    /**
+     * One proposal's step under its lock. A failure of that row (a database or DataStore error, a bad state string)
+     * ends only that step: it neither crashes the app from a `scope.launch` nor stops the loop over the other rows.
+     */
+    private suspend fun locked(proposalId: String, block: suspend () -> Unit) =
+        guarded { locks.getOrPut(proposalId) { Mutex() }.withLock { block() } }
+
+    private suspend fun guarded(block: suspend () -> Unit) {
+        try {
+            block()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // left as it is: resume() looks at the row again
+        }
+    }
 
     override suspend fun record(data: ToolProposalData, eventTs: String, conversationId: String): Boolean {
         val now = clock()
@@ -79,7 +98,7 @@ class ProposalCoordinator(
     override suspend fun onSyncReset() = history.clear()
 
     override fun process(proposalId: String) {
-        scope.launch { mutex.withLock { step(proposalId) } }
+        scope.launch { locked(proposalId) { step(proposalId) } }
     }
 
     override fun resolved(proposalId: String) = notifier.cancel(proposalId)
@@ -89,17 +108,17 @@ class ProposalCoordinator(
     /** At start and on every connect: finish what a restart, a lost answer or an offline phone left open. */
     fun resume() {
         scope.launch {
-            for (row in journal.unfinished()) mutex.withLock { step(row.proposalId) }
+            guarded { for (row in journal.unfinished()) locked(row.proposalId) { step(row.proposalId) } }
         }
     }
 
     /** "İzin ver" on a card. */
     fun approve(proposalId: String) {
         scope.launch {
-            mutex.withLock {
+            locked(proposalId) {
                 notifier.cancel(proposalId)
-                val row = journal.get(proposalId) ?: return@withLock
-                if (row.decision != DECISION_ASK || expireIfLate(row)) return@withLock
+                val row = journal.get(proposalId) ?: return@locked
+                if (row.decision != DECISION_ASK || expireIfLate(row)) return@locked
                 if (journal.moveTo(proposalId, JournalState.APPROVED, clock())) execute(proposalId)
             }
         }
@@ -108,10 +127,10 @@ class ProposalCoordinator(
     /** "Reddet" on a card. */
     fun deny(proposalId: String) {
         scope.launch {
-            mutex.withLock {
+            locked(proposalId) {
                 notifier.cancel(proposalId)
-                val row = journal.get(proposalId) ?: return@withLock
-                if (row.decision != DECISION_ASK) return@withLock
+                val row = journal.get(proposalId) ?: return@locked
+                if (row.decision != DECISION_ASK) return@locked
                 if (journal.moveTo(proposalId, JournalState.DENIED, clock(), reportStatus = PolicyEngine.DENIED)) {
                     report(proposalId)
                 }
@@ -122,9 +141,11 @@ class ProposalCoordinator(
     /** The app left the screen: every card still open gets its notification now (T23). */
     fun onBackground() {
         scope.launch {
-            mutex.withLock {
+            guarded {
                 for (row in journal.openCards().first()) {
-                    if (!expireIfLate(row)) notifier.show(row.proposalId, row.conversationId)
+                    locked(row.proposalId) {
+                        if (!expireIfLate(row)) notifier.show(row.proposalId, row.conversationId, row.deadlineAt - clock())
+                    }
                 }
             }
         }
@@ -151,12 +172,10 @@ class ProposalCoordinator(
 
     private suspend fun decide(row: JournalEntity) {
         val spec = registry.get(row.tool)
-        val decision = PolicyEngine.decide(
-            spec = spec,
-            setting = settings()[row.tool],
-            hasPermissions = spec != null && permitted(spec),
-            tainted = row.forcedAsk || taint(row.conversationId),
-        )
+        val setting = settings()[row.tool]
+        val hasPermissions = spec != null && permitted(spec)
+        val localTaint = !row.forcedAsk && taint(row.conversationId)
+        val decision = PolicyEngine.decide(spec, setting, hasPermissions, tainted = row.forcedAsk || localTaint)
         if (decision is Decision.Deny) {
             val moved = journal.moveTo(row.proposalId, JournalState.DENIED, clock(), decision = DECISION_DENY,
                                        reportStatus = decision.status)
@@ -176,9 +195,30 @@ class ProposalCoordinator(
             }
         } else {
             journal.setDecision(row.proposalId, DECISION_ASK, clock()) // the card shows it; the owner moves it on
-            if (!isShowing(row.conversationId)) notifier.show(row.proposalId, row.conversationId)
+            // Only the local taint made it ask: the card has to say so, as it does for the server's forced_ask.
+            if (localTaint && PolicyEngine.decide(spec, setting, hasPermissions, tainted = false) == Decision.Auto) {
+                journal.markForcedAsk(row.proposalId, clock())
+            }
+            scheduleExpiry(row)
+            if (!isShowing(row.conversationId)) {
+                notifier.show(row.proposalId, row.conversationId, row.deadlineAt - clock())
+            }
         }
     }
+
+    /** An open card ends at its deadline while the process lives (after a process death resume() handles it). */
+    private fun scheduleExpiry(row: JournalEntity) {
+        scope.launch {
+            delay((row.deadlineAt - clock()).coerceAtLeast(0) + 1)
+            locked(row.proposalId) { step(row.proposalId) }
+        }
+    }
+
+    /** The policy as it is now: only a `Deny` matters here, the owner's own approval already settled "ask". */
+    private suspend fun recheckPolicy(row: JournalEntity, spec: ToolSpec): Decision.Deny? =
+        PolicyEngine.decide(
+            spec = spec, setting = settings()[row.tool], hasPermissions = permitted(spec), tainted = false,
+        ) as? Decision.Deny
 
     /** The checks after the decision (T18): arguments, the loop breaker, the hourly quota. */
     private suspend fun refusal(row: JournalEntity, spec: ToolSpec): String? {
@@ -194,8 +234,24 @@ class ProposalCoordinator(
     private suspend fun execute(id: String) {
         val row = journal.get(id) ?: return
         val spec = registry.get(row.tool) ?: return
-        if (spec.risk == Risk.CRITICAL && !stillPending(row)) { // §11.3: ask the gateway right before acting
-            journal.moveTo(id, JournalState.EXPIRED, clock())
+        // §11.3: ask the gateway right before acting; its deadline is the authoritative one, so a replayed
+        // proposal that already timed out there can never get a fresh window here.
+        when (pendingAtGateway(row)) {
+            null -> return // cannot tell: stays APPROVED, resume() tries again and expireIfLate ends it
+            false -> {
+                journal.moveTo(id, JournalState.EXPIRED, clock()) // the server settled it already: no report
+                notifier.cancel(id)
+                return
+            }
+            true -> Unit
+        }
+        if (expireIfLate(row)) return // the window may have closed during taint() or the check above
+        // A tool switched off (or its permission revoked) since the decision is never run, whoever approved it.
+        val deny = recheckPolicy(row, spec)
+        if (deny != null) {
+            val moved = journal.moveTo(id, JournalState.DENIED, clock(), decision = DECISION_DENY,
+                                       reportStatus = deny.status)
+            if (moved) report(id)
             return
         }
         // EXECUTING is on disk before the tool runs: a crash in between can never run it twice unnoticed (§11.3).
@@ -222,19 +278,28 @@ class ProposalCoordinator(
 
     private suspend fun recoverExecuting(row: JournalEntity) {
         val spec = registry.get(row.tool)
-        if (spec != null && spec.risk != Risk.CRITICAL) return runTool(row, spec) // read-only: harmless again
-        // A critical action may have happened: never again. The owner and the model hear "uncertain" (§11.3).
+        if (spec != null && spec.risk != Risk.CRITICAL && clock() <= row.deadlineAt) {
+            // Read-only: harmless to run again, but only while the gateway still waits for the answer.
+            when (pendingAtGateway(row)) {
+                null -> return // cannot tell: stays EXECUTING for the next resume()
+                true -> return runTool(row, spec)
+                false -> Unit
+            }
+        }
+        // A critical action may have happened, or the window is gone: never again. The owner and the model hear
+        // "uncertain" (§11.3).
         val moved = journal.moveTo(row.proposalId, JournalState.UNCERTAIN, clock(), reportStatus = FAILED,
                                    resultJson = failure("uncertain").toString())
         if (moved) report(row.proposalId)
     }
 
-    private suspend fun stillPending(row: JournalEntity): Boolean = try {
+    /** Does the gateway still list the proposal as pending? Null when it cannot be told (network or API error). */
+    private suspend fun pendingAtGateway(row: JournalEntity): Boolean? = try {
         api.run(row.runId).pendingProposals.any { it.proposalId == row.proposalId }
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
-        false
+        null
     }
 
     private suspend fun report(id: String) {

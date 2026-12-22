@@ -4,7 +4,9 @@ import java.io.IOException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -29,26 +31,40 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ProposalCoordinatorTest {
-    private class FakeToolApi : ToolResultApi {
+    private class FakeToolApi(private val journal: net.sisyphos.app.data.FakeJournalDao) : ToolResultApi {
         val posted = mutableListOf<Pair<String, ToolResultRequest>>()
         var failWith: Exception? = null
-        var pending: List<ToolProposalData> = emptyList()
+        var blockRun: String? = null
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        /** Proposals the gateway no longer lists as pending (timed out there); every journal row is pending else. */
+        val notPending = mutableSetOf<String>()
+        var runFailsWith: Exception? = null
 
         override suspend fun postToolResult(runId: String, request: ToolResultRequest): ToolResultResponse {
             failWith?.let { failWith = null; throw it }
+            if (runId == blockRun) gate.await()
             posted += runId to request
             return ToolResultResponse(true)
         }
 
-        override suspend fun run(id: String) = RunDto(id = id, pendingProposals = pending)
+        override suspend fun run(id: String): RunDto {
+            runFailsWith?.let { throw it }
+            val pending = journal.rows.value.values.filter { it.runId == id && it.proposalId !in notPending }
+                .map { ToolProposalData(proposalId = it.proposalId, runId = id, tool = it.tool) }
+            return RunDto(id = id, pendingProposals = pending)
+        }
     }
 
     private class RecordingNotifier : ToolNotifier {
         val shown = mutableListOf<String>()
+        val timeouts = mutableListOf<Long>()
         val cancelled = mutableListOf<String>()
-        override fun show(proposalId: String, conversationId: String) {
+        override fun show(proposalId: String, conversationId: String, timeoutMs: Long) {
             shown += proposalId
+            timeouts += timeoutMs
         }
+
+        override fun cancelAll() = Unit
 
         override fun cancel(proposalId: String) {
             cancelled += proposalId
@@ -57,7 +73,7 @@ class ProposalCoordinatorTest {
 
     private val daos = Fakes()
     private var now = 1_000_000L
-    private val api = FakeToolApi()
+    private val api = FakeToolApi(daos.journal)
     private val notifier = RecordingNotifier()
     private val probe = FakeDeviceProbe(battery = 80)
     private var registry = ToolRegistry.default(probe)
@@ -66,12 +82,13 @@ class ProposalCoordinatorTest {
         "device.time" to ToolSetting(true, Policy.AUTO),
     )
     private var tainted = false
+    private var onTaint: () -> Unit = {}
     private var showing = false
     private var permitted = true
 
-    private fun TestScope.coordinator() = ProposalCoordinator(
-        journal = daos.journal, history = daos.history, registry = registry, settings = { settings },
-        permitted = { permitted }, taint = { tainted }, api = api, notifier = notifier, isShowing = { showing },
+    private fun TestScope.coordinator(journal: net.sisyphos.app.data.db.JournalDao = daos.journal) = ProposalCoordinator(
+        journal = journal, history = daos.history, registry = registry, settings = { settings },
+        permitted = { permitted }, taint = { onTaint(); tainted }, api = api, notifier = notifier, isShowing = { showing },
         scope = this, io = StandardTestDispatcher(testScheduler), clock = { now },
     )
 
@@ -159,6 +176,31 @@ class ProposalCoordinatorTest {
     }
 
     @Test
+    fun aToolDisabledWhileItsCardIsOpenIsDeniedOnApprove() = runTest {
+        settings = settings + ("device.status" to ToolSetting(true, Policy.ASK))
+        val c = coordinator()
+        c.receive(proposal())
+        advanceUntilIdle()
+        settings = settings + ("device.status" to ToolSetting(false, Policy.ASK))
+        c.approve("P1")
+        advanceUntilIdle()
+        assertEquals(JournalState.DENIED.wire, row().state)
+        assertEquals("denied", api.posted.single().second.status)
+        assertEquals(0, probe.reads)
+    }
+
+    @Test
+    fun aToolDisabledAfterApprovalButBeforeExecutingIsDenied() = runTest {
+        seed("P1", "device.status", "approved", run = "R1")
+        settings = settings + ("device.status" to ToolSetting(false, Policy.AUTO))
+        coordinator().resume()
+        advanceUntilIdle()
+        assertEquals(JournalState.DENIED.wire, row().state)
+        assertEquals("denied", api.posted.single().second.status)
+        assertEquals(0, probe.reads)
+    }
+
+    @Test
     fun denyOnTheCardReportsDenied() = runTest {
         settings = settings + ("device.status" to ToolSetting(true, Policy.ASK))
         val c = coordinator()
@@ -213,7 +255,18 @@ class ProposalCoordinatorTest {
         coordinator().receive(proposal())
         advanceUntilIdle()
         assertEquals("ask", row().decision)
+        assertTrue(row().forcedAsk) // the card shows the forced-ask note
         assertEquals(0, probe.reads)
+    }
+
+    @Test
+    fun anAskPolicyAloneDoesNotSetTheForcedAskNote() = runTest {
+        settings = settings + ("device.status" to ToolSetting(true, Policy.ASK))
+        tainted = true
+        coordinator().receive(proposal())
+        advanceUntilIdle()
+        assertEquals("ask", row().decision)
+        assertFalse(row().forcedAsk)
     }
 
     @Test
@@ -270,6 +323,56 @@ class ProposalCoordinatorTest {
     }
 
     @Test
+    fun aSlowReportOfOneProposalDoesNotHoldUpAnotherCard() = runTest {
+        settings = settings + ("device.time" to ToolSetting(true, Policy.ASK))
+        val c = coordinator()
+        c.receive(proposal("P2", tool = "device.time", run = "R2"))
+        advanceUntilIdle()
+        api.blockRun = "R1"
+        c.receive(proposal("P1")) // its report hangs on the network
+        advanceUntilIdle()
+        assertEquals(JournalState.EXECUTED.wire, row("P1").state)
+        c.approve("P2")
+        advanceUntilIdle()
+        assertEquals(JournalState.REPORTED.wire, row("P2").state)
+        api.gate.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(JournalState.REPORTED.wire, row("P1").state)
+    }
+
+    @Test
+    fun oneBadRowNeitherCrashesNorStopsResumeFromTheOthers() = runTest {
+        seed("BAD", "device.status", "received", receivedAt = now - 10)
+        seed("P1", "device.status", "executing", run = "R1")
+        val flaky = object : net.sisyphos.app.data.db.JournalDao by daos.journal {
+            override suspend fun get(id: String): JournalEntity? =
+                if (id == "BAD") throw IOException("disk") else daos.journal.get(id)
+        }
+        val c = coordinator(flaky)
+        c.resume()
+        c.process("BAD")
+        c.approve("BAD")
+        c.deny("BAD")
+        c.onBackground()
+        advanceUntilIdle()
+        assertEquals(JournalState.REPORTED.wire, row("P1").state)
+    }
+
+    @Test
+    fun anOpenCardExpiresAtItsDeadlineWithoutAnyOtherEvent() = runTest {
+        settings = settings + ("device.status" to ToolSetting(true, Policy.ASK))
+        coordinator().receive(proposal())
+        runCurrent()
+        assertEquals(JournalState.RECEIVED.wire, row().state)
+        now += 31_000
+        advanceTimeBy(30_001)
+        runCurrent()
+        assertEquals(JournalState.EXPIRED.wire, row().state)
+        assertTrue("P1" in notifier.cancelled)
+        advanceUntilIdle()
+    }
+
+    @Test
     fun aGatewayTimeoutClosesAnOpenCard() = runTest {
         settings = settings + ("device.status" to ToolSetting(true, Policy.ASK))
         val c = coordinator()
@@ -296,6 +399,55 @@ class ProposalCoordinatorTest {
     fun anExecutingReadOnlyToolRunsAgainAfterARestart() = runTest {
         seed("P1", "device.status", "executing", run = "R1")
         coordinator().resume()
+        advanceUntilIdle()
+        assertEquals(JournalState.REPORTED.wire, row().state)
+        assertEquals(1, probe.reads)
+    }
+
+    @Test
+    fun aSlowTaintCheckThatOutlastsTheDeadlineNeverRuns() = runTest {
+        onTaint = { now += 31_000 }
+        coordinator().receive(proposal())
+        advanceUntilIdle()
+        assertEquals(JournalState.EXPIRED.wire, row().state)
+        assertEquals(0, probe.reads)
+        assertTrue(api.posted.isEmpty())
+    }
+
+    @Test
+    fun anExecutingReadOnlyToolPastItsDeadlineIsUncertain() = runTest {
+        seed("P1", "device.status", "executing", run = "R1")
+        now += 31_000
+        coordinator().resume()
+        advanceUntilIdle()
+        assertEquals(0, probe.reads)
+        assertEquals(JournalState.UNCERTAIN.wire, row().state)
+        val request = api.posted.single().second
+        assertEquals("uncertain", request.result!!.jsonObject["error"]!!.jsonPrimitive.content)
+    }
+
+    @Test
+    fun anExecutingReadOnlyToolTheGatewayNoLongerWaitsForIsUncertain() = runTest {
+        seed("P1", "device.status", "executing", run = "R1")
+        api.notPending += "P1"
+        coordinator().resume()
+        advanceUntilIdle()
+        assertEquals(0, probe.reads)
+        assertEquals(JournalState.UNCERTAIN.wire, row().state)
+        assertEquals("failed", api.posted.single().second.status)
+    }
+
+    @Test
+    fun aGatewayErrorLeavesAnExecutingReadOnlyToolForTheNextResume() = runTest {
+        seed("P1", "device.status", "executing", run = "R1")
+        api.runFailsWith = IOException()
+        val c = coordinator()
+        c.resume()
+        advanceUntilIdle()
+        assertEquals(JournalState.EXECUTING.wire, row().state)
+        assertEquals(0, probe.reads)
+        api.runFailsWith = null
+        c.resume()
         advanceUntilIdle()
         assertEquals(JournalState.REPORTED.wire, row().state)
         assertEquals(1, probe.reads)
@@ -329,10 +481,38 @@ class ProposalCoordinatorTest {
         c.receive(proposal(tool = "test.critical"))
         advanceUntilIdle()
         assertEquals("ask", row().decision)
-        c.approve("P1") // the gateway no longer lists it as pending
+        api.notPending += "P1" // the gateway no longer lists it as pending
+        c.approve("P1")
         advanceUntilIdle()
         assertEquals(JournalState.EXPIRED.wire, row().state)
         assertEquals(0, calls)
+    }
+
+    @Test
+    fun aReplayedProposalTheGatewayTimedOutNeverRuns() = runTest {
+        api.notPending += "P1"
+        val c = coordinator()
+        c.receive(proposal())
+        advanceUntilIdle()
+        assertEquals(JournalState.EXPIRED.wire, row().state)
+        assertEquals(0, probe.reads)
+        assertTrue(api.posted.isEmpty())
+        assertTrue("P1" in notifier.cancelled)
+    }
+
+    @Test
+    fun aGatewayErrorBeforeExecutingLeavesTheRowApprovedUntilResume() = runTest {
+        api.runFailsWith = IOException()
+        val c = coordinator()
+        c.receive(proposal())
+        advanceUntilIdle()
+        assertEquals(JournalState.APPROVED.wire, row().state)
+        assertEquals(0, probe.reads)
+        api.runFailsWith = null
+        c.resume()
+        advanceUntilIdle()
+        assertEquals(JournalState.REPORTED.wire, row().state)
+        assertEquals(1, probe.reads)
     }
 
     @Test
@@ -342,10 +522,8 @@ class ProposalCoordinatorTest {
             listOf(testSpec("test.critical", Risk.CRITICAL, { calls++; JsonObject(emptyMap()) }, Policy.ASK)),
         )
         settings = mapOf("test.critical" to ToolSetting(true, Policy.ASK))
-        val data = proposal(tool = "test.critical")
-        api.pending = listOf(data)
         val c = coordinator()
-        c.receive(data)
+        c.receive(proposal(tool = "test.critical"))
         advanceUntilIdle()
         c.approve("P1")
         advanceUntilIdle()
@@ -421,6 +599,7 @@ class ProposalCoordinatorTest {
         coordinator().receive(proposal("P1"))
         advanceUntilIdle()
         assertEquals(listOf("P1"), notifier.shown)
+        assertEquals(listOf(30_000L), notifier.timeouts) // what is left of the server's window
 
         showing = true
         coordinator().receive(proposal("P2", tool = "device.time"))

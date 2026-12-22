@@ -180,6 +180,10 @@ interface JournalDao {
     )
     suspend fun setDecision(id: String, decision: String, now: Long): Int
 
+    /** The local taint (not the server) turned auto into ask: the card shows the note for it. */
+    @Query("UPDATE tool_journal SET forced_ask = 1, updated_at = :now WHERE proposal_id = :id AND state = 'received'")
+    suspend fun markForcedAsk(id: String, now: Long): Int
+
     @Query(
         "UPDATE tool_journal SET reported = 1, result_json = NULL, updated_at = :now " +
             "WHERE proposal_id = :id AND state IN ('reported', 'denied', 'uncertain', 'expired')",
