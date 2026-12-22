@@ -1,6 +1,6 @@
 # Sisyphos Doktor: sunucu teşhisi — tasarım
 
-> **Durum:** Revizyon 2, 2026-12-22. Araştırma ve ölçümlerle güncellendi. Kağan yaklaşımı ve D1 planını onayladı. D1'in kodu `doctor` dalında hazır, **kurulmadı**: `docs/superpowers/plans/2026-12-22-server-doctor-d1.md`.
+> **Durum:** Revizyon 3, 2026-12-22. Araştırma ve ölçümlerle güncellendi. Kağan yaklaşımı ve D1 planını onayladı. D1'in kodu `doctor` dalında hazır, **kurulmadı**: `docs/superpowers/plans/2026-12-22-server-doctor-d1.md`.
 >
 > Üst belgeler: `2026-12-21-sisyphos-mobile-v1-design.md` (v1), `2026-12-22-p4-phone-tools-design.md` (P4). `/api/v1` yalnız geriye uyumlu büyür.
 
@@ -94,18 +94,18 @@ Eski kod kopyalanmaz. Depo olduğu yerde kalır, konteyneri çalıştırılmaz.
 
 ### 6.1 Bulgular (modelsiz)
 
-Her bulgu: `{id, severity: critical·warning·info, title, evidence, advice}`. Metinler kodda yazılıdır; dışarıdan gelen tek şey kısaltılmış ve temizlenmiş **adlardır** (servis, süreç, konteyner, disk).
+Her bulgu: `{id, severity: critical·warning·info, title, evidence, advice}`. Metinler kodda yazılıdır; dışarıdan gelen tek şey kısaltılmış ve temizlenmiş **adlardır** (servis, süreç, konteyner, disk). Bu adları makinedeki başka süreçler seçebilir; modele giderken denetim belirteçleri de ayıklanır. Yeniden başlama kaydında yalnız systemd'nin kendisi (`_PID=1`) dinlenir, çünkü günlüğe her yerel süreç yazabilir.
 
 | Kural | Seviye | Koşul |
 |---|---|---|
 | `own_service`, `panel_down` | critical | Sisyphos servisi çalışmıyor; panel ya da llama-swap cevap vermiyor |
 | `service_failed`, `service_flapping` | warning | `failed` birim; 1 saatte ≥ 3 kendiliğinden yeniden başlama |
 | `disk_full` | warning, critical | boş yer ya da dosya hakkı < %5, < %3; 200 GB'tan büyük diskte < 20 GiB |
-| `disk_health` | critical | diskin kendi arıza uyarısı |
+| `disk_health`, `disk_errors` | critical, warning | diskin kendi arıza uyarısı; çekirdekte 24 saatte okuma/yazma hatası |
 | `memory_low`, `oom_kill`, `io_stall` | warning | kullanılabilir < %10 ya da bellek beklemesi ≥ %5; 24 saatte bellek yüzünden kapatma; disk beklemesi ≥ %20 |
 | `swap_full` | info | takas dolu ama bellek yetiyor |
-| `busy_process` | warning | şu an ≥ 0,9 çekirdek, ortalama ≥ 0,3, ≥ 1 saattir açık, Sisyphos'un değil |
-| `gpu_hot`, `gpu_error` | warning, critical | ≥ 85 °C; 24 saatte NVIDIA `Xid` |
+| `busy_process` | warning, info | şu an ≥ 0,9 çekirdek, ≥ 1 saattir açık, Sisyphos'un değil; ortalama ≥ 0,3 ise warning, değilse ama en az 1 saat işlemci kullandıysa info |
+| `gpu_hot`, `gpu_error` | warning; warning ya da critical | ≥ 85 °C; 24 saatte NVIDIA `Xid` olayı (sürücü bunları uyarı seviyesinde yazar). NVIDIA kataloğunda programla ilgili kodlar warning, kart ve sürücü kodları critical [8] |
 | `net_down`, `dns_down` | critical | varsayılan yol yok; ad çözülmüyor |
 | `net_mismatch` | warning | NetworkManager "bağlı", arayüz kapalı; sürücüsünün hataları kanıta eklenir |
 | `driver_errors` | warning | ağ sürücüsünde bu açılışta ≥ 10 hata, sonuncusu son 24 saatte |
@@ -113,7 +113,7 @@ Her bulgu: `{id, severity: critical·warning·info, title, evidence, advice}`. M
 | `clock` | warning | saat eşitlenmiyor (mTLS sertifikaları saate bağlı) |
 | `reboot_required`, `updates` | info | yalnız raporda, bildirim gitmez |
 
-GPU sıcaklığı ve 20 GiB sınırı gateway'in uyarılarıyla ortaktır (`limits.py`). Uyarı ve bildirim gateway'in işi olarak kalır. Okunamayan kontrol `unknown: [{check, reason}]` listesine girer.
+GPU sıcaklığı ve 20 GiB sınırı gateway'in uyarılarıyla ortaktır (`limits.py`). Uyarı ve bildirim gateway'in işi olarak kalır. Okunamayan ya da 20 sn'de bitmeyen kontrol `unknown: [{check, reason}]` listesine girer; diğerlerini bekletmez. Panelin boş ya da eski ekran kartı listesi de okunamadı sayılır (sürücü güncellenip yeniden başlatılmayınca böyle olur).
 
 ### 6.2 Modele verilen araçlar
 
@@ -145,7 +145,7 @@ GPU sıcaklığı ve 20 GiB sınırı gateway'in uyarılarıyla ortaktır (`limi
 $ sisyphos-doctor                      # modelsiz rapor, ~2 sn
 $ sisyphos-doctor --json
 $ sisyphos-doctor sor "Wi-Fi neden çalışmıyor?"
-$ sisyphos-doctor sor                  # konuşma; her soruda yeniden ölçer, geçmiş çıkınca silinir
+$ sisyphos-doctor sor                  # konuşma; her soruda yeniden ölçer ve yeni bulguyu gösterir, geçmiş çıkınca silinir
 ```
 
 `sor` önce raporu basar, sonra baktığı yerleri, en sonda cevabı yazar. Panel ya da model yoksa rapor yine basılır.
@@ -170,7 +170,7 @@ $ sisyphos-doctor sor                  # konuşma; her soruda yeniden ölçer, g
 
 | Aşama | İçerik | Telefon gerekir mi |
 |---|---|---|
-| **D1** | Doktor servisi, kurallar, üç araç, terminal komutu, kurulum ve geri dönüş, panelin günlük gürültüsünü kesmek | hayır |
+| **D1** | Doktor servisi, kurallar, üç araç, terminal komutu, kurulum ve geri dönüş, panelin tekrarlayan okumalarını günlüğe yazmamak (işlemler ve reddedilenler yazılır) | hayır |
 | **D2** | Panelde "Sağlık" sayfası (ayrı kısa plan) | hayır |
 | **D3** | Gateway aracı, `/server/health`, Android (ayrı plan) | emülatörle yazılır, son deneme telefonda |
 | **D4** | Onaylı onarım (ayrı tasarım ve onay) | evet |
@@ -204,7 +204,7 @@ P4b telefon eşleşmesini bekler. D1–D3 ondan bağımsızdır.
 
 - **Rev 1, 2026-12-22:** ilk taslak ve kod/sunucu kontrolü.
 - **Rev 2, 2026-12-22:** araştırma (§3), ikinci prototip (§4), raporun günlük metni taşımaması, PSI, yeni eşikler, `level=all` sınırı, başarısız yüklemelerin ayrılması, D5 koşulları.
-- **Bağımsız inceleme: YAPILMADI.** Astra'nın modeli (`gpt-6.3-astra`) Codex hesabının model listesinde görünmüyor. Kurulumdan önce yapılmalı (plan, Görev 9).
+- **Rev 3, 2026-12-22, bağımsız inceleme (Opus 5.6; Kağan seçti, Astra'nın modeli hesapta yok):** "düzeltmelerle kurulabilir". Kritik bulgu yok, 8 önemli ve 11 küçük bulgu; ayrıntılar ve ne yapıldığı planın sonunda.
 
 ## Kaynaklar
 
@@ -215,3 +215,4 @@ P4b telefon eşleşmesini bekler. D1–D3 ondan bağımsızdır.
 5. Prometheus node-mixin eşikleri — <https://github.com/prometheus/node_exporter/blob/master/docs/node-mixin/config.libsonnet>
 6. Linux PSI — <https://docs.kernel.org/accounting/psi.html>
 7. systemd.socket(5) — <https://www.freedesktop.org/software/systemd/man/254/systemd.socket.html>
+8. NVIDIA Xid kataloğu — <https://docs.nvidia.com/deploy/xid-errors/analyzing-xid-catalog.html>

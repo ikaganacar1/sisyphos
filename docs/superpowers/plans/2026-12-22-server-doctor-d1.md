@@ -17,6 +17,7 @@
 - Work in the worktree `/mnt/2tb_ssd/sisyphos-doctor` on branch `doctor`. The gateway tests need `gateway/.venv`; if it is missing, use `/mnt/2tb_ssd/sisyphos/gateway/.venv/bin/python` from inside `gateway/`.
 - Tasks 1 to 9 change nothing on the running server. **No sudo, no systemd, no Docker, no push.** Task 10 installs and needs Kağan's explicit go.
 - The repository is public: no real addresses, no keys, no output copied from this server's journal into tests.
+- **The code below is what Tasks 1 to 9 started from. The independent review changed it afterwards; the branch is the truth, and "Results" lists the changes.**
 - **The code below has been run.** While this plan was written, Tasks 1 to 8 were replayed in order on a clean copy: each test failed first and passed after its implementation, and the whole gateway suite ended at 1014 passed. If a step behaves differently, find out why before you change the code.
 
 ## Decisions
@@ -2814,7 +2815,7 @@ git add README.md
 git commit -m "docs: the server doctor in the README" -m "Co-Authored-By: Claude Code <noreply@anthropic.com>"
 ````
 
-- [ ] **Step 4: Independent review**
+- [x] **Step 4: Independent review**
 
 Give a reviewer who did not write this the spec, this plan and `git diff main...doctor`, read-only. Ask for: a way to make the doctor run something or write somewhere; text from the journal that reaches the report or the system message; a rule that would raise a false alarm on this host; an installer path on which the gateway suffers from the doctor. Fix what is confirmed, with a test each. Reviewer: Astra if her model is available again, otherwise the replacement Kağan chose.
 
@@ -2846,7 +2847,7 @@ sudo deploy/install-panel.sh "$(git rev-parse HEAD)"
 sleep 60; journalctl -u llama-swap-admin --since -50s --no-pager | grep -c '"GET ' || true
 ````
 
-Expected: the panel answers; the count is `0`. `curl -s http://127.0.0.1:11435/v1/models` still lists the same models.
+Expected: the panel answers; the count is `0` or close to it (successful reads are no longer logged, refused ones are). `curl -s http://127.0.0.1:11435/v1/models` still lists the same models.
 
 - [ ] **Step 5: Ask the real questions**
 
@@ -2882,6 +2883,22 @@ Write what was measured into the section "Results" of this plan, update the spec
 - The package installs into a fresh environment, `sisyphos-doctor` is on its path, and the service side loads no third-party package.
 - The service ran with the unit's own settings as a user service (`systemd-run --user`, `PrivateUsers=yes`): the report and the seven topics tried answered in full, only the container list was missing because its timer is not installed. `check-doctor.sh`'s list passed except "reach the internet", because systemd applies `IPAddressDeny` only for root.
 - **Still open for Task 10:** the same as the user `sisyphos-doctor`, the IP filter, the container list, and "start a system service" (here it was refused only because the unit does not exist).
-- **Still open before Task 10:** the independent review (Task 9, Step 4).
+
+**Independent review, 2026-12-22** (Opus 5.6, chosen by Kağan; read-only, without this conversation). Verdict: go with fixes. No way was found to make the doctor run or write anything, or to harm the gateway, the edge or the database. Every finding was reproduced before it was fixed:
+
+| Finding | Fix |
+|---|---|
+| NVIDIA Xid errors were never seen: the driver logs them as warnings, the doctor read errors only | read at warning level, counted as events; codes about programs are a warning, codes about the card or driver critical (NVIDIA's catalogue) |
+| an empty GPU list from the panel (`nvidia-smi` failed) looked healthy | an empty list or one older than 2 minutes is `unknown` |
+| any local process could write text into the report through a forged restart entry | only entries of process 1 count, names are cleaned, control tokens are taken out of the whole report before the model sees it |
+| a finding that appeared during a conversation reached the model but not the owner | "Son ölçümde yeni" prints it |
+| U+2028 in a message hid log lines and the `truncated` mark | lines are split at `\n` only, and unreadable ones count towards the cut |
+| an empty or cut answer counted as success | an empty answer is an error, a cut one says so, and the last turn tells the model that it has no tools |
+| one slow source could cost the whole report | 20 s for all readers together; what is missing is named |
+| a failed gateway probe or a dropped terminal left the doctor out of step with the release | the doctor follows before the probe, and no unit starts when the current release has no doctor |
+
+Smaller ones, all fixed: raw model-server text on the terminal, invalid Unicode from the model, a silent `nmcli` failure, a broken `resolvectl` reported as DNS down, memory kills inside containers, busy processes that have been up for weeks, wrong matches in the disk topic, kernel disk errors missing from the report, Ctrl-C, the probe's lost error text, a useless unit setting. `--no-access-log` is gone again: the panel has no login, so its log lines are the only record of who used it. Only successful reads are dropped now (`admin/app.py`).
+
+The code was then broken in 31 ways, among them all those the reviewer had found untested; the tests catch every one. Gateway suite 1059 passed, panel suite 79 passed. The real Xid event of 14 December is found when the window is widened to it.
 
 **Task 10:** (not done)
