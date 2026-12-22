@@ -8,10 +8,13 @@
 # the panel restarts.
 # - The files and the unit file being replaced are kept in /var/backups/llama-swap/panel-previous.
 # - The venv is left alone unless admin/requirements.txt changed; then pip installs the new pins into it.
-# - The panel is restarted and probed on http://127.0.0.1:11435/api/status. If anything fails after the files were
-#   replaced, or the probe gets no answer, the old files, unit and pins are put back and probed again.
+# - The panel is restarted and probed on http://127.0.0.1:11435/api/backend-options, which it answers by itself. The old
+#   panel is asked first: if it answered 2xx, the new one must too; if it did not, any HTTP answer counts. If anything
+#   fails after the files were replaced, or the probe is not satisfied, the old files, unit and pins are put back and
+#   probed the same way.
 # - It never touches /etc/llama-swap, the panel's state (the observations database, downloads), llama-swap or its
-#   service. The unit's LLAMA_ADMIN_PANEL_HOSTS line is kept as installed: the repository only holds placeholders.
+#   service. Every `Environment="LLAMA_ADMIN_...` line of the installed unit is kept as installed (also one the committed
+#   unit lacks): the repository only holds placeholders, and the owner's settings live in the installed unit.
 set -euo pipefail
 umask 022
 
@@ -23,7 +26,9 @@ PANEL=/opt/llama-swap-admin
 UNIT=/etc/systemd/system/llama-swap-admin.service
 BACKUP=/var/backups/llama-swap/panel-previous
 LOCK=/run/sisyphos-panel-install.lock
-PROBE_URL=http://127.0.0.1:11435/api/status
+# A path the panel answers by itself (a static file): /api/status needs llama-swap, and a good update must not be rolled
+# back because the router happens to be down.
+PROBE_URL=http://127.0.0.1:11435/api/backend-options
 PROBE_SECONDS=30
 PROBE_SLEEP=1
 SRC=""
@@ -31,17 +36,30 @@ TOUCHED=false  # the panel's files were replaced and the update has not succeede
 REQS_CHANGED=false
 INSTALLED=()   # base names written into $PANEL by this run
 
-step() { printf '\n== %s\n' "$*"; }
-die() { printf 'install-panel: %s\n' "$*" >&2; exit 1; }
+say() { printf '%s\n' "$*" >&2 || true; }   # messages never stop a restore: a dead terminal makes printf fail
+note() { printf '%s\n' "$*" || true; }
+step() { printf '\n== %s\n' "$*" || true; }
+die() { say "install-panel: $*"; exit 1; }
 
 as_owner() {  # run a command as the checkout's owner with a clean environment: never as root inside the checkout
     runuser -u "$OWNER" -- env -i PATH=/usr/bin:/bin LC_ALL=C.UTF-8 GIT_NO_REPLACE_OBJECTS=1 "$@"
 }
 
-probe_panel() {  # any 2xx from /api/status; gives up after PROBE_SECONDS
-    local deadline=$((SECONDS + PROBE_SECONDS))
+OLD_CODE=""  # what the panel answered on PROBE_URL before the update: "" if it did not answer
+
+panel_code() {  # the HTTP status of PROBE_URL, "" if nothing answered
+    local code
+    code="$(curl -s -o /dev/null -w '%{http_code}' --connect-timeout 2 --max-time 5 "$PROBE_URL" 2>/dev/null || true)"
+    if [[ $code != 000 ]]; then printf '%s' "$code"; fi
+}
+
+probe_panel() {  # satisfied by a 2xx if the old panel answered 2xx, else by any HTTP answer; gives up after PROBE_SECONDS
+    local deadline=$((SECONDS + PROBE_SECONDS)) code
     while ((SECONDS < deadline)); do
-        if curl -fsS -o /dev/null --connect-timeout 2 --max-time 5 "$PROBE_URL" 2>/dev/null; then return 0; fi
+        code="$(panel_code)"
+        if [[ -n $code ]]; then
+            if [[ $OLD_CODE != 2?? || $code == 2?? ]]; then return 0; fi
+        fi
         sleep "$PROBE_SLEEP"
     done
     return 1
@@ -54,14 +72,33 @@ top_files() {  # regular files directly in $1, one base name per line (no direct
     done
 }
 
-merged_unit() {  # $1 = the committed unit, $2 = the installed unit: the committed one with the installed hosts line
-    local line kept="" out
-    if [[ -f $2 ]]; then kept="$(grep -m1 '^Environment="LLAMA_ADMIN_PANEL_HOSTS=' "$2" || true)"; fi
+merged_unit() {  # $1 = the committed unit, $2 = the installed unit: the committed one with the installed LLAMA_ADMIN_ lines
+    local line kept name out="" installed=() used=" "
+    if [[ -f $2 ]]; then
+        while IFS= read -r line; do installed+=("$line"); done < <(grep '^Environment="LLAMA_ADMIN_' "$2" || true)
+    fi
     while IFS= read -r line || [[ -n $line ]]; do
-        if [[ -n $kept && $line == 'Environment="LLAMA_ADMIN_PANEL_HOSTS='* ]]; then line="$kept"; fi
+        if [[ $line == 'Environment="LLAMA_ADMIN_'* ]]; then
+            name="${line#Environment=\"}"; name="${name%%=*}"
+            for kept in "${installed[@]}"; do
+                if [[ ${kept#Environment=\"} == "$name="* ]]; then line="$kept"; used+="$name "; fi
+            done
+        elif [[ $line == '[Install]' ]]; then  # what the committed unit lacks goes at the end of [Service]
+            out+="$(extra_lines "$used" "${installed[@]}")"
+        fi
         out+="$line"$'\n'
     done < "$1"
+    if [[ $out != *'[Install]'* ]]; then out+="$(extra_lines "$used" "${installed[@]}")"; fi
     printf '%s' "$out"
+}
+
+extra_lines() {  # $1 = " NAME NAME " already placed; the other arguments are installed lines; one line each, with newline
+    local used="$1" kept name
+    shift
+    for kept in "$@"; do
+        name="${kept#Environment=\"}"; name="${name%%=*}"
+        if [[ $used != *" $name "* ]]; then printf '%s\n' "$kept"; fi
+    done
 }
 
 save_previous() {  # the files, the unit and the pins being replaced
@@ -86,7 +123,7 @@ install_files() {  # $1 = exported admin directory; every file goes to a tempora
 
 restore_previous() {  # put the saved files, unit and pins back, restart and probe
     local name
-    printf 'install-panel: putting the previous panel back\n' >&2
+    say "install-panel: putting the previous panel back"
     for name in "${INSTALLED[@]}"; do
         if [[ ! -e $BACKUP/files/$name ]]; then rm -f "$PANEL/$name"; fi
     done
@@ -98,26 +135,33 @@ restore_previous() {  # put the saved files, unit and pins back, restart and pro
     mv -f "$UNIT.restore" "$UNIT"
     if [[ $REQS_CHANGED == true ]]; then
         "$PANEL/venv/bin/pip" install --disable-pip-version-check -r "$PANEL/requirements.txt" \
-            || printf 'install-panel: could not reinstall the previous pins; run pip install -r %s/requirements.txt\n' \
-                "$PANEL" >&2
+            || say "install-panel: could not reinstall the previous pins; run pip install -r $PANEL/requirements.txt"
     fi
     systemctl daemon-reload
     systemctl restart llama-swap-admin
     if probe_panel; then
-        echo "install-panel: the previous panel answers again" >&2
+        say "install-panel: the previous panel answers again"
     else
-        echo "install-panel: the previous panel does not answer either: journalctl -u llama-swap-admin -n 50" >&2
+        say "install-panel: the previous panel does not answer either: journalctl -u llama-swap-admin -n 50"
     fi
 }
 
-cleanup() {
+cleanup() {  # the update did not finish if TOUCHED is still set, whatever the exit status says (a hangup gives 0)
     local result=$?
     if [[ -n $SRC ]]; then rm -rf "$SRC"; fi
-    if [[ $TOUCHED == true && $result -ne 0 ]]; then
+    if [[ $TOUCHED == true ]]; then
         TOUCHED=false
+        if [[ $result -eq 0 ]]; then result=1; fi
         restore_previous || true
     fi
     exit "$result"
+}
+
+set_traps() {  # HUP is a dropped terminal (ssh): it must end the run through cleanup like INT and TERM do
+    trap cleanup EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    trap 'exit 129' HUP
 }
 
 update_panel() {  # $1 = exported tree with admin/ and llama-swap-admin.service
@@ -137,6 +181,7 @@ update_panel() {  # $1 = exported tree with admin/ and llama-swap-admin.service
     systemd-analyze verify "$1/verify/llama-swap-admin.service" || die "the unit file does not verify"
     if ! cmp -s "$1/admin/requirements.txt" "$PANEL/requirements.txt"; then REQS_CHANGED=true; fi
 
+    OLD_CODE="$(panel_code)"  # the new panel is judged against this
     step "Keep the current panel in $BACKUP"
     save_previous
     TOUCHED=true
@@ -152,11 +197,11 @@ update_panel() {  # $1 = exported tree with admin/ and llama-swap-admin.service
     step "Restart and probe (up to $PROBE_SECONDS s)"
     systemctl restart llama-swap-admin
     if ! probe_panel; then
-        printf 'install-panel: the panel does not answer on %s\n' "$PROBE_URL" >&2
+        say "install-panel: the panel does not answer on $PROBE_URL as the old panel did (it answered ${OLD_CODE:-nothing})"
         exit 1
     fi
     TOUCHED=false
-    echo "the panel answers; the previous files are in $BACKUP"
+    note "the panel answers; the previous files are in $BACKUP"
 }
 
 main() {
@@ -165,9 +210,7 @@ main() {
     local sha="$1"
     OWNER="$(stat -c %U "$REPO")"
     [[ $OWNER != root ]] || die "$REPO belongs to root; run the developer's checkout"
-    trap cleanup EXIT
-    trap 'exit 130' INT
-    trap 'exit 143' TERM
+    set_traps
     exec 9>"$LOCK"
     flock -n 9 || die "another install is running"
 
