@@ -247,8 +247,22 @@ class Telemetry:
                 return
             if rows:
                 await asyncio.to_thread(self.daily.save_activity, rows)
+            elif cursor and await self.router_restarted(client, cursor):
+                # The router's activity database was deleted or moved: its ids start again.
+                await asyncio.to_thread(self.daily.reset_activity_cursor)
+                continue
             if len(rows) < BATCH_SIZE:
                 return
+
+    async def router_restarted(self, client, cursor):
+        params = {"sort": "id", "order": "desc", "limit": 1}
+        try:
+            response = await client.get("/api/metrics/activity?" + urlencode(params), timeout=4)
+            response.raise_for_status()
+            newest = response.json().get("data") or []
+        except (httpx.HTTPError, ValueError):
+            return False
+        return bool(newest) and newest[0]["id"] < cursor
 
     async def run(self, client):
         while True:
