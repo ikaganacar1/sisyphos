@@ -27,8 +27,8 @@
 
 ## Sonuçlar (2026-12-22)
 
-- Yazıldı ve gerçek doktorla, panelin geçici bir kopyasında denendi. **Sunucuya henüz kurulmadı.**
+- Yazıldı ve gerçek doktorla, panelin geçici bir kopyasında denendi. **2026-12-22 20:25'te sunucuya kuruldu** (`86a5e70`, panel ve gateway).
 - Chromium'da denenen durumlar: sorun yok, yalnız bilgi, uyarı, kritik, bakılamayan yer, ilk ölçümün düşmesi, sonraki ölçümün düşmesi (eski rapor zamanıyla kalır), yavaş doktor, çift tıklama ve sayfadan çıkıp dönme (tek ölçüm), sayfa açık beklerken ölçüm olmaması, bulgu metnindeki HTML'in çalışmaması. Koyu, açık ve 390 px ekran.
 - Kod yedi ayrı yerden bilerek bozuldu, testler yedisini de yakaladı.
 - Yan düzeltmeler: doktorun cümlelerinde ondalıklar virgüllü (`rules.py`, gateway sürümüyle gelir); dar ekranda dokuz menü öğesi 5 + 4 dizilir.
-- Kurulumdan sonra bakılacak tek şey, panelin kendi kullanıcısıyla sokete erişmesidir; geçici kopya depo sahibinin hesabıyla çalıştı.
+- Kurulu halde doğrulandı: panel kendi kullanıcısıyla sokete erişiyor (rapor 1,7 sn), sayfa gerçek adresten açılıyor, başka siteden ve başlıksız istek 403 alıyor, adres ayarları korundu, `check-doctor.sh` 11/11.
