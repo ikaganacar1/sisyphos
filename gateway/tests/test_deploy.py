@@ -1311,7 +1311,7 @@ def test_rollback_with_an_unreadable_current_database_lists_the_phones_and_asks_
     assert result.returncode != 0
     assert "telefon" in result.stdout + result.stderr and "tablet" not in (result.stdout + result.stderr).split("authorize")[0]
     assert "systemctl restart sisyphos-gateway" not in calls(root)  # left stopped
-    assert "sisyphos-pair revoke" in result.stderr and "systemctl start sisyphos-gateway" in result.stderr
+    assert "sisyphos-pair revoke" in result.stderr and "systemctl restart sisyphos-gateway" in result.stderr
     assert devices_of(root / "state" / "gateway.sqlite")["aa"] == ("telefon", None)  # the restore itself is done
     sub = tmp_path / "second"
     body = rollback_tree(sub, None, [dev("telefon", "aa")], current_bytes=b"broken" * 200)

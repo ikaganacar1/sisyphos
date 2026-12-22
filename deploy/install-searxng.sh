@@ -114,8 +114,10 @@ rollback() {  # bring the old container and settings back; nothing may interrupt
         docker rm -f "$NAME" >/dev/null 2>&1 || true   # the new one (or nothing, if the swap had just begun)
         if [[ -f $DIR/settings.yml.prev ]]; then mv -f "$DIR/settings.yml.prev" "$DIR/settings.yml"; fi
         docker rename "$NAME-prev" "$NAME"
-        docker start "$NAME" >/dev/null
-        RESTORED=silent
+        if docker start "$NAME" >/dev/null; then RESTORED=silent; else
+            RESTORED=failed
+            say "install-searxng: docker start of the previous $NAME FAILED"
+        fi
     else
         # No old container was set aside: $NAME is either the new one (remove it) or, if the swap had not begun, the
         # old one that still runs (leave it).
@@ -142,12 +144,14 @@ restored_note() {  # what to add to a message after a rollback, honestly
     case $RESTORED in
         answers) printf 'the previous container answers again' ;;
         silent) printf 'the previous container was restored but DOES NOT ANSWER' ;;
+        failed) printf 'the previous container was restored but COULD NOT BE STARTED' ;;
         *) printf 'there was no previous container to restore' ;;
     esac
 }
 
 on_exit() {  # an ordinary shell error after the cutover began (set -e) must restore too
     local result=$?
+    rm -f "$DIR/settings.yml.stage"  # a staged file that never became live
     if [[ $PENDING == true && $result -ne 0 ]]; then
         say "install-searxng: failed after the swap began; putting the old container and settings back"
         rollback

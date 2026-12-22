@@ -50,7 +50,7 @@ STOPPED=false  # this run stopped the gateway and has not started it again yet
 say() { printf '%s\n' "$*" >&2 || true; }   # messages never stop a restore: a dead terminal makes printf fail
 note() { printf '%s\n' "$*" || true; }
 step() { printf '\n== %s\n' "$*" || true; }
-die() { printf 'install-gateway: %s\n' "$*" >&2; exit 1; }
+die() { say "install-gateway: $*"; exit 1; }
 
 as_owner() {  # run a command as the checkout's owner with a clean environment: never as root inside the checkout
     runuser -u "$OWNER" -- env -i PATH=/usr/bin:/bin LC_ALL=C.UTF-8 GIT_NO_REPLACE_OBJECTS=1 "$@"
@@ -405,7 +405,7 @@ rollback_release() {
     if [[ $hold == true ]]; then
         say "install-gateway: the gateway is LEFT STOPPED. Files, release and database are restored. To go on:"
         say "  sudo sisyphos-pair list; sudo sisyphos-pair revoke <name>   (revoke every phone you know was revoked before)"
-        say "  then sudo systemctl start sisyphos-gateway   (the current database is kept in $saved)"
+        say "  then sudo systemctl restart sisyphos-gateway   (the current database is kept in $saved)"
         exit 1
     elif [[ $running == true ]]; then
         probe_or_die
