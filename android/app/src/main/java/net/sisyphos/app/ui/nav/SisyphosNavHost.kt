@@ -175,7 +175,7 @@ fun SisyphosNavHost(container: AppContainer, debugQr: String?) {
             val preparer = remember(context) { AttachmentPreparer(context.applicationContext) }
             val vm: ChatViewModel = viewModel(
                 key = "chat-${id ?: "new"}",
-                factory = ChatViewModel.Factory(backend, id, preparer::prepare),
+                factory = ChatViewModel.Factory(backend, id, leftovers = shareSerial == Routes.NO_SHARE, preparer::prepare),
             )
             if (id == null && shareSerial != Routes.NO_SHARE) {
                 val sharedNow by container.shares.pending.collectAsState()

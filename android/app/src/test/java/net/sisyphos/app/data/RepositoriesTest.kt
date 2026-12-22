@@ -553,50 +553,29 @@ class RepositoriesTest {
     }
 
     @Test
-    fun aDraftWriteNeverOverwritesWhatSomethingElseAdded() = runTest {
-        val store = DraftStore(fakes.tx, fakes.drafts) { 1 }
-        store.save("", "ikinci", false)
-        store.append("", "geri dönen", true) // a failed send of another chat gives its text back
-        val stored = store.save("", "ikinci taslak", false, expected = "ikinci")!!
-        assertEquals("ikinci taslak\n\ngeri dönen", stored.text)
-        assertTrue(stored.external)
-        assertEquals("ikinci taslak!\n\ngeri dönen", store.save("", "ikinci taslak!\n\ngeri dönen", true, stored.text)!!.text)
-        assertNull(store.save("", "", false, "ikinci taslak!\n\ngeri dönen")) // emptied by the owner, who saw all of it
-        // a writer that knows nothing keeps what is there
-        store.append("", "başkası", false)
-        assertEquals("yeni\n\nbaşkası", store.save("", "yeni", false)!!.text)
-        // and one whose expectation no longer fits keeps it too, in the draft that all new chats share
-        assertEquals("üç\n\nyeni\n\nbaşkası", store.save("", "üç", false, "eski")!!.text)
+    fun aNewChatTakesTheLeftoversAndDeadNewChatsOnceAndLeavesLiveOnesAlone() = runTest {
+        var now = 5L
+        fakes.drafts.upsert(net.sisyphos.app.data.db.DraftEntity("new:ölü", "ölen sürecin metni", true, 4))
+        val store = DraftStore(fakes.tx, fakes.drafts) { now }
+        now = 6
+        store.save("new:açık", "başka ekranda", false)
+        fakes.drafts.upsert(net.sisyphos.app.data.db.DraftEntity("", "geri dönen", false, 1))
+        assertNull(store.openNew("new:paylaşım", leftovers = false))
+        val opened = store.openNew("new:ben", leftovers = true)!!
+        assertEquals("geri dönen\n\nölen sürecin metni", opened.text)
+        assertTrue(opened.external)
+        assertEquals(setOf("new:ben", "new:açık"), fakes.drafts.rows.value.keys)
+        assertNull(store.openNew("new:sonraki", leftovers = true)) // each text is offered once
     }
 
     @Test
-    fun holdingATextLeavesWhatWasAddedBehindIt() = runTest {
-        val store = DraftStore(fakes.tx, fakes.drafts) { 1 }
-        store.save("", "gönderilen", false)
-        store.append("", "geri dönen", false)
-        store.hold("", "sending:1", "gönderilen", false)
-        assertEquals("geri dönen", fakes.drafts.get("")!!.text)
-        assertEquals("gönderilen", fakes.drafts.get("sending:1")!!.text)
-        store.giveBack("", "gönderilen", false, "sending:1") // that send failed as well
-        assertEquals("geri dönen\n\ngönderilen", fakes.drafts.get("")!!.text)
-        assertNull(fakes.drafts.get("sending:1"))
-        store.giveBack("c1", "metin", false, null)
-        store.giveBack("c1", "metin", false, null) // still there: not twice
-        assertEquals("metin", fakes.drafts.get("c1")!!.text)
-    }
-
-    @Test
-    fun aTextWhoseSendDiedWithTheProcessComesBackAsTheNewChatsDraft() = runTest {
-        val store = DraftStore(fakes.tx, fakes.drafts) { 50 }
-        store.save("", "ilk", false)
-        store.hold("", "sending:1", "ilk", true) // the send began, the process died while the conversation was created
-        assertNull(fakes.drafts.get(""))
-        store.recoverInFlight(before = 50) // a send of this process is not touched
-        assertNull(fakes.drafts.get(""))
-        store.recoverInFlight(before = 51)
-        assertEquals("ilk", fakes.drafts.get("")!!.text)
-        assertTrue(fakes.drafts.get("")!!.external)
-        assertNull(fakes.drafts.get("sending:1"))
+    fun aRestoredScreensDraftCountsAsLiveAgain() = runTest {
+        var now = 1L
+        fakes.drafts.upsert(net.sisyphos.app.data.db.DraftEntity("new:ben", "benim", false, 0))
+        val store = DraftStore(fakes.tx, fakes.drafts) { now }
+        now = 2
+        assertEquals("benim", store.openNew("new:ben", leftovers = true)!!.text)
+        assertNull(store.openNew("new:başka", leftovers = true)) // it belongs to a screen of this process now
     }
 
     @Test

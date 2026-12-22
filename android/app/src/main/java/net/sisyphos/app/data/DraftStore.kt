@@ -5,95 +5,77 @@ import net.sisyphos.app.data.db.DraftEntity
 import net.sisyphos.app.data.db.TransactionRunner
 import net.sisyphos.app.data.db.append
 
-/** The key of the draft of a new chat, which has no conversation yet. */
-const val NEW_CHAT_DRAFT = ""
+/**
+ * The key of text that has no screen: a new chat that was left, a send that failed after its screen was gone, unsent
+ * text of a deleted conversation. Only a new chat that is being opened takes it ([DraftStore.openNew]).
+ */
+const val LEFTOVER_DRAFT = ""
 
-/** Prefix of the key that holds a text while its first send creates the conversation; see [DraftStore.hold]. */
-const val IN_FLIGHT_DRAFT = "sending:"
+/** Prefix of the key of one new-chat screen, which has no conversation yet. No two screens share a key. */
+const val NEW_CHAT_DRAFT = "new:"
 
-/** Between two texts that share a draft. */
+/** Between two texts that end up in one draft. */
 const val SEPARATOR = "\n\n"
 
-/** The drafts in Room (one home for typed text, see [DraftEntity]); the chat screens read and write through it. */
+/**
+ * The drafts in Room (one home for typed text, see [DraftEntity]); the chat screens read and write through it.
+ *
+ * Who writes what: a conversation's draft is its id, written by the screens of that conversation. A new-chat screen
+ * writes only its own `new:` key. Everything else only ever appends to [LEFTOVER_DRAFT], so nothing can overwrite
+ * what a screen holds, and nothing is put into a field the owner is typing in.
+ */
 class DraftStore(
     private val tx: TransactionRunner,
     private val dao: DraftDao,
     private val now: () -> Long = System::currentTimeMillis,
 ) {
+    private val started = now()
+
     suspend fun load(key: String): DraftEntity? = dao.get(key)
 
+    /** Stores the draft of [key]; blank text removes it. */
+    suspend fun save(key: String, text: String, external: Boolean) {
+        if (text.isBlank()) dao.delete(key) else dao.upsert(DraftEntity(key, text, external, now()))
+    }
+
     /**
-     * Stores the draft of [key] and returns what is stored now; blank text removes it. [expected] is what the writer
-     * last knew to be there. Text that something else added behind it since (a send that failed, a conversation that
-     * was deleted) is kept after [text]: a screen that is open on a draft must never overwrite what it has not seen.
+     * A new-chat screen opens on its own [key] (kept over a process death) and takes the leftovers with it: first its
+     * own text, then, with [leftovers], what waits under [LEFTOVER_DRAFT] and the new chats that died with an earlier
+     * process. In one step, so a text is always in exactly one place.
      */
-    suspend fun save(key: String, text: String, external: Boolean, expected: String = ""): DraftEntity? = tx.run {
-        val stored = dao.get(key)
-        val there = stored?.text.orEmpty()
-        val added = when {
-            there.isBlank() || there == expected || there == text -> ""
-            expected.isBlank() -> there
-            there.startsWith(expected + SEPARATOR) -> there.removePrefix(expected + SEPARATOR)
-            key == NEW_CHAT_DRAFT -> there // shared by every new chat: it may be another chat's text
-            else -> "" // another screen of the same conversation rewrote it: the one edited last wins
+    suspend fun openNew(key: String, leftovers: Boolean): DraftEntity? = tx.run {
+        val own = dao.get(key)
+        val others = if (!leftovers) emptyList() else {
+            listOfNotNull(dao.get(LEFTOVER_DRAFT)) + dao.newChatsBefore(started).filter { it.conversationId != key }
         }
-        val merged = listOf(text, added).filter { it.isNotBlank() }.joinToString(SEPARATOR)
-        if (merged.isBlank()) {
-            dao.delete(key)
-            null
+        if (others.isEmpty()) { // written again: its age says that a screen of this process holds it
+            return@run own?.copy(updatedAt = now())?.also { dao.upsert(it) }
+        }
+        val all = listOfNotNull(own) + others
+        others.forEach { dao.delete(it.conversationId) }
+        DraftEntity(key, all.joinToString(SEPARATOR) { it.text }, all.any { it.external }, now()).also { dao.upsert(it) }
+    }
+
+    /** Puts [text] under [to] and empties [from], in one step; on failure it is still under [from]. */
+    suspend fun move(from: String, to: String, text: String, external: Boolean) = tx.run {
+        if (from == to) {
+            save(to, text, external)
         } else {
-            DraftEntity(key, merged, external || (added.isNotBlank() && stored?.external == true), now()).also { dao.upsert(it) }
-        }
-    }
-
-    /** Adds [text] after what the draft of [key] holds. */
-    suspend fun append(key: String, text: String, external: Boolean) = tx.run { dao.append(key, text, external, now()) }
-
-    suspend fun deleteIfText(key: String, text: String) = dao.deleteIfText(key, text)
-
-    /**
-     * Moves the draft [from], if it still is [text], to a key of its own. Every new chat shares [NEW_CHAT_DRAFT]:
-     * while one send waits for its conversation, the next new chat must neither show that text nor lose its own
-     * draft when the send completes.
-     */
-    suspend fun hold(from: String, holdKey: String, text: String, external: Boolean) = tx.run {
-        dao.upsert(DraftEntity(holdKey, text, external, now()))
-        val stored = dao.get(from)
-        if (stored != null && stored.text.startsWith(text + SEPARATOR)) { // something was added behind it: that stays
-            dao.upsert(stored.copy(text = stored.text.removePrefix(text + SEPARATOR), updatedAt = now()))
-        } else {
-            dao.deleteIfText(from, text)
+            dao.append(to, text, external, now())
+            dao.delete(from)
         }
     }
 
     /**
-     * A text whose send failed goes back to the draft [key], unless it is still there, and its held copy goes, in
-     * one step: if this fails, the held copy is still there and the next start brings it back.
-     */
-    suspend fun giveBack(key: String, text: String, external: Boolean, holdKey: String?) = tx.run {
-        val there = dao.get(key)?.text
-        if (there != text && there?.startsWith(text + SEPARATOR) != true) dao.append(key, text, external, now())
-        if (holdKey != null && holdKey != key) dao.deleteIfText(holdKey, text)
-    }
-
-    /**
-     * What a screen still holds of a conversation that is gone goes to the new chat's draft. The data layer moved
-     * the stored draft [moved] there already; [text] replaces that copy instead of following it.
+     * What a screen still holds of a conversation that is gone goes to the leftovers. The data layer moved the stored
+     * draft [moved] there already; [text] replaces that copy instead of following it.
      */
     suspend fun takeOver(moved: String, text: String, external: Boolean) = tx.run {
-        val old = dao.get(NEW_CHAT_DRAFT)
+        val old = dao.get(LEFTOVER_DRAFT)
         if (moved.isNotBlank() && old != null && old.text.endsWith(moved)) {
-            dao.upsert(DraftEntity(NEW_CHAT_DRAFT, old.text.removeSuffix(moved) + text, external || old.external, now()))
+            save(LEFTOVER_DRAFT, old.text.removeSuffix(moved) + text, external || old.external)
         } else {
-            dao.append(NEW_CHAT_DRAFT, text, external, now())
-        }
-    }
-
-    /** At process start: a text whose send died before its message row existed goes back to the new chat's draft. */
-    suspend fun recoverInFlight(before: Long) = tx.run {
-        for (held in dao.inFlightBefore(before)) {
-            dao.append(NEW_CHAT_DRAFT, held.text, held.external, now())
-            dao.delete(held.conversationId)
+            dao.append(LEFTOVER_DRAFT, text, external, now())
         }
     }
 }

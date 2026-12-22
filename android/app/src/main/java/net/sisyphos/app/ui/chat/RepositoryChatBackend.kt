@@ -90,19 +90,11 @@ class RepositoryChatBackend(
     override fun markOpen(conversationId: String) = chat.markOpen(conversationId)
     override fun clearOpen(conversationId: String) = chat.clearOpen(conversationId)
     override suspend fun loadDraft(key: String) = drafts.load(key)
+    override suspend fun openNewDraft(key: String, leftovers: Boolean) = drafts.openNew(key, leftovers)
+    override suspend fun saveDraft(key: String, text: String, external: Boolean) = drafts.save(key, text, external)
 
-    override suspend fun saveDraft(key: String, text: String, external: Boolean, expected: String) =
-        drafts.save(key, text, external, expected)
-
-    override suspend fun appendDraft(key: String, text: String, external: Boolean) = drafts.append(key, text, external)
-
-    override suspend fun deleteDraftIf(key: String, text: String) = drafts.deleteIfText(key, text)
-
-    override suspend fun holdDraft(from: String, holdKey: String, text: String, external: Boolean) =
-        drafts.hold(from, holdKey, text, external)
-
-    override suspend fun giveBackDraft(key: String, text: String, external: Boolean, holdKey: String?) =
-        drafts.giveBack(key, text, external, holdKey)
+    override suspend fun moveDraft(from: String, to: String, text: String, external: Boolean) =
+        drafts.move(from, to, text, external)
 
     override suspend fun takeOverDraft(moved: String, text: String, external: Boolean) =
         drafts.takeOver(moved, text, external)

@@ -189,11 +189,11 @@ class RoomEventSink(
         val now = System.currentTimeMillis()
         var moved = false
         for (unsent in messages.unsentIn(id)) {
-            drafts.append(NEW_CHAT_DRAFT, unsent.text, unsent.external, now)
+            drafts.append(LEFTOVER_DRAFT, unsent.text, unsent.external, now)
             moved = true
         }
         drafts.get(id)?.let { own ->
-            drafts.append(NEW_CHAT_DRAFT, own.text, own.external, now)
+            drafts.append(LEFTOVER_DRAFT, own.text, own.external, now)
             drafts.delete(id)
             moved = moved || own.text.isNotBlank()
         }

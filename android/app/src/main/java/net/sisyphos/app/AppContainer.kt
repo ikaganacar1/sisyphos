@@ -381,11 +381,7 @@ class AppContainer(context: Context, val keyProvider: KeyProvider = AndroidKeySt
 
     init {
         if (isPaired) {
-            val started = System.currentTimeMillis()
-            session.scope.launch {
-                drafts.recoverInFlight(started) // sends that died with the last process, before anything new is sent
-                chat.resumePending()
-            }
+            session.scope.launch { chat.resumePending() }
             proposals.resume()
         }
         // Once, for the life of the process (not of one pairing): a changed offer makes the socket say hello again,

@@ -143,7 +143,7 @@ class FakeChatBackend : ChatBackend {
         calls += "send:$conversationId:$text:$model:$web:${attachments.joinToString(",")}"
         sendGate?.await()
         failSend?.let { throw it }
-        draftKey?.let { deleteDraftIf(it, draftText) } // the real one does this in the transaction of the pending row
+        draftKey?.let { if (drafts[it]?.text == draftText) drafts.remove(it) } // the real one does this in the transaction of the pending row
         return "k"
     }
 
@@ -215,9 +215,10 @@ class FakeChatBackend : ChatBackend {
             override suspend fun deleteIfText(key: String, text: String) {
                 if (drafts[key]?.text == text) drafts.remove(key)
             }
-            override suspend fun inFlightBefore(before: Long) = drafts.values.filter { it.conversationId.startsWith("sending:") }
+            override suspend fun newChatsBefore(before: Long) =
+                drafts.values.filter { it.conversationId.startsWith("new:") && it.updatedAt < before }
         },
-    ) { 0 }
+    ) { 10 }
     var failDraftWrites = false
 
     override suspend fun loadDraft(key: String): net.sisyphos.app.data.db.DraftEntity? {
@@ -225,18 +226,23 @@ class FakeChatBackend : ChatBackend {
         return store.load(key)
     }
 
-    override suspend fun saveDraft(key: String, text: String, external: Boolean, expected: String): net.sisyphos.app.data.db.DraftEntity? {
-        savedDrafts += key to text
-        return store.save(key, text, external, expected)
+    override suspend fun openNewDraft(key: String, leftovers: Boolean): net.sisyphos.app.data.db.DraftEntity? {
+        val found = store.openNew(key, leftovers) // the leftovers have moved before the screen hears of it
+        loadGate?.await()
+        return found
     }
 
-    override suspend fun appendDraft(key: String, text: String, external: Boolean) = store.append(key, text, external)
-    override suspend fun deleteDraftIf(key: String, text: String) = store.deleteIfText(key, text)
-    override suspend fun holdDraft(from: String, holdKey: String, text: String, external: Boolean) =
-        store.hold(from, holdKey, text, external)
-    override suspend fun giveBackDraft(key: String, text: String, external: Boolean, holdKey: String?) =
-        store.giveBack(key, text, external, holdKey)
+    override suspend fun saveDraft(key: String, text: String, external: Boolean) {
+        savedDrafts += key to text
+        store.save(key, text, external)
+    }
+
+    override suspend fun moveDraft(from: String, to: String, text: String, external: Boolean) =
+        store.move(from, to, text, external)
     override suspend fun takeOverDraft(moved: String, text: String, external: Boolean) = store.takeOver(moved, text, external)
+
+    /** The drafts of new-chat screens, whose keys are random. */
+    fun newDrafts() = drafts.filterKeys { it.startsWith("new:") }.values.map { it.text }
 
     override val deletions: kotlinx.coroutines.flow.Flow<net.sisyphos.app.data.ConversationGone> get() = gone
 
@@ -674,6 +680,8 @@ class ChatViewModelTest {
         assertEquals("", vm(null).state.value.draft)
     }
 
+    // ---- new chats: every screen has a draft of its own ----
+
     @Test
     fun aSecondNewChatNeitherShowsNorLosesTextWhileTheFirstOneIsStillBeingCreated() {
         val (store, first) = dying(null)
@@ -684,55 +692,118 @@ class ChatViewModelTest {
         val second = vm(null)
         assertEquals("", second.state.value.draft) // the first text is on its way, not a draft
         second.setDraft("ikinci sohbetin metni")
-        second.screenPaused() // stored under the key every new chat shares
+        second.screenPaused()
         backend.createGate!!.complete(Unit)
         assertTrue(backend.calls.contains("send:new-c:ilk sohbetin metni:muse-fast:false:"))
-        assertEquals("ikinci sohbetin metni", backend.drafts[""]!!.text)
-        assertEquals(setOf(""), backend.drafts.keys) // nothing of the first is left behind
+        assertEquals(listOf("ikinci sohbetin metni"), backend.drafts.values.map { it.text }) // nothing of the first is left
     }
 
     @Test
-    fun aFirstNewChatThatFailsWhileASecondOneIsOpenLosesNeitherText() {
+    fun aFirstNewChatThatFailsWhileASecondOneIsOpenLosesNeitherTextAndMixesNothing() {
         val (store, first) = dying(null)
         backend.createGate = kotlinx.coroutines.CompletableDeferred()
         first.setDraft("birinci sohbetin metni")
         first.send()
         store.clear()
-        val second = vm(null)
+        val (secondStore, second) = dying(null)
         second.setDraft("ikinci")
         second.screenPaused()
         backend.failCreate = true
-        backend.createGate!!.complete(Unit) // the create times out: its text goes back to the draft both share
-        second.setDraft("ikinci taslak") // the second screen knows nothing of that and writes its own
+        backend.createGate!!.complete(Unit) // the create times out
+        second.setDraft("ikinci taslak")
         second.screenPaused()
-        assertEquals("ikinci taslak\n\nbirinci sohbetin metni", backend.drafts[""]!!.text)
-        assertEquals("ikinci taslak\n\nbirinci sohbetin metni", second.state.value.draft) // and shows both
-        assertEquals(setOf(""), backend.drafts.keys)
+        second.screenResumed()
+        assertEquals("ikinci taslak", second.state.value.draft) // the field the owner types in is left alone
+        assertEquals(listOf("ikinci taslak"), backend.newDrafts())
+        assertEquals("birinci sohbetin metni", backend.drafts[""]!!.text)
+        backend.failCreate = false
+        second.send()
+        assertTrue(backend.calls.toString(), backend.calls.contains("send:new-c:ikinci taslak:muse-fast:false:"))
+        secondStore.clear()
+        assertEquals("birinci sohbetin metni", vm(null).state.value.draft) // the next new chat offers it
+        assertNull(backend.drafts[""])
     }
 
     @Test
-    fun sendingTheSecondChatDoesNotSendOrDropTheTextThatCameBackMeanwhile() {
-        val vm = vm(null)
-        vm.setDraft("ikinci taslak")
-        vm.screenPaused()
-        backend.drafts[""] = backend.drafts[""]!!.copy(text = "ikinci taslak\n\nbirinci sohbetin metni")
-        vm.send()
-        assertTrue(backend.calls.contains("send:new-c:ikinci taslak:muse-fast:false:"))
-        assertEquals("", vm.state.value.draft) // not in this conversation
-        assertEquals("birinci sohbetin metni", backend.drafts[""]!!.text) // but in the next new chat
+    fun twoNewChatsOnTopOfEachOtherKeepTheirTextsApart() {
+        val below = vm(null)
+        below.setDraft("alttaki")
+        below.screenPaused()
+        val above = ChatViewModel(backend, null, leftovers = false) { PreparedFile(ByteArray(3), "f.jpg", "image/jpeg") } // a share
+        assertEquals("", above.state.value.draft)
+        above.setDraft("üstteki")
+        above.screenPaused()
+        below.screenResumed()
+        assertEquals("alttaki", below.state.value.draft)
+        assertEquals(setOf("alttaki", "üstteki"), backend.newDrafts().toSet())
     }
 
     @Test
-    fun whenTheDraftCannotBeWrittenBackTheHeldCopyStays() {
-        val vm = vm(null)
+    fun aNewChatThatIsLeftOffersItsTextToTheNextOneButNotToAShare() {
+        val (store, first) = dying(null)
+        first.setDraft("yarım")
+        store.clear()
+        assertEquals("yarım", backend.drafts[""]!!.text)
+        val share = ChatViewModel(backend, null, leftovers = false) { PreparedFile(ByteArray(3), "f.jpg", "image/jpeg") }
+        assertEquals("", share.state.value.draft)
+        assertEquals("yarım", vm(null).state.value.draft)
+        assertNull(backend.drafts[""])
+    }
+
+    @Test
+    fun aRestoredNewChatFindsItsOwnTextAndAForgottenOneGoesToTheNextNewChat() {
+        val saved = SavedStateHandle()
+        val (_, first) = dying(null, saved)
+        first.setDraft("süreç ölmeden önce")
+        first.screenPaused()
+        backend.drafts["new:kayıp"] = net.sisyphos.app.data.db.DraftEntity("new:kayıp", "ekranı olmayan", false, 1)
+        val restored = SavedStateHandle(saved.keys().associateWith { saved.get<Any>(it) })
+        val (_, again) = dying(null, restored)
+        assertEquals("süreç ölmeden önce\n\nekranı olmayan", again.state.value.draft)
+        assertEquals(1, backend.drafts.size)
+    }
+
+    @Test
+    fun aScreenLeftBeforeItsDraftWasReadLosesNothing() {
+        stored("", "bekleyen")
+        stored("c1", "sohbetin taslağı")
+        backend.loadGate = kotlinx.coroutines.CompletableDeferred()
+        val (newStore, _) = dying(null)
+        val (chatStore, chat) = dying("c1")
+        chat.screenPaused()
+        newStore.clear()
+        chatStore.clear()
+        backend.loadGate!!.complete(Unit)
+        assertEquals("bekleyen", backend.drafts[""]!!.text)
+        assertEquals("sohbetin taslağı", backend.drafts["c1"]!!.text)
+        assertEquals(2, backend.drafts.size)
+    }
+
+    @Test
+    fun whenAFailedTextCannotBeWrittenItIsStillWhereItWasTyped() {
+        val (store, vm) = dying(null)
         backend.createGate = kotlinx.coroutines.CompletableDeferred()
         backend.failCreate = true
         vm.setDraft("tek kopya")
         vm.send()
-        backend.failDraftWrites = true // the disk is full when the text should go back
+        store.clear()
+        backend.failDraftWrites = true // the disk is full when the text should move to the leftovers
         backend.createGate!!.complete(Unit)
-        assertEquals("tek kopya", vm.state.value.draft) // in the field
-        assertEquals(listOf("tek kopya"), backend.drafts.filterKeys { it.startsWith("sending:") }.values.map { it.text })
+        assertEquals(listOf("tek kopya"), backend.newDrafts())
+        assertNull(backend.drafts[""])
+    }
+
+    @Test
+    fun whatWasTypedAfterSendGoesAlongWhenTheSendFailsAfterTheScreenWasLeft() {
+        val (store, vm) = dying(null)
+        backend.createGate = kotlinx.coroutines.CompletableDeferred()
+        backend.failCreate = true
+        vm.setDraft("gönderilen")
+        vm.send()
+        vm.setDraft("sonra yazılan")
+        store.clear()
+        backend.createGate!!.complete(Unit)
+        assertEquals("gönderilen\n\nsonra yazılan", backend.drafts[""]!!.text)
     }
 
     @Test

@@ -95,7 +95,7 @@ class ConversationsRepository(
             val gone = window.filterNot { it in listed || it in keep }
             // Deleted elsewhere while this phone was away: what was typed there moves to the new chat.
             for (id in gone) drafts.get(id)?.let {
-                drafts.append(NEW_CHAT_DRAFT, it.text, it.external, System.currentTimeMillis())
+                drafts.append(LEFTOVER_DRAFT, it.text, it.external, System.currentTimeMillis())
             }
             if (gone.isNotEmpty()) purge(gone)
         }
@@ -261,7 +261,7 @@ class ChatRepository(
         val key = newKey()
         if (deleted.isDeleted(conversationId)) {
             // Deleted elsewhere while the owner wrote: there is nothing to send it to, and nothing typed is lost.
-            drafts.append(NEW_CHAT_DRAFT, text, external, System.currentTimeMillis())
+            drafts.append(LEFTOVER_DRAFT, text, external, System.currentTimeMillis())
             draftKey?.let { drafts.deleteIfText(it, draftText) }
             return key
         }
@@ -479,7 +479,7 @@ class ChatRepository(
             // deletion moved it to the new chat's draft, unless this row was written after it.
             if (messages.get(row.id) != null) {
                 messages.delete(row.id)
-                drafts.append(NEW_CHAT_DRAFT, row.text, row.external, System.currentTimeMillis())
+                drafts.append(LEFTOVER_DRAFT, row.text, row.external, System.currentTimeMillis())
             }
             return@run null
         }

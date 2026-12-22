@@ -253,12 +253,12 @@ class DaoSqlTest {
     }
 
     @Test
-    fun onlyDraftsOfSendsBegunBeforeTheGivenTimeAreInFlight() = runBlocking {
+    fun onlyDraftsOfNewChatsLastWrittenBeforeTheGivenTimeAreFound() = runBlocking {
         val dao = db.drafts()
-        for ((key, at) in listOf("" to 1L, "c1" to 1L, "sending:a" to 5L, "sending:b" to 3L, "sending:c" to 9L)) {
+        for ((key, at) in listOf("" to 1L, "c1" to 1L, "new:a" to 5L, "new:b" to 3L, "new:c" to 9L)) {
             dao.upsert(DraftEntity(key, key, false, at))
         }
-        assertEquals(listOf("sending:b", "sending:a"), dao.inFlightBefore(9).map { it.conversationId })
+        assertEquals(listOf("new:b", "new:a"), dao.newChatsBefore(9).map { it.conversationId })
     }
 
     @Test
