@@ -175,7 +175,11 @@ class ChatRepository(
      */
     private val scope: CoroutineScope? = null,
     private val deleted: DeletedConversations = DeletedConversations(),
+    /** Whether the events connection is up; see [retryLater]. */
+    private val connected: () -> Boolean = { false },
+    private val retryLaterMs: Long = 30_000,
 ) {
+    private val retryPlanned = java.util.concurrent.atomic.AtomicBoolean()
     private val locks = ConcurrentHashMap<String, Mutex>()
 
     /** The conversation on screen; the sink reloads it on `sync.reset` and after a run ends. */
@@ -355,7 +359,28 @@ class ChatRepository(
                 messages.get(row.id)?.takeIf { it.status == LocalStatus.SENDING }?.let { fail(it, INTERNAL_ERROR, null) }
             }
             val after = messages.get(row.id)
-            if (after != null && after.status == LocalStatus.SEND_FAILED && after.errorCode == NETWORK_ERROR) return
+            if (after != null && after.status == LocalStatus.SEND_FAILED && after.errorCode == NETWORK_ERROR) {
+                retryLater()
+                return
+            }
+        }
+    }
+
+    /**
+     * The queue is resumed when the events connection comes up. A POST can fail while that connection stays up
+     * (measured live: the proxy was replaced and kept the open socket), and then nothing would ever resume it. So
+     * look again after a while, as long as the connection is up; without it the reconnect does the resume.
+     */
+    private fun retryLater() {
+        val owner = scope ?: return
+        if (!retryPlanned.compareAndSet(false, true)) return
+        owner.launch {
+            try {
+                delay(retryLaterMs)
+            } finally {
+                retryPlanned.set(false)
+            }
+            if (connected()) resumePending()
         }
     }
 

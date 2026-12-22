@@ -249,7 +249,7 @@ class AppContainer(context: Context, val keyProvider: KeyProvider = AndroidKeySt
     val chat: ChatRepository by lazy {
         ChatRepository(
             api, tx, db.conversations(), db.messages(), db.runs(), db.history(), db.drafts(), scope = session.scope,
-            deleted = deletedConversations,
+            deleted = deletedConversations, connected = { events.state.value is ConnectionState.Connected },
         )
     }
     val models: ModelsRepository by lazy { ModelsRepository(api, modelsState) }

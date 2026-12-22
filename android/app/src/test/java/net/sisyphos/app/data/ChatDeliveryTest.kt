@@ -44,11 +44,13 @@ class ChatDeliveryTest {
         server.shutdown()
     }
 
+    private var connected = false
+
     private fun chat(inScope: CoroutineScope? = null, keys: ArrayDeque<String> = ArrayDeque(listOf("K1", "K2"))) =
         ChatRepository(
             api, fakes.tx, fakes.conversations, fakes.messages, fakes.runs, fakes.history, fakes.drafts,
             retryDelaysMs = listOf(10), pause = {}, newKey = { keys.removeFirst() },
-            now = { "2026-12-22T10:00:00.000Z" }, scope = inScope,
+            now = { "2026-12-22T10:00:00.000Z" }, scope = inScope, connected = { connected }, retryLaterMs = 100,
         )
 
     private fun accepted() = MockResponse().setResponseCode(202)
@@ -266,6 +268,28 @@ class ChatDeliveryTest {
         Thread.sleep(100)
         assertEquals(LocalStatus.SENDING, fakes.messages.rows.value["K2"]!!.status) // never posted past K1
         assertEquals(1, server.requestCount) // only K3 reached the server
+    }
+
+    @Test
+    fun aQueueThatFailedWhileTheEventConnectionStayedUpIsTriedAgain() {
+        fakes.messages.rows.value = mapOf("K1" to sendingRow())
+        connected = true
+        repeat(2) { server.enqueue(MockResponse().setResponseCode(502)) } // the first try and its one quick retry
+        server.enqueue(accepted())
+        runBlocking { chat(scope).resumePending() }
+        eventually { fakes.messages.rows.value["u1"] != null } // nothing reconnected, and it still arrived
+        assertEquals(3, server.requestCount)
+    }
+
+    @Test
+    fun withoutAnEventConnectionTheQueueWaitsForTheReconnect() {
+        fakes.messages.rows.value = mapOf("K1" to sendingRow())
+        repeat(2) { server.enqueue(MockResponse().setResponseCode(502)) }
+        server.enqueue(accepted())
+        runBlocking { chat(scope).resumePending() }
+        eventually { fakes.messages.rows.value["K1"]?.status == LocalStatus.SEND_FAILED }
+        Thread.sleep(500)
+        assertEquals(2, server.requestCount) // no polling into a dead network
     }
 
     @Test
