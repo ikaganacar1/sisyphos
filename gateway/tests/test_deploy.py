@@ -803,3 +803,17 @@ def test_the_ci_workflow_is_read_only_and_pins_every_action_to_a_commit():
     text = path.read_text()
     assert "--require-hashes" in text and 'python-version: "3.12"' in text
     assert "testDebugUnitTest assembleDebug" in text and "cache: pip" in text
+
+
+def test_no_tracked_file_names_the_tailnet():
+    """A Tailscale address (100.65-127.x.x) or a tailnet host name (a name under the ts dot net domain, but the placeholder)."""
+    files = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z"], capture_output=True, check=True).stdout
+    pattern = re.compile(rb"\b100\.(?:6[5-9]|[7-9]\d|1[01]\d|12[0-7])\.\d+\.\d+\b|[\w-]+\.ts\.net")
+    offenders = []
+    for name in files.split(b"\0"):
+        path = ROOT / name.decode()
+        if name and path.is_file():
+            for match in pattern.findall(path.read_bytes()):
+                if match != b"TAILNET_NAME.ts.net":
+                    offenders.append((name.decode(), len(match)))  # never print the value itself
+    assert offenders == []
