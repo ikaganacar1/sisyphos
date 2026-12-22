@@ -142,4 +142,29 @@ class MigrationTest {
             db.close()
         }
     }
+
+    @Test
+    fun v5KeepsEveryRowAndKnowsNoServerQuestionYet() = runBlocking {
+        oldDatabase(5) {
+            execSQL("INSERT INTO conversations VALUES ('c1', 'T', 'm', '2026-12-01', '2026-12-02', 0)")
+            execSQL(
+                "INSERT INTO messages (id, conversation_id, role, text, status, sources_json, attachments_json, created_at, web, tools, " +
+                    "external, tainted) VALUES ('a1', 'c1', 'assistant', 'cevap', 'done', '[]', '[]', '2026-12-02', 0, 0, 0, 0)",
+            )
+            execSQL("INSERT INTO drafts VALUES ('c1', 'yarım', 0, 5)")
+        }
+        val db = open()
+        try {
+            val answer = db.messages().get("a1")!!
+            assertEquals("cevap", answer.text)
+            assertEquals(false, answer.server)
+            assertNull(answer.healthJson)
+            assertEquals("yarım", db.drafts().get("c1")!!.text)
+            assertEquals(0, db.messages().untrustedIn("c1"))
+            db.messages().upsert(answer.copy(server = true))
+            assertEquals(1, db.messages().untrustedIn("c1"))
+        } finally {
+            db.close()
+        }
+    }
 }

@@ -6,13 +6,15 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import net.sisyphos.app.data.db.LocalStatus
+import net.sisyphos.app.data.db.RunEntity
+import net.sisyphos.app.net.api.ApiException
+import net.sisyphos.app.net.api.HealthDto
+import net.sisyphos.app.net.api.SisyphosApi
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.SocketPolicy
-import net.sisyphos.app.data.db.LocalStatus
-import net.sisyphos.app.net.api.ApiException
-import net.sisyphos.app.net.api.SisyphosApi
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
@@ -20,7 +22,6 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Before
-import net.sisyphos.app.data.db.RunEntity
 import org.junit.Test
 
 class RepositoriesTest {
@@ -341,10 +342,27 @@ class RepositoriesTest {
     }
 
     @Test
+    fun aQuestionAboutTheServerSaysSoAndSoDoesItsRetry() = runTest {
+        server.enqueue(accepted())
+        chat.send("c1", "Wi-Fi?", server = true)
+        assertEquals("true", bodyOf(server.takeRequest())["server"]!!.jsonPrimitive.content)
+        server.enqueue(accepted(run = "r2", user = "u2", assistant = "a2"))
+        chat.retry("a1")
+        assertEquals("true", bodyOf(server.takeRequest())["server"]!!.jsonPrimitive.content)
+        // the flag was lost in a reload, but the answer still carries the doctor's report
+        fakes.messages.upsert(fakes.messages.get("u2")!!.copy(server = false))
+        fakes.messages.upsert(fakes.messages.get("a2")!!.copy(healthJson = encodeHealth(HealthDto(error = "x"))))
+        server.enqueue(accepted(run = "r3", user = "u3", assistant = "a3"))
+        chat.retry("a2")
+        assertEquals("true", bodyOf(server.takeRequest())["server"]!!.jsonPrimitive.content)
+    }
+
+    @Test
     fun aSendWithoutToolsHasNoToolsKey() = runTest {
         server.enqueue(accepted())
         chat.send("c1", "merhaba")
-        assertTrue("tools" !in bodyOf(server.takeRequest()))
+        val body = bodyOf(server.takeRequest())
+        assertTrue("tools" !in body && "server" !in body) // an older gateway gets the request it knows
     }
 
     @Test

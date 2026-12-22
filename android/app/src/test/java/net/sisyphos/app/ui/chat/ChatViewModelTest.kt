@@ -289,6 +289,31 @@ class ChatViewModelTest {
         "image/jpeg") }
 
     @Test
+    fun theServerToggleGoesWithTheMessageAndStaysOn() {
+        val vm = vm()
+        vm.setDraft("Wi-Fi neden çalışmıyor?")
+        vm.toggleServer()
+        assertTrue(vm.state.value.server)
+        vm.send()
+        vm.toggleServer()
+        vm.setDraft("Teşekkürler")
+        vm.send()
+        assertEquals(listOf(true, false), backend.sentServer)
+    }
+
+    @Test
+    fun whyPutsTheQuestionInTheFieldAndLeavesSendingToTheOwner() {
+        val vm = vm(null)
+        vm.askAboutServer("Bu neden oluyor?")
+        assertEquals("Bu neden oluyor?", vm.state.value.draft)
+        assertTrue(vm.state.value.server && vm.state.value.draftVersion > 0)
+        assertEquals(emptyList<Boolean>(), backend.sentServer)
+        vm.send()
+        assertEquals(listOf(true), backend.sentServer)
+        assertEquals("this app's own words are not text from outside", listOf(false), backend.sentExternal)
+    }
+
+    @Test
     fun aConversationBeingOpenedIsLoadingNotEmpty() {
         Dispatchers.setMain(StandardTestDispatcher()) // nothing has run yet: this is what the first frame shows
         assertEquals(ChatLoad.LOADING, vm("c1").state.value.load)

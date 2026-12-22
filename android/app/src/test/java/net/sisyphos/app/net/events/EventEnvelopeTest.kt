@@ -1,6 +1,7 @@
 package net.sisyphos.app.net.events
 
 import net.sisyphos.app.net.api.AlertLevel
+import net.sisyphos.app.net.api.FindingLevel
 import net.sisyphos.app.net.api.ModelState
 import net.sisyphos.app.net.api.ReadStatus
 import net.sisyphos.app.net.api.RunStage
@@ -156,5 +157,17 @@ class EventEnvelopeTest {
     fun conversationDeletedDecodes() {
         val event = decode("conversation.deleted", """{"conversation_id":"C1"}""") as ServerEvent.ConversationDeleted
         assertEquals("C1", event.data.conversationId)
+    }
+
+    @Test
+    fun theDoctorsReportIsRead() {
+        val event = decode("run.health", """{"run_id":"R1","assistant_message_id":"M2","health":{"at":"2026-12-22 21:04:00",
+            "findings":[{"id":"f","severity":"warning","title":"T","evidence":"E","advice":"A"},{"severity":"new-word","title":"U"}],
+            "unknown":[{"name":"saat","reason":"süre yetmedi"}],"checks":["ağ"],"error":null}}""") as ServerEvent.RunHealth
+        val health = event.data.health
+        assertEquals(listOf(FindingLevel.WARNING, FindingLevel.INFO), health.findings.map { it.level })
+        assertEquals("saat", health.unknown.single().name)
+        assertEquals(listOf("ağ"), health.checks)
+        assertEquals(null, health.error)
     }
 }

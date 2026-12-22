@@ -1,6 +1,7 @@
 package net.sisyphos.app.data
 
 import net.sisyphos.app.data.db.MessageEntity
+import net.sisyphos.app.net.api.HealthDto
 import net.sisyphos.app.net.api.MessageDto
 import net.sisyphos.app.net.api.SourceDto
 import org.junit.Assert.assertEquals
@@ -57,5 +58,18 @@ class MappersTest {
         val replaced = remote("pending", "kısmi metin uzun", listOf(other)).toEntity("c1", local("pending", "kısmi"))
         assertEquals("kısmi metin uzun", replaced.text)
         assertTrue(decodeSources(replaced.sourcesJson).single().title == "new")
+    }
+
+    @Test
+    fun theDoctorsReportIsStoredAndAnOlderSnapshotDoesNotShortenIt() {
+        val one = HealthDto(at = "2026-12-22 21:04:00", checks = listOf("ağ"))
+        val two = one.copy(checks = listOf("ağ", "bellek"))
+        val stored = remote("pending", "x").copy(health = two).toEntity("c1", null)
+        assertEquals(two, decodeHealth(stored.healthJson))
+        assertEquals(two, decodeHealth(remote("pending", "xy").copy(health = one).toEntity("c1", stored).healthJson))
+        assertEquals(two, decodeHealth(remote("done", "xyz").toEntity("c1", stored).healthJson)) // nothing sent: nothing lost
+        assertEquals(one, decodeHealth(remote("done", "xyz").copy(health = one).toEntity("c1", stored).healthJson))
+        assertEquals(null, remote("done", "x").toEntity("c1", null).healthJson)
+        assertEquals(null, decodeHealth("not json"))
     }
 }

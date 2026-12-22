@@ -1,5 +1,7 @@
 package net.sisyphos.app.ui.server
 
+import java.io.IOException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -11,9 +13,11 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import net.sisyphos.app.data.ActiveAlert
 import net.sisyphos.app.net.api.AlertLevel
+import net.sisyphos.app.net.api.ApiException
 import net.sisyphos.app.net.api.CardLoad
 import net.sisyphos.app.net.api.EndpointKind
 import net.sisyphos.app.net.api.GpuDto
+import net.sisyphos.app.net.api.HealthDto
 import net.sisyphos.app.net.api.LoadHistory
 import net.sisyphos.app.net.api.MonitorSnapshot
 import net.sisyphos.app.net.events.ConnectionState
@@ -25,7 +29,6 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
-import java.io.IOException
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ServerViewModelTest {
@@ -147,6 +150,61 @@ class ServerViewModelTest {
         assertEquals(listOf(0.2f, 1f), vm.state.value.load[0])
         assertEquals(5.0, vm.state.value.sampleSeconds, 0.0)
         assertEquals(2, vm.state.value.samples)
+        collector.cancel()
+    }
+
+    private var reports = 0
+    private var health: suspend () -> HealthDto = { HealthDto(at = "2026-12-22 21:04:00") }
+
+    private fun healthVm() = ServerViewModel(
+        fetch = { MonitorSnapshot() }, alerts = alerts, connection = connection, fetchHealth = { reports++; health() },
+    )
+
+    @Test
+    fun theReportIsMeasuredOnlyWhenAskedAndOnceAtATime() = runTest(dispatcher) {
+        val gate = CompletableDeferred<Unit>()
+        health = { gate.await(); HealthDto(at = "2026-12-22 21:04:00") }
+        val vm = healthVm()
+        val collector = launch { vm.state.collect { } }
+        vm.pollOnce()
+        assertEquals(0, reports)
+        val first = launch { vm.measure() }
+        launch { vm.measure() }
+        assertEquals(1, reports)
+        assertTrue(vm.state.value.health.measuring)
+        gate.complete(Unit)
+        first.join()
+        assertEquals("21:04", vm.state.value.health.report?.clock())
+        assertFalse(vm.state.value.health.measuring)
+        collector.cancel()
+    }
+
+    @Test
+    fun aFailedMeasurementKeepsTheOlderReportAndSaysWhy() = runTest(dispatcher) {
+        val vm = healthVm()
+        val collector = launch { vm.state.collect { } }
+        vm.measure()
+        health = { throw ApiException(503, "server_doctor_unavailable", "Doktor servisi çalışmıyor.") }
+        vm.measure()
+        assertEquals("Doktor servisi çalışmıyor.", vm.state.value.health.problem)
+        assertEquals("21:04", vm.state.value.health.report?.clock())
+        health = { throw IOException("down") }
+        vm.measure()
+        assertEquals("", vm.state.value.health.problem)
+        health = { HealthDto() }
+        vm.measure()
+        assertNull(vm.state.value.health.problem)
+        collector.cancel()
+    }
+
+    @Test
+    fun anOlderGatewayHasNoHealthSection() = runTest(dispatcher) {
+        val vm = healthVm()
+        val collector = launch { vm.state.collect { } }
+        assertTrue(vm.state.value.health.offered)
+        health = { throw ApiException(404, "not_found", "Bulunamadı.") }
+        vm.measure()
+        assertFalse(vm.state.value.health.offered)
         collector.cancel()
     }
 }

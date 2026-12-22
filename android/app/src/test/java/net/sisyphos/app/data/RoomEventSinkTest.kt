@@ -225,6 +225,19 @@ class RoomEventSinkTest {
     }
 
     @Test
+    fun theDoctorsReportGoesToItsAnswerAndGrows() = runTest {
+        seedAnswer()
+        fun health(checks: String) = """{"run_id":"r1","assistant_message_id":"a1","health":{"at":"2026-12-22 21:04:00","checks":$checks}}"""
+        feed(1, "run.health", health("[]"))
+        assertEquals("21:04", decodeHealth(fakes.messages.get("a1")!!.healthJson)!!.at!!.substring(11, 16))
+        feed(2, "run.health", health("""["ağ"]"""))
+        assertEquals(listOf("ağ"), decodeHealth(fakes.messages.get("a1")!!.healthJson)!!.checks)
+        feed(3, "run.health", """{"run_id":"r9","assistant_message_id":"a9","health":{}}""") // before the 202
+        assertEquals("", fakes.runs.get("r9")!!.conversationId)
+        assertEquals(3L, sink.lastSeq())
+    }
+
+    @Test
     fun doneSetsStatusKeepsFinishReasonAndRefreshes() = runTest {
         seedAnswer("partial")
         refresher.open = "c1"

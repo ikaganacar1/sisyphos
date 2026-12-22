@@ -83,6 +83,7 @@ import com.mikepenz.markdown.m3.Markdown
 import com.mikepenz.markdown.m3.markdownColor
 import com.mikepenz.markdown.m3.markdownTypography
 import com.mikepenz.markdown.model.markdownAnnotator
+import com.mikepenz.markdown.model.markdownPadding
 import com.mikepenz.markdown.model.rememberMarkdownState
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -430,6 +431,7 @@ internal fun AnswerMarkdown(
                 state.node.children.forEach { MarkdownElement(it, components, state.content) }
             }
         },
+        padding = markdownPadding(block = 6.dp), // paragraphs a breath apart, not line under line
         modifier = Modifier.fillMaxWidth(),
     )
     }

@@ -74,7 +74,7 @@ class FakeMessageDao : MessageDao {
 
     override suspend fun countIn(id: String) = rows.value.values.count { it.conversationId == id }
     override suspend fun untrustedIn(id: String) = rows.value.values.count {
-        it.conversationId == id && (it.sourcesJson != "[]" || it.attachmentsJson != "[]" || it.web || it.external || it.tainted)
+        it.conversationId == id && (it.sourcesJson != "[]" || it.attachmentsJson != "[]" || it.web || it.external || it.tainted || it.server)
     }
 
     override suspend fun upsert(message: MessageEntity) {
