@@ -96,7 +96,9 @@ class PairingSessionTest {
     @Test
     fun aWipeThatKeepsFailingAtStartDoesNotCrashAndLeavesTheMark() {
         flag.pending = true
-        session { error("disk") }.recover() // must not throw out of the container's initializer
+        val failing = session { error("disk") }
+        failing.recover() // must not throw out of the container's initializer
         assertTrue(flag.pending)
+        assertTrue(failing.wipePending) // the container reads this: unpaired until a wipe has worked
     }
 }

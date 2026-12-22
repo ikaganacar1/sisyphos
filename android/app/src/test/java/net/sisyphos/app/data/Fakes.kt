@@ -74,7 +74,7 @@ class FakeMessageDao : MessageDao {
 
     override suspend fun countIn(id: String) = rows.value.values.count { it.conversationId == id }
     override suspend fun untrustedIn(id: String) = rows.value.values.count {
-        it.conversationId == id && (it.sourcesJson != "[]" || it.attachmentsJson != "[]" || it.web || it.external)
+        it.conversationId == id && (it.sourcesJson != "[]" || it.attachmentsJson != "[]" || it.web || it.external || it.tainted)
     }
 
     override suspend fun upsert(message: MessageEntity) {
@@ -93,6 +93,9 @@ class FakeMessageDao : MessageDao {
     override suspend fun deleteByConversation(conversationId: String) {
         rows.value = rows.value.filterValues { it.conversationId != conversationId }
     }
+
+    override suspend fun unsentIn(conversationId: String) =
+        sorted(rows.value.values.filter { it.conversationId == conversationId && LocalStatus.isLocalOnly(it.status) })
 
     override suspend fun deleteAcceptedByConversation(conversationId: String) {
         rows.value = rows.value.filterValues {
@@ -121,6 +124,22 @@ class FakeRunDao : RunDao {
 
     override suspend fun deleteByConversation(conversationId: String) {
         rows.value = rows.value.filterValues { it.conversationId != conversationId }
+    }
+}
+
+class FakeDraftDao : net.sisyphos.app.data.db.DraftDao {
+    val rows = MutableStateFlow<Map<String, net.sisyphos.app.data.db.DraftEntity>>(emptyMap())
+    override suspend fun get(key: String) = rows.value[key]
+    override suspend fun upsert(draft: net.sisyphos.app.data.db.DraftEntity) {
+        rows.value = rows.value + (draft.conversationId to draft)
+    }
+
+    override suspend fun delete(key: String) {
+        rows.value = rows.value - key
+    }
+
+    override suspend fun deleteIfText(key: String, text: String) {
+        if (rows.value[key]?.text == text) delete(key)
     }
 }
 
@@ -259,6 +278,7 @@ class FakeTx(private val daos: Fakes) : TransactionRunner {
         val journal = daos.journal.rows.value
         val quota = daos.journal.quota.value
         val marks = daos.history.ids.value
+        val drafts = daos.drafts.rows.value
         try {
             return block()
         } catch (e: Throwable) {
@@ -270,6 +290,7 @@ class FakeTx(private val daos: Fakes) : TransactionRunner {
             daos.journal.rows.value = journal
             daos.journal.quota.value = quota
             daos.history.ids.value = marks
+            daos.drafts.rows.value = drafts
             throw e
         }
     }
@@ -282,6 +303,7 @@ class Fakes {
     val sync = FakeSyncDao()
     val journal = FakeJournalDao()
     val history = FakeHistoryDao()
+    val drafts = FakeDraftDao()
     val tx = FakeTx(this)
 }
 

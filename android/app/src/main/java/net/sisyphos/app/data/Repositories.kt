@@ -14,6 +14,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import net.sisyphos.app.data.db.ConversationDao
+import net.sisyphos.app.data.db.DraftDao
+import net.sisyphos.app.data.db.append
 import net.sisyphos.app.data.db.ConversationEntity
 import net.sisyphos.app.data.db.HistoryDao
 import net.sisyphos.app.data.db.JournalDao
@@ -56,6 +58,7 @@ class ConversationsRepository(
     private val runs: RunDao,
     private val journal: JournalDao,
     private val history: HistoryDao,
+    private val deleted: DeletedConversations = DeletedConversations(),
 ) {
     private val _nextCursor = MutableStateFlow<String?>(null)
     private val createdSeq = java.util.concurrent.atomic.AtomicLong()
@@ -70,7 +73,7 @@ class ConversationsRepository(
     suspend fun refresh() {
         val mark = createdSeq.get()
         val before = conversations.stamps().associate { it.id to it.updatedAt }
-        val page = api.conversations()
+        val page = api.conversations().let { p -> p.copy(items = p.items.filterNot { deleted.isDeleted(it.id) }) }
         // A conversation created here while the request was in flight is missing from the answer; it is not gone.
         val createdSince = created.filterValues { it > mark }.keys
         created.values.removeAll { it <= mark }
@@ -97,7 +100,7 @@ class ConversationsRepository(
     suspend fun loadMore() {
         val cursor = _nextCursor.value ?: return
         val page = api.conversations(cursor)
-        conversations.upsertAll(page.items.map { it.toEntity() })
+        conversations.upsertAll(page.items.filterNot { deleted.isDeleted(it.id) }.map { it.toEntity() })
         _nextCursor.value = page.nextCursor
     }
 
@@ -129,6 +132,7 @@ class ConversationsRepository(
             conversations.setDeleted(id, false)
             throw e
         }
+        deleted.mark(id) // an answer that was under way must not bring it back
         tx.run { purge(listOf(id)) }
     }
 
@@ -150,6 +154,7 @@ class ChatRepository(
     private val messages: MessageDao,
     private val runs: RunDao,
     private val history: HistoryDao,
+    private val drafts: DraftDao,
     /** Waits between network retries of one send; tests pass zeros. */
     private val retryDelaysMs: List<Long> = listOf(1_000, 2_000, 4_000),
     private val pause: suspend (Long) -> Unit = { delay(it) },
@@ -162,6 +167,7 @@ class ChatRepository(
      * waits for the POST), which is what the unit tests use.
      */
     private val scope: CoroutineScope? = null,
+    private val deleted: DeletedConversations = DeletedConversations(),
 ) {
     private val locks = ConcurrentHashMap<String, Mutex>()
 
@@ -192,6 +198,8 @@ class ChatRepository(
     }
 
     private suspend fun store(conversationId: String, detail: net.sisyphos.app.net.api.ConversationDetail): Boolean {
+        // A reload that was under way when the conversation was deleted elsewhere must not write it back.
+        if (deleted.isDeleted(conversationId)) return false
         tx.run {
             conversations.upsert(detail.conversation.toEntity())
             if (!detail.hasMore) history.markComplete(conversationId)
@@ -229,24 +237,35 @@ class ChatRepository(
         attachments: List<String> = emptyList(),
         tools: Boolean = false,
         external: Boolean = false,
+        /** The draft this text was typed in: removed in the same transaction that stores the pending row. */
+        draftKey: String? = null,
     ): String {
         val key = newKey()
-        messages.upsert(
-            MessageEntity(
-                id = key,
-                conversationId = conversationId,
-                role = "user",
-                text = text,
-                status = LocalStatus.SENDING,
-                model = model,
-                attachmentsJson = encodeIds(attachments),
-                createdAt = now(),
-                clientMsgId = key,
-                web = web,
-                tools = tools,
-                external = external,
-            ),
-        )
+        if (deleted.isDeleted(conversationId)) {
+            // Deleted elsewhere while the owner wrote: there is nothing to send it to, and nothing typed is lost.
+            drafts.append(NEW_CHAT_DRAFT, text, external, System.currentTimeMillis())
+            draftKey?.let { drafts.deleteIfText(it, text) }
+            return key
+        }
+        tx.run {
+            messages.upsert(
+                MessageEntity(
+                    id = key,
+                    conversationId = conversationId,
+                    role = "user",
+                    text = text,
+                    status = LocalStatus.SENDING,
+                    model = model,
+                    attachmentsJson = encodeIds(attachments),
+                    createdAt = now(),
+                    clientMsgId = key,
+                    web = web,
+                    tools = tools,
+                    external = external,
+                ),
+                )
+            draftKey?.let { drafts.delete(it) }
+        }
         dispatch(conversationId)
         return key
     }
@@ -408,6 +427,12 @@ class ChatRepository(
      * run row that events had already written (a shadow row), or null when none did.
      */
     private suspend fun commit(row: MessageEntity, response: PostMessageResponse): RunEntity? = tx.run {
+        if (deleted.isDeleted(row.conversationId)) {
+            // Accepted, but the conversation was deleted meanwhile: it must not come back. The text is not lost.
+            messages.delete(row.id)
+            drafts.append(NEW_CHAT_DRAFT, row.text, row.external, System.currentTimeMillis())
+            return@run null
+        }
         messages.delete(row.id)
         messages.upsert(
             row.copy(

@@ -63,8 +63,13 @@ class FakeChatBackend : ChatBackend {
     var openId: String? = "unset"
     val sentTools = mutableListOf<Boolean>()
     val sentExternal = mutableListOf<Boolean>()
-    val unsent = mutableListOf<String>()
+    /** The draft store: key `""` is the new chat. */
+    val drafts = mutableMapOf<String, net.sisyphos.app.data.db.DraftEntity>()
+    val savedDrafts = mutableListOf<Pair<String, String>>()
+    val gone = kotlinx.coroutines.flow.MutableSharedFlow<net.sisyphos.app.data.ConversationGone>(extraBufferCapacity = 8)
     var failDiscard = false
+    var sendGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+    var loadGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
     var discardResult: Boolean? = null
     var failRefresh = false
     var modelGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
@@ -130,11 +135,14 @@ class FakeChatBackend : ChatBackend {
         attachments: List<String>,
         tools: Boolean,
         external: Boolean,
+        draftKey: String?,
     ): String {
         sentTools += tools
         sentExternal += external
         calls += "send:$conversationId:$text:$model:$web:${attachments.joinToString(",")}"
+        sendGate?.await()
         failSend?.let { throw it }
+        draftKey?.let { drafts.remove(it) } // the real one does this in the transaction of the pending row
         return "k"
     }
 
@@ -191,11 +199,28 @@ class FakeChatBackend : ChatBackend {
         if (openId == conversationId) openId = null
     }
 
-    override fun keepUnsent(text: String) {
-        unsent += text
+    override suspend fun loadDraft(key: String): net.sisyphos.app.data.db.DraftEntity? {
+        loadGate?.await()
+        return drafts[key]
     }
 
-    override fun takeUnsent(): String? = unsent.takeIf { it.isNotEmpty() }?.joinToString("\n\n")?.also { unsent.clear() }
+    override suspend fun saveDraft(key: String, text: String, external: Boolean) {
+        savedDrafts += key to text
+        if (text.isBlank()) drafts.remove(key) else drafts[key] = net.sisyphos.app.data.db.DraftEntity(key, text, external, 0)
+    }
+
+    override suspend fun appendDraft(key: String, text: String, external: Boolean) {
+        val old = drafts[key]
+        drafts[key] = net.sisyphos.app.data.db.DraftEntity(
+            key, if (old == null) text else old.text + "\n\n" + text, external || old?.external == true, 0,
+        )
+    }
+
+    override suspend fun deleteDraftIf(key: String, text: String) {
+        if (drafts[key]?.text == text) drafts.remove(key)
+    }
+
+    override val deletions: kotlinx.coroutines.flow.Flow<net.sisyphos.app.data.ConversationGone> get() = gone
 
     fun message(
         id: String,
@@ -218,10 +243,13 @@ class FakeChatBackend : ChatBackend {
 @OptIn(ExperimentalCoroutinesApi::class)
 class ChatViewModelTest {
     private lateinit var backend: FakeChatBackend
+    private val mainDispatcher = UnconfinedTestDispatcher()
+
+    private fun later(ms: Long) = mainDispatcher.scheduler.advanceTimeBy(ms)
 
     @Before
     fun setUp() {
-        Dispatchers.setMain(UnconfinedTestDispatcher())
+        Dispatchers.setMain(mainDispatcher)
         backend = FakeChatBackend()
         backend.conversations.value = mapOf("c1" to ConversationEntity("c1", "Başlık", "muse-fast", "t", "t"))
     }
@@ -487,6 +515,147 @@ class ChatViewModelTest {
         assertEquals("kaybolmasın", next.state.value.draft)
     }
 
+    // ---- the draft lives in the store ----
+
+    private fun stored(key: String, text: String, external: Boolean = false) {
+        backend.drafts[key] = net.sisyphos.app.data.db.DraftEntity(key, text, external, 0)
+    }
+
+    @Test
+    fun aStoredDraftAndItsExternalMarkComeBackWhenTheScreenOpens() {
+        stored("c1", "yarım kalan", external = true)
+        val vm = vm()
+        assertEquals("yarım kalan", vm.state.value.draft)
+        vm.send()
+        assertEquals(listOf(true), backend.sentExternal) // the mark came with the text
+    }
+
+    @Test
+    fun textTypedBeforeTheStoredDraftArrivedIsNotOverwritten() {
+        stored("c1", "eski")
+        backend.loadGate = kotlinx.coroutines.CompletableDeferred()
+        val vm = vm()
+        vm.setDraft("yeni")
+        backend.loadGate!!.complete(Unit)
+        assertEquals("eski\nyeni", vm.state.value.draft)
+    }
+
+    @Test
+    fun typingIsWrittenAfterAPauseAndOnlyTheLastTextOfABurst() {
+        val vm = vm()
+        vm.setDraft("a")
+        vm.setDraft("ab")
+        vm.setDraft("abc")
+        later(100)
+        assertTrue(backend.savedDrafts.isEmpty())
+        later(600)
+        assertEquals(listOf("c1" to "abc"), backend.savedDrafts)
+    }
+
+    @Test
+    fun theDraftIsFlushedWhenTheScreenPausesAndWhenTheViewModelGoesAway() {
+        val (store, vm) = dying("c1")
+        vm.setDraft("bir")
+        vm.screenPaused()
+        assertEquals("bir", backend.drafts["c1"]!!.text) // no waiting for the debounce
+        vm.setDraft("bir iki")
+        store.clear() // the write is in the session's scope: it survives the screen
+        assertEquals("bir iki", backend.drafts["c1"]!!.text)
+    }
+
+    @Test
+    fun aDraftThatIsEmptiedIsRemovedFromTheStore() {
+        stored("c1", "x")
+        val vm = vm()
+        vm.setDraft("")
+        vm.screenPaused()
+        assertNull(backend.drafts["c1"])
+    }
+
+    @Test
+    fun theSecondScreenOfTheSameConversationShowsWhatTheFirstOneTyped() {
+        // E1: typing in chat A, then opening A again from a notification showed an empty field.
+        val first = vm()
+        first.setDraft("yazıyordum")
+        first.screenPaused() // the new entry covers it
+        val second = vm()
+        assertEquals("yazıyordum", second.state.value.draft)
+    }
+
+    @Test
+    fun theFirstScreenFollowsTheStoreWhenItIsBackAndItsFieldWasNotEditedSince() {
+        val first = vm()
+        first.screenResumed()
+        first.setDraft("yazıyordum")
+        first.screenPaused()
+        val second = vm()
+        second.screenResumed()
+        second.send() // sent from the second screen: the store no longer holds it
+        first.screenResumed() // back on the first: it must not offer the sent text again
+        assertEquals("", first.state.value.draft)
+    }
+
+    @Test
+    fun anEditedFieldIsNeverOverwrittenByTheStoreOnResume() {
+        val vm = vm()
+        vm.screenResumed()
+        vm.setDraft("bir")
+        vm.screenPaused()
+        backend.drafts["c1"] = net.sisyphos.app.data.db.DraftEntity("c1", "başka", false, 0)
+        vm.setDraft("bir iki") // typed after the last write
+        vm.screenResumed()
+        assertEquals("bir iki", vm.state.value.draft)
+    }
+
+    @Test
+    fun aSentTextIsInTheStoreBeforeTheSendAndLeavesItWhenTheRowExists() {
+        val vm = vm()
+        vm.setDraft("gönder")
+        vm.send()
+        assertEquals("c1" to "gönder", backend.savedDrafts.first()) // flushed before anything else
+        assertNull(backend.drafts["c1"]) // the send removed it with the row
+        assertEquals("", vm.state.value.draft)
+    }
+
+    @Test
+    fun aFailedSendKeepsTheTextInTheFieldAndTheStoreOfItsOwnConversation() {
+        val vm = vm()
+        backend.failSend = IOException("x")
+        vm.setDraft("kalsın")
+        vm.send()
+        assertEquals("kalsın", vm.state.value.draft)
+        assertEquals("kalsın", backend.drafts["c1"]!!.text)
+        assertNull(backend.drafts[""])
+    }
+
+    @Test
+    fun aSendThatFailsAfterTheScreenWasLeftKeepsTheTextOnceInItsOwnConversation() {
+        val (store, vm) = dying("c1")
+        backend.createGate = null
+        backend.sendGate = kotlinx.coroutines.CompletableDeferred()
+        backend.failSend = IOException("x")
+        vm.setDraft("kaybolmasın")
+        vm.send()
+        store.clear()
+        backend.sendGate!!.complete(Unit)
+        assertEquals("kaybolmasın", backend.drafts["c1"]!!.text) // once, not twice
+        assertNull(backend.drafts[""])
+    }
+
+    @Test
+    fun aNewChatWhoseSendFailedAfterTheCreateKeepsTheTextInTheCreatedConversationNotInAnother() {
+        val (store, vm) = dying(null)
+        backend.sendGate = kotlinx.coroutines.CompletableDeferred()
+        backend.failSend = IOException("x")
+        vm.setDraft("yeni sohbetin metni")
+        vm.send()
+        store.clear()
+        backend.sendGate!!.complete(Unit)
+        assertEquals("yeni sohbetin metni", backend.drafts["new-c"]!!.text)
+        assertNull(backend.drafts[""]) // not in the next new chat
+        assertEquals("", vm(null).state.value.draft)
+    }
+
     @Test
     fun retryIsOfferedOnTheNewestAnswerOnlyAndGoesOutOnce() {
         val vm = vm()
@@ -647,14 +816,23 @@ class ChatViewModelTest {
     }
 
     @Test
-    fun aConversationDeletedElsewhereLeavesWithAMessageAndKeepsWhatWasNotSent() = runTest {
+    fun aDeletionSignalMovesWhatIsTypedToTheNewChatsDraftAndLeaves() = runTest {
         val vm = vm()
         vm.setDraft("yazdığım")
-        backend.rows.value = listOf(backend.message("k1", "user", LocalStatus.SENDING, "gitmedi"))
-        backend.conversations.value = emptyMap() // conversation.deleted
+        backend.drafts[""] = net.sisyphos.app.data.db.DraftEntity("", "gitmedi", true, 0) // moved by the data layer
+        backend.gone.emit(net.sisyphos.app.data.ConversationGone("c1", movedText = true))
         assertEquals(ChatEvent.Deleted(kept = true), vm.effects.first())
-        assertEquals(listOf("gitmedi\n\nyazdığım"), backend.unsent)
+        assertEquals("gitmedi\n\nyazdığım", backend.drafts[""]!!.text)
         assertEquals("", vm.state.value.draft)
+    }
+
+    @Test
+    fun aDeletionSignalOfAnotherConversationIsNotMine() = runTest {
+        val vm = vm()
+        vm.setDraft("kalsın")
+        backend.gone.emit(net.sisyphos.app.data.ConversationGone("c2", movedText = true))
+        assertEquals("kalsın", vm.state.value.draft)
+        assertTrue(backend.drafts.isEmpty())
     }
 
     @Test
@@ -662,7 +840,7 @@ class ChatViewModelTest {
         val vm = vm()
         backend.conversations.value = emptyMap()
         assertEquals(ChatEvent.Deleted(kept = false), vm.effects.first())
-        assertTrue(backend.unsent.isEmpty())
+        assertTrue(backend.drafts.isEmpty())
     }
 
     @Test
@@ -671,7 +849,7 @@ class ChatViewModelTest {
         vm.delete()
         backend.conversations.value = emptyMap()
         assertEquals(ChatEvent.Left, vm.effects.first())
-        assertTrue(backend.unsent.isEmpty())
+        assertTrue(backend.drafts.isEmpty())
     }
 
     @Test

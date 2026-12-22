@@ -28,6 +28,7 @@ class RepositoriesTest {
     private val fakes = Fakes()
     private val keys = ArrayDeque(listOf("KEY1", "KEY2", "KEY3"))
     private val pauses = mutableListOf<Long>()
+    private val deleted = DeletedConversations()
     private lateinit var chat: ChatRepository
     private lateinit var convs: ConversationsRepository
 
@@ -37,12 +38,12 @@ class RepositoriesTest {
         val client = OkHttpClient.Builder().callTimeout(java.time.Duration.ofSeconds(5)).build()
         val api = SisyphosApi(client) { server.url("/") }
         chat = ChatRepository(
-            api, fakes.tx, fakes.conversations, fakes.messages, fakes.runs, fakes.history,
+            api, fakes.tx, fakes.conversations, fakes.messages, fakes.runs, fakes.history, fakes.drafts,
             retryDelaysMs = listOf(10, 20), pause = { pauses += it }, newKey = { keys.removeFirst() },
-            now = { "2026-12-22T10:00:00Z" },
+            now = { "2026-12-22T10:00:00Z" }, deleted = deleted,
         )
         convs = ConversationsRepository(
-            api, fakes.tx, fakes.conversations, fakes.messages, fakes.runs, fakes.journal, fakes.history,
+            api, fakes.tx, fakes.conversations, fakes.messages, fakes.runs, fakes.journal, fakes.history, deleted,
         )
     }
 
@@ -450,5 +451,70 @@ class RepositoriesTest {
         repo.refresh()
         repo.refresh()
         assertEquals(listOf(setOf("a1")), told) // the empty, unsampled list told the notifier nothing
+    }
+
+    // ---- a deletion that overtakes an answer under way ----
+
+    private fun convJson(id: String) = """{"id":"$id","title":"t","created_at":"2026-12-22T10:00:00Z","updated_at":"2026-12-22T10:00:00Z"}"""
+
+    @Test
+    fun aListAnswerAfterTheDeletionDoesNotBringTheConversationBack() = runTest {
+        deleted.mark("c1")
+        server.enqueue(MockResponse().setBody("""{"items":[${convJson("c1")},${convJson("c2")}],"next_cursor":"x"}"""))
+        convs.refresh()
+        assertEquals(setOf("c2"), fakes.conversations.rows.value.keys)
+        server.enqueue(MockResponse().setBody("""{"items":[${convJson("c1")},${convJson("c3")}],"next_cursor":null}"""))
+        convs.loadMore()
+        assertEquals(setOf("c2", "c3"), fakes.conversations.rows.value.keys)
+    }
+
+    @Test
+    fun aReloadAfterTheDeletionDoesNotWriteTheMessagesBack() = runTest {
+        deleted.mark("c1")
+        server.enqueue(
+            MockResponse().setBody(
+                """{"conversation":${convJson("c1")},"messages":[{"id":"m1","role":"user","text":"s","status":"done",""" +
+                    """"created_at":"2026-12-22T09:59:00Z"}],"has_more":false}""",
+            ),
+        )
+        chat.refresh("c1")
+        assertNull(fakes.conversations.get("c1"))
+        assertNull(fakes.messages.get("m1"))
+    }
+
+    @Test
+    fun aPostAcceptedAfterTheDeletionMovesTheTextToTheNewChatInsteadOfBringingTheConversationBack() = runTest {
+        server.enqueue(accepted())
+        fakes.messages.upsert(
+            net.sisyphos.app.data.db.MessageEntity(
+                "K9", "c1", "user", "yolda", LocalStatus.SENDING, null, createdAt = "t", clientMsgId = "K9", external = true,
+            ),
+        )
+        deleted.mark("c1") // conversation.deleted arrived while the POST was on its way
+        chat.resend("K9")
+        assertNull(fakes.messages.get("K9"))
+        assertNull(fakes.messages.get("u1"))
+        assertNull(fakes.runs.get("r1"))
+        assertEquals("yolda", fakes.drafts.get("")!!.text)
+        assertTrue(fakes.drafts.get("")!!.external)
+    }
+
+    @Test
+    fun aSendToAConversationDeletedMeanwhileGoesToTheNewChatsDraftAndEmptiesItsOwn() = runTest {
+        fakes.drafts.upsert(net.sisyphos.app.data.db.DraftEntity("c1", "merhaba", false, 1))
+        deleted.mark("c1")
+        chat.send("c1", "merhaba", draftKey = "c1")
+        assertEquals(0, server.requestCount)
+        assertNull(fakes.drafts.get("c1"))
+        assertEquals("merhaba", fakes.drafts.get("")!!.text)
+    }
+
+    @Test
+    fun sendRemovesTheDraftTogetherWithStoringThePendingRow() = runTest {
+        fakes.drafts.upsert(net.sisyphos.app.data.db.DraftEntity("c1", "selam", false, 1))
+        server.enqueue(error(400, "bad_request")) // refused: the row stays as the only home of the text
+        val id = chat.send("c1", "selam", draftKey = "c1")
+        assertNull(fakes.drafts.get("c1"))
+        assertEquals("selam", fakes.messages.get(id)!!.text)
     }
 }

@@ -52,6 +52,8 @@ data class MessageEntity(
     val tools: Boolean = false,
     /** The text came from another app or was pasted: it counts as untrusted for the tools taint (kept for the retry). */
     val external: Boolean = false,
+    /** The gateway says this message may carry untrusted text (web, an upload, shared or pasted text); not [external]. */
+    val tainted: Boolean = false,
     /** `stop`, `length`, ... from `run.done`; the app says so when the answer was cut at the token limit. */
     @ColumnInfo(name = "finish_reason") val finishReason: String? = null,
 )
@@ -120,4 +122,17 @@ data class HistoryMarkEntity(@PrimaryKey @ColumnInfo(name = "conversation_id") v
 data class QuotaEntity(
     @PrimaryKey @ColumnInfo(name = "proposal_id") val proposalId: String,
     @ColumnInfo(name = "received_at") val receivedAt: Long,
+)
+
+/**
+ * What is typed and not sent yet, one row per conversation; [conversationId] `""` is the new chat that has no
+ * conversation yet. It outlives the screen, the process and a failed send, and goes with the pairing's wipe.
+ */
+@Entity(tableName = "drafts")
+data class DraftEntity(
+    @PrimaryKey @ColumnInfo(name = "conversation_id") val conversationId: String,
+    val text: String,
+    /** The text came from another app or was pasted (the tools taint), kept until the draft is gone. */
+    val external: Boolean,
+    @ColumnInfo(name = "updated_at") val updatedAt: Long,
 )

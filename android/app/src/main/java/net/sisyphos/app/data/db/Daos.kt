@@ -103,7 +103,7 @@ interface MessageDao {
     /** Messages that brought outside text into the conversation: web sources, attachments, a web send. */
     @Query(
         "SELECT COUNT(*) FROM messages WHERE conversation_id = :id " +
-            "AND (sources_json != '[]' OR attachments_json != '[]' OR web = 1 OR external = 1)",
+            "AND (sources_json != '[]' OR attachments_json != '[]' OR web = 1 OR external = 1 OR tainted = 1)",
     )
     suspend fun untrustedIn(id: String): Int
 
@@ -118,6 +118,13 @@ interface MessageDao {
 
     @Query("DELETE FROM messages WHERE conversation_id = :conversationId")
     suspend fun deleteByConversation(conversationId: String)
+
+    /** The outgoing messages of a conversation the server has not accepted, oldest first. */
+    @Query(
+        "SELECT * FROM messages WHERE conversation_id = :conversationId AND status IN ('sending', 'send_failed') " +
+            "ORDER BY created_at ASC, id ASC",
+    )
+    suspend fun unsentIn(conversationId: String): List<MessageEntity>
 
     /** Everything of the conversation except what the server has not accepted yet (those exist only here). */
     @Query(
@@ -264,6 +271,36 @@ interface HistoryDao {
 
     @Query("DELETE FROM history_marks")
     suspend fun clear()
+}
+
+@Dao
+interface DraftDao {
+    @Query("SELECT * FROM drafts WHERE conversation_id = :key")
+    suspend fun get(key: String): DraftEntity?
+
+    @Upsert
+    suspend fun upsert(draft: DraftEntity)
+
+    @Query("DELETE FROM drafts WHERE conversation_id = :key")
+    suspend fun delete(key: String)
+
+    /** Deletes the draft only while it still holds exactly [text] (someone may have typed something else since). */
+    @Query("DELETE FROM drafts WHERE conversation_id = :key AND text = :text")
+    suspend fun deleteIfText(key: String, text: String)
+}
+
+/** Puts [text] after what the draft of [key] holds (a blank line between), `external` if either part was. */
+suspend fun DraftDao.append(key: String, text: String, external: Boolean, now: Long) {
+    if (text.isBlank()) return
+    val old = get(key)
+    upsert(
+        DraftEntity(
+            key,
+            if (old == null || old.text.isBlank()) text else old.text + "\n\n" + text,
+            external || old?.external == true,
+            now,
+        ),
+    )
 }
 
 suspend fun HistoryDao.markComplete(id: String) = insert(HistoryMarkEntity(id))

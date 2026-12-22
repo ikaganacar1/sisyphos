@@ -88,6 +88,9 @@ class PairingSession(
         }.also { closing = it }
     }
 
+    /** A wipe is owed (not run yet, or it failed): the data in Room may belong to an old pairing. */
+    val wipePending: Boolean get() = flag.pending
+
     /** Waits until a [close] in progress has finished. */
     suspend fun awaitIdle() {
         closing?.join()

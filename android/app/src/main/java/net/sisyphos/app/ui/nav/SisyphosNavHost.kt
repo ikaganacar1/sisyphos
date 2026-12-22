@@ -165,6 +165,7 @@ fun SisyphosNavHost(container: AppContainer, debugQr: String?) {
                 RepositoryChatBackend(
                     container.chat, container.conversations, container.models, container.modelsState,
                     container.db, container.toolRegistry, container.toolSettings, container.proposals, container.sessionScope,
+                    container.drafts, container.deletedConversations,
                 )
             }
             val preparer = remember(context) { AttachmentPreparer(context.applicationContext) }

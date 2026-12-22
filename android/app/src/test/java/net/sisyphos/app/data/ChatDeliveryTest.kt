@@ -46,7 +46,7 @@ class ChatDeliveryTest {
 
     private fun chat(inScope: CoroutineScope? = null, keys: ArrayDeque<String> = ArrayDeque(listOf("K1", "K2"))) =
         ChatRepository(
-            api, fakes.tx, fakes.conversations, fakes.messages, fakes.runs, fakes.history,
+            api, fakes.tx, fakes.conversations, fakes.messages, fakes.runs, fakes.history, fakes.drafts,
             retryDelaysMs = listOf(10), pause = {}, newKey = { keys.removeFirst() },
             now = { "2026-12-22T10:00:00.000Z" }, scope = inScope,
         )
