@@ -139,6 +139,12 @@ fun UserBubble(
     }
 }
 
+/** The gateway's answers that the same message would get again. Any other failure is worth another try. */
+internal val FINAL_REFUSALS = setOf(
+    "empty_message", "invalid_request", "too_large", "model_not_found", "upload_not_found", "no_vision_model",
+    "conversation_not_found", "idempotency_conflict",
+)
+
 /** Why a message did not go (the gateway's own Turkish reason when it refused it), and what can be done. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -148,8 +154,7 @@ private fun FailedSend(
     onEdit: (String) -> Unit,
     onDiscard: (String) -> Unit,
 ) {
-    val refused = item.message.errorCode.let { it != null && it != ChatRepository.NETWORK_ERROR &&
-        it != ChatRepository.INTERNAL_ERROR }
+    val refused = item.message.errorCode in FINAL_REFUSALS
     val reason = item.message.errorMessage?.takeIf { it.isNotBlank() }
         ?: stringResource(if (refused) R.string.chat_send_refused else R.string.chat_send_unreachable)
     Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -169,7 +174,8 @@ private fun FailedSend(
             textAlign = TextAlign.End,
         )
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
-            // A refusal comes back the same way, so only a message that failed on the way is offered again.
+            // Only a final refusal comes back the same way; everything else (no network, a busy or restarting
+            // server) can work the next time.
             if (!refused) {
                 OutlinedButton(
                     onClick = { onResend(item.message.id) },

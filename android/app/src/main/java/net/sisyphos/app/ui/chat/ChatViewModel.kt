@@ -347,12 +347,13 @@ class ChatViewModel(
         viewModelScope.launch {
             guarded(ChatError.MODEL) { backend.changeModel(id, name) }
             // Saved (the conversation names it now) or refused (the old one stays): either way the server decides.
-            chosenModel.value = null
+            // A model picked meanwhile stays picked: its own save is still on the way.
+            chosenModel.compareAndSet(name, null)
         }
     }
 
     /** True from the tap on "send" until the conversation exists and the message is stored; blocks a double tap. */
-    private var sending = false
+    @Volatile private var sending = false // cleared on the session's thread, read on the main thread
 
     fun send() {
         val text = draft.value.text.trim()

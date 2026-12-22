@@ -389,7 +389,13 @@ private fun MessageList(
             }
         }
     }
-    val nearStart by remember { derivedStateOf { list.firstVisibleItemIndex <= 2 } }
+    // Near the start, but not on the way to the end: a chat opens at index 0 for one frame before it follows.
+    val nearStart by remember {
+        derivedStateOf {
+            val measured = list.layoutInfo.visibleItemsInfo.isNotEmpty()
+            measured && list.firstVisibleItemIndex <= 2 && (!follow || !list.canScrollForward)
+        }
+    }
     LaunchedEffect(nearStart, state.hasMore) { if (nearStart && state.hasMore) onLoadOlder() }
     // A new newest message: opening the chat, an answer starting, or the owner's own message (which always goes
     // to the end, wherever they were reading).

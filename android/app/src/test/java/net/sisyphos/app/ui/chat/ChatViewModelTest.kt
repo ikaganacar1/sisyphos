@@ -671,6 +671,18 @@ class ChatViewModelTest {
         assertEquals("qwen", vm.state.value.model) // now it is the conversation's own
     }
 
+    @Test
+    fun aSecondModelChoiceSurvivesTheSaveOfTheFirst() = runTest {
+        val vm = vm()
+        val first = kotlinx.coroutines.CompletableDeferred<Unit>()
+        backend.modelGate = first
+        vm.selectModel("qwen")
+        backend.modelGate = kotlinx.coroutines.CompletableDeferred()
+        vm.selectModel("muse-fast")
+        first.complete(Unit) // the first save ends while the second is still on its way
+        assertEquals("muse-fast", vm.state.value.model)
+    }
+
     // ---- tools (Task 10) ----
 
     private fun journalRow(id: String, answer: String, conversation: String = "c1") = JournalEntity(

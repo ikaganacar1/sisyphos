@@ -100,6 +100,10 @@ class EventsClient(
     @Volatile
     private var lastNetworkWake = Long.MIN_VALUE / 2
 
+    /** A network came up while an attempt (or a connection) was running, so possibly on the network before it. */
+    @Volatile
+    private var networkChanged = false
+
     @Volatile
     private var sessionSignals: Channel<Signal>? = null
 
@@ -135,7 +139,9 @@ class EventsClient(
     private fun onNetworkAvailable() {
         val now = clock()
         if (now - lastNetworkWake < networkWakeCooldownMs) return
-        if (retryNow()) lastNetworkWake = now
+        // Not asleep: remember it. The running attempt may be stuck on the old network, and after its failure the
+        // loop would otherwise sleep up to 72 s with a working network.
+        if (retryNow()) lastNetworkWake = now else networkChanged = true
     }
 
     /** Closes the connection and stops reconnecting. A pending [ConnectionState.NeedsPairing] is kept. */
@@ -175,6 +181,7 @@ class EventsClient(
 
     private suspend fun loop() {
         while (true) {
+            networkChanged = false
             val outcome = try {
                 connectOnce()
             } catch (e: CancellationException) {
@@ -201,6 +208,12 @@ class EventsClient(
 
     /** The backoff sleep; a wake-up ([retryNow]) cuts it short and starts the backoff over. */
     private suspend fun sleepBeforeRetry() {
+        val now = clock()
+        if (networkChanged && now - lastNetworkWake >= networkWakeCooldownMs) {
+            lastNetworkWake = now
+            backoff.reset()
+            return
+        }
         val delayMs = backoff.next()
         wake.tryReceive() // a stale wake-up from before this sleep must not end it
         sleeping = true

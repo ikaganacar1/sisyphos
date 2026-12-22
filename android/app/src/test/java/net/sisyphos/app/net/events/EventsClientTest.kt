@@ -466,6 +466,24 @@ class EventsClientTest {
     }
 
     @Test
+    fun aNetworkThatComesUpDuringAnAttemptIsTriedRightAfterItFails() {
+        val watcher = FakeWatcher()
+        val attempts = java.util.concurrent.atomic.AtomicInteger()
+        val stuck = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val client = EventsClient(
+            http, selectorFor(refusing()), FakeSink(last = 0), { 0 }, "0.1.0", scope, slow, network = watcher,
+            networkWakeCooldownMs = 60_000, beforeConnect = { if (attempts.incrementAndGet() == 1) stuck.await() },
+        )
+        client.start()
+        eventually { attempts.get().takeIf { it == 1 } }
+        watcher.callback!!.invoke() // the first attempt still hangs on the old network
+        stuck.complete(Unit)
+        eventually(3000) { attempts.get().takeIf { it == 2 } } // not after the minute of backoff
+        Thread.sleep(300)
+        assertEquals(2, attempts.get()) // and only once
+    }
+
+    @Test
     fun aFlappingNetworkWakesTheLoopOncePerCooldown() {
         val dead = refusing()
         val watcher = FakeWatcher()
