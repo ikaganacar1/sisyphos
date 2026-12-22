@@ -238,7 +238,7 @@ def describe(text, tuned=()):
 def get_config(request: Request):
     try:
         return describe(CONFIG.read_text(), tuned_models(request.app.state.telemetry))
-    except (OSError, YAMLError, ValueError) as exc:
+    except (OSError, YAMLError, ValueError, TypeError) as exc:
         raise HTTPException(503, str(exc)) from exc
 
 
