@@ -14,6 +14,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import net.sisyphos.app.data.ModelInfo
 import net.sisyphos.app.data.db.ConversationEntity
+import net.sisyphos.app.data.db.JournalEntity
 import net.sisyphos.app.data.db.LocalStatus
 import net.sisyphos.app.data.db.MessageEntity
 import net.sisyphos.app.data.db.RunEntity
@@ -22,6 +23,11 @@ import net.sisyphos.app.net.api.ModelState
 import net.sisyphos.app.net.api.RunStage
 import net.sisyphos.app.net.api.SourceDto
 import net.sisyphos.app.net.api.UploadDto
+import net.sisyphos.app.tools.Policy
+import net.sisyphos.app.tools.Risk
+import net.sisyphos.app.tools.ToolRegistry
+import net.sisyphos.app.tools.ToolSpec
+import kotlinx.serialization.json.JsonObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -50,6 +56,24 @@ class FakeChatBackend : ChatBackend {
     var failUpload = false
     var hasMore = false
     var openId: String? = "unset"
+    val sentTools = mutableListOf<Boolean>()
+    val cards = MutableStateFlow<List<JournalEntity>>(emptyList())
+    val toolsOn = MutableStateFlow(false)
+    override val toolRegistry: ToolRegistry = ToolRegistry(
+        listOf(ToolSpec("test.low", 1, Risk.LOW, 77, 78, defaultPolicy = Policy.AUTO) { JsonObject(emptyMap()) }),
+    )
+
+    override fun proposals(conversationId: String): Flow<List<JournalEntity>> =
+        cards.map { l -> l.filter { it.conversationId == conversationId } }
+
+    override fun toolsEnabled(): Flow<Boolean> = toolsOn
+    override fun approveProposal(proposalId: String) {
+        calls += "approve:$proposalId"
+    }
+
+    override fun denyProposal(proposalId: String) {
+        calls += "deny:$proposalId"
+    }
 
     override fun messages(conversationId: String): Flow<List<MessageEntity>> =
         rows.map { l -> l.filter { it.conversationId == conversationId } }
@@ -88,7 +112,9 @@ class FakeChatBackend : ChatBackend {
         model: String?,
         web: Boolean,
         attachments: List<String>,
+        tools: Boolean,
     ): String {
+        sentTools += tools
         calls += "send:$conversationId:$text:$model:$web:${attachments.joinToString(",")}"
         failSend?.let { throw it }
         return "k"
@@ -358,5 +384,107 @@ class ChatViewModelTest {
         vm.delete()
         assertEquals("delete:c1", backend.calls.last())
         assertEquals(ChatEvent.Left, vm.effects.first())
+    }
+
+    // ---- tools (Task 10) ----
+
+    private fun journalRow(id: String, answer: String, conversation: String = "c1") = JournalEntity(
+        proposalId = id, runId = "r1", conversationId = conversation, assistantMessageId = answer,
+        tool = "test.low", argsJson = "{}", risk = "low", reason = "neden", forcedAsk = false, decision = "ask",
+        state = "received", receivedAt = 1, deadlineAt = 2, updatedAt = 1,
+    )
+
+    private fun withToolModel() {
+        backend.models.value = listOf(
+            ModelInfo("muse-fast", tools = true, state = ModelState.READY),
+            ModelInfo("plain", state = ModelState.READY),
+        )
+    }
+
+    @Test
+    fun theToolsToggleIsHiddenWithoutAToolModel() {
+        backend.toolsOn.value = true
+        backend.models.value = listOf(ModelInfo("muse-fast", state = ModelState.READY))
+        assertFalse(vm().state.value.toolsAvailable)
+    }
+
+    @Test
+    fun theToolsToggleIsHiddenWhenNoToolIsEnabled() {
+        withToolModel()
+        backend.toolsOn.value = false
+        assertFalse(vm().state.value.toolsAvailable)
+        backend.toolsOn.value = true
+        assertTrue(vm().state.value.toolsAvailable)
+    }
+
+    @Test
+    fun toolsAreOffOnANewScreen() {
+        withToolModel()
+        backend.toolsOn.value = true
+        val first = vm()
+        first.toggleTools()
+        assertTrue(first.state.value.tools)
+        assertFalse(vm().state.value.tools)
+    }
+
+    @Test
+    fun sendingWithToolsOnPassesTools() {
+        withToolModel()
+        backend.toolsOn.value = true
+        val vm = vm()
+        vm.setDraft("a")
+        vm.send()
+        vm.toggleTools()
+        backend.rows.value = emptyList()
+        vm.setDraft("b")
+        vm.send()
+        assertEquals(listOf(false, true), backend.sentTools)
+    }
+
+    @Test
+    fun toolsStayOffWhenTheModelOrTheSettingsTakeThemAway() {
+        withToolModel()
+        backend.toolsOn.value = true
+        val vm = vm()
+        vm.toggleTools()
+        backend.toolsOn.value = false // the owner switched the last tool off meanwhile
+        vm.setDraft("a")
+        vm.send()
+        assertEquals(listOf(false), backend.sentTools)
+    }
+
+    @Test
+    fun anOpenProposalAppearsUnderItsAnswer() {
+        backend.rows.value = listOf(
+            backend.message("a1", "assistant", "pending", runId = "r1"),
+            backend.message("a2", "assistant", "done", text = "x"),
+        )
+        backend.cards.value = listOf(journalRow("p1", "a1"), journalRow("other", "a1", conversation = "c2"))
+        val items = vm().state.value.items.filterIsInstance<ChatItem.Assistant>()
+        assertEquals(listOf("p1"), items.first { it.message.id == "a1" }.proposals.map { it.proposalId })
+        assertTrue(items.first { it.message.id == "a2" }.proposals.isEmpty())
+        backend.cards.value = emptyList() // the journal row left `received`: the card is gone
+        assertTrue(vm().state.value.items.filterIsInstance<ChatItem.Assistant>().all { it.proposals.isEmpty() })
+    }
+
+    @Test
+    fun aProposalOfAnUnknownAnswerGoesUnderTheLastAnswer() {
+        backend.rows.value = listOf(
+            backend.message("a1", "assistant", "done", text = "x"),
+            backend.message("a2", "assistant", "pending", runId = "r1"),
+        )
+        backend.cards.value = listOf(journalRow("p1", "missing"))
+        val items = vm().state.value.items.filterIsInstance<ChatItem.Assistant>()
+        assertTrue(items.first { it.message.id == "a1" }.proposals.isEmpty())
+        assertEquals(listOf("p1"), items.first { it.message.id == "a2" }.proposals.map { it.proposalId })
+    }
+
+    @Test
+    fun approveAndDenyReachTheBackend() {
+        val vm = vm()
+        vm.approve("p1")
+        vm.deny("p2")
+        val calls = backend.calls.filter { it.startsWith("approve") || it.startsWith("deny") }
+        assertEquals(listOf("approve:p1", "deny:p2"), calls)
     }
 }

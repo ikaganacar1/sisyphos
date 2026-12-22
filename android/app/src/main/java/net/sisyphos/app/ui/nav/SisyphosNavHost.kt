@@ -58,6 +58,8 @@ import net.sisyphos.app.ui.conversations.RepositoryConversationsBackend
 import net.sisyphos.app.ui.models.ModelsTab
 import net.sisyphos.app.ui.server.ServerTab
 import net.sisyphos.app.ui.settings.SettingsTab
+import net.sisyphos.app.ui.tools.ToolsScreen
+import net.sisyphos.app.ui.tools.ToolsViewModel
 
 private data class Tab(val route: String, val labelRes: Int, val icon: ImageVector)
 
@@ -133,7 +135,19 @@ fun SisyphosNavHost(container: AppContainer, debugQr: String?) {
                 nav.navigate(Routes.PAIRING) { popUpTo(Routes.REPAIR) { inclusive = true } }
             }
         }
-        composable(Routes.MAIN) { MainScaffold(container, onOpenChat = { nav.navigate(Routes.chat(it)) }) }
+        composable(Routes.MAIN) {
+            MainScaffold(
+                container,
+                onOpenChat = { nav.navigate(Routes.chat(it)) },
+                onOpenTools = { nav.navigate(Routes.TOOLS) },
+            )
+        }
+        composable(Routes.TOOLS) {
+            val vm: ToolsViewModel = viewModel(
+                factory = ToolsViewModel.Factory(container.toolRegistry, container.toolSettings, container.db.journal()),
+            )
+            ToolsScreen(vm) { nav.popBackStack() }
+        }
         composable(
             Routes.CHAT,
             arguments = listOf(navArgument("id") { type = NavType.StringType }),
@@ -143,7 +157,7 @@ fun SisyphosNavHost(container: AppContainer, debugQr: String?) {
             val backend = remember(container) {
                 RepositoryChatBackend(
                     container.chat, container.conversations, container.models, container.modelsState,
-                    container.db,
+                    container.db, container.toolRegistry, container.toolSettings, container.proposals,
                 )
             }
             val preparer = remember(context) { AttachmentPreparer(context.applicationContext) }
@@ -167,7 +181,11 @@ fun SisyphosNavHost(container: AppContainer, debugQr: String?) {
 }
 
 @Composable
-private fun MainScaffold(container: AppContainer, onOpenChat: (String?) -> Unit) {
+private fun MainScaffold(
+    container: AppContainer,
+    onOpenChat: (String?) -> Unit,
+    onOpenTools: () -> Unit,
+) {
     val tabNav = rememberNavController()
     AskNotificationPermissionOnce(container)
     Scaffold(
@@ -188,7 +206,7 @@ private fun MainScaffold(container: AppContainer, onOpenChat: (String?) -> Unit)
             }
             composable(Routes.MODELS) { ModelsTab(container) }
             composable(Routes.SERVER) { ServerTab(container) }
-            composable(Routes.SETTINGS) { SettingsTab(container) }
+            composable(Routes.SETTINGS) { SettingsTab(container, onOpenTools) }
         }
     }
 }

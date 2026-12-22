@@ -37,6 +37,16 @@ class ServiceAndNotifierTest {
         override fun cancelAlert(alertId: String) {
             cancelled += alertId
         }
+
+        val toolRequests = mutableListOf<Pair<String, String>>()
+        val toolCancelled = mutableListOf<String>()
+        override fun toolRequest(proposalId: String, conversationId: String) {
+            toolRequests += proposalId to conversationId
+        }
+
+        override fun cancelTool(proposalId: String) {
+            toolCancelled += proposalId
+        }
     }
 
     private fun notifier(
@@ -78,5 +88,15 @@ class ServiceAndNotifierTest {
         assertEquals(1, poster.alerts.size)
         notifier(poster, alerts = false).onAlertResolved("a1")
         assertEquals(listOf("a1"), poster.cancelled)
+    }
+
+    @Test
+    fun theToolNotifierPostsAndCancels() {
+        val poster = FakePoster()
+        val notifier = AppToolNotifier(poster)
+        notifier.show("p1", "c1")
+        notifier.cancel("p1")
+        assertEquals(listOf("p1" to "c1"), poster.toolRequests)
+        assertEquals(listOf("p1"), poster.toolCancelled)
     }
 }

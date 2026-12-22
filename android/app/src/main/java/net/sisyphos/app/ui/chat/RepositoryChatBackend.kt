@@ -10,10 +10,14 @@ import net.sisyphos.app.data.ModelInfo
 import net.sisyphos.app.data.ModelsRepository
 import net.sisyphos.app.data.ModelsState
 import net.sisyphos.app.data.db.ConversationEntity
+import net.sisyphos.app.data.db.JournalEntity
 import net.sisyphos.app.data.db.MessageEntity
 import net.sisyphos.app.data.db.RunEntity
 import net.sisyphos.app.data.db.SisyphosDb
 import net.sisyphos.app.net.api.UploadDto
+import net.sisyphos.app.tools.ProposalCoordinator
+import net.sisyphos.app.tools.ToolRegistry
+import net.sisyphos.app.tools.ToolSettings
 import kotlinx.coroutines.flow.distinctUntilChanged
 
 /** [ChatBackend] over the real repositories and Room. */
@@ -23,6 +27,9 @@ class RepositoryChatBackend(
     private val modelsRepository: ModelsRepository,
     private val modelsState: ModelsState,
     private val db: SisyphosDb,
+    override val toolRegistry: ToolRegistry,
+    private val toolSettings: ToolSettings,
+    private val coordinator: ProposalCoordinator,
 ) : ChatBackend {
     override fun messages(conversationId: String): Flow<List<MessageEntity>> = chat.observe(conversationId)
 
@@ -46,7 +53,8 @@ class RepositoryChatBackend(
         model: String?,
         web: Boolean,
         attachments: List<String>,
-    ) = chat.send(conversationId, text, model, web, attachments)
+        tools: Boolean,
+    ) = chat.send(conversationId, text, model, web, attachments, tools)
 
     override suspend fun resend(pendingId: String) = chat.resend(pendingId)
     override suspend fun retry(assistantMessageId: String) = chat.retry(assistantMessageId)
@@ -59,6 +67,15 @@ class RepositoryChatBackend(
 
     override suspend fun rename(conversationId: String, title: String) = conversations.rename(conversationId, title)
     override suspend fun delete(conversationId: String) = conversations.delete(conversationId)
+    override fun proposals(conversationId: String): Flow<List<JournalEntity>> =
+        db.journal().openCards().map { rows -> rows.filter { it.conversationId == conversationId } }
+
+    override fun toolsEnabled(): Flow<Boolean> =
+        toolSettings.all.map { all -> all.values.any { it.enabled } }.distinctUntilChanged()
+
+    override fun approveProposal(proposalId: String) = coordinator.approve(proposalId)
+    override fun denyProposal(proposalId: String) = coordinator.deny(proposalId)
+
     override fun setOpen(conversationId: String?) {
         chat.openConversationId = conversationId
     }

@@ -104,7 +104,7 @@ private class SettingsVmFactory(private val container: AppContainer) : ViewModel
 
 /** The "Ayarlar" tab (mockup 6). */
 @Composable
-fun SettingsTab(container: AppContainer) {
+fun SettingsTab(container: AppContainer, onOpenTools: () -> Unit) {
     val vm: SettingsViewModel = viewModel(factory = remember(container) { SettingsVmFactory(container) })
     val ui by vm.state.collectAsState()
     val context = LocalContext.current
@@ -141,6 +141,7 @@ fun SettingsTab(container: AppContainer) {
         onAnswers = vm::onAnswerNotifications,
         onBatteryExempt = { context.startActivity(BatteryOptimization.requestIntent(context)) },
         onLocalNetwork = { localNetworkLauncher.launch(LOCAL_NETWORK_PERMISSION) },
+        onTools = onOpenTools,
         onUnpair = vm::requestUnpair,
         onConfirmUnpair = vm::confirmUnpair,
         onDismissUnpair = vm::dismissUnpair,
@@ -163,6 +164,7 @@ internal fun SettingsContent(
     onAnswers: (Boolean) -> Unit,
     onBatteryExempt: () -> Unit,
     onLocalNetwork: () -> Unit,
+    onTools: () -> Unit,
     onUnpair: () -> Unit,
     onConfirmUnpair: () -> Unit,
     onDismissUnpair: () -> Unit,
@@ -179,6 +181,16 @@ internal fun SettingsContent(
         SectionLabel(stringResource(R.string.settings_endpoints))
         InfoCard {
             ui.endpoints.forEach { EndpointLine(it) }
+        }
+
+        SectionLabel(stringResource(R.string.tools_title))
+        InfoCard {
+            ActionRow(
+                title = stringResource(R.string.tools_title),
+                description = stringResource(R.string.tools_settings_summary),
+                actionLabel = stringResource(R.string.tools_open),
+                onAction = onTools,
+            )
         }
 
         SectionLabel(stringResource(R.string.settings_background))

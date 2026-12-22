@@ -21,6 +21,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import net.sisyphos.app.data.ModelInfo
 import net.sisyphos.app.data.db.ConversationEntity
+import net.sisyphos.app.data.db.JournalEntity
 import net.sisyphos.app.data.db.LocalStatus
 import net.sisyphos.app.data.db.MessageEntity
 import net.sisyphos.app.data.db.RunEntity
@@ -31,6 +32,7 @@ import net.sisyphos.app.net.api.ModelState
 import net.sisyphos.app.net.api.RunStage
 import net.sisyphos.app.net.api.SourceDto
 import net.sisyphos.app.net.api.UploadDto
+import net.sisyphos.app.tools.ToolRegistry
 
 /** What the chat screen needs from the data layer; the app wires the repositories, tests a fake. */
 interface ChatBackend {
@@ -44,7 +46,7 @@ interface ChatBackend {
     suspend fun refreshModels()
     suspend fun create(model: String?): String
     suspend fun send(conversationId: String, text: String, model: String?, web: Boolean,
-        attachments: List<String>): String
+        attachments: List<String>, tools: Boolean): String
     suspend fun resend(pendingId: String)
     suspend fun retry(assistantMessageId: String): String?
     suspend fun cancel(runId: String)
@@ -53,6 +55,17 @@ interface ChatBackend {
     suspend fun rename(conversationId: String, title: String)
     suspend fun delete(conversationId: String)
     fun setOpen(conversationId: String?)
+
+    /** The phone's tool registry: titles and risk classes of the cards. */
+    val toolRegistry: ToolRegistry
+
+    /** The open approval cards of this conversation (journal rows still waiting for the owner). */
+    fun proposals(conversationId: String): Flow<List<JournalEntity>>
+
+    /** True while at least one tool is switched on in the Araçlar screen. */
+    fun toolsEnabled(): Flow<Boolean>
+    fun approveProposal(proposalId: String)
+    fun denyProposal(proposalId: String)
 }
 
 /** A picked file after the app has read (and, for photos, downscaled) it. */
@@ -81,6 +94,8 @@ sealed interface ChatItem {
         val cancelled: Boolean,
         /** The answer was cut at the token limit (`finish_reason == "length"`). */
         val truncated: Boolean,
+        /** Open approval cards of this answer's run (the card goes away when the journal row leaves `received`). */
+        val proposals: List<ProposalCard> = emptyList(),
     ) : ChatItem {
         override val key: String get() = message.id
     }
@@ -95,6 +110,9 @@ data class ChatUiState(
     val modelState: ModelState? = null,
     val models: List<ModelInfo> = emptyList(),
     val web: Boolean = false,
+    /** The "Araçlar" toggle; only ever true for a model with tools while at least one tool is on. */
+    val tools: Boolean = false,
+    val toolsAvailable: Boolean = false,
     val draft: String = "",
     /** Bumped only when the ViewModel itself replaces the draft (send, restore, share), never by typing. */
     val draftVersion: Int = 0,
@@ -131,6 +149,7 @@ class ChatViewModel(
     /** A change the composer did not make itself: the field has to show it. */
     private fun replaceDraft(transform: (String) -> String) = draft.update { Draft(transform(it.text), it.version + 1) }
     private val web = MutableStateFlow(false)
+    private val tools = MutableStateFlow(false)
     private val attachments = MutableStateFlow<List<AttachmentUi>>(emptyList())
     private val chosenModel = MutableStateFlow<String?>(null)
     private val hasMore = MutableStateFlow(false)
@@ -154,14 +173,22 @@ class ChatViewModel(
         .distinctUntilChanged()
         .flatMapLatest { id -> if (id == null) flowOf(null) else backend.run(id) }
 
+    private val cards = conversationId.flatMapLatest { id ->
+        if (id == null) flowOf(emptyList()) else backend.proposals(id)
+    }
+
     private val remote = combine(
         messages, conversation, liveRun, backend.models, backend.defaultTextModel,
     ) { list, conv, run, models, default -> Remote(list, conv, run, models, default) }
 
+    private val toolState = combine(tools, backend.toolsEnabled(), cards) { on, enabled, rows ->
+        ToolState(on, enabled, rows)
+    }
+
     val state: StateFlow<ChatUiState> = combine(
-        remote, draft, web, attachments, combine(chosenModel, hasMore) { m, h -> m to h },
-    ) { r, text, webOn, files, (picked, more) ->
-        build(r, text, webOn, files, picked, more)
+        remote, draft, web, attachments, combine(chosenModel, hasMore, toolState) { m, h, t -> Triple(m, h, t) },
+    ) { r, text, webOn, files, (picked, more, toolsNow) ->
+        build(r, text, webOn, files, picked, more, toolsNow)
     }.stateIn(viewModelScope, SharingStarted.Eagerly, ChatUiState(conversationId = initialConversationId))
 
     init {
@@ -194,6 +221,14 @@ class ChatViewModel(
 
     fun toggleWeb() = web.update { !it }
 
+    fun toggleTools() = tools.update { !it }
+
+    /** "İzin ver" on a card. */
+    fun approve(proposalId: String) = backend.approveProposal(proposalId)
+
+    /** "Reddet" on a card. */
+    fun deny(proposalId: String) = backend.denyProposal(proposalId)
+
     fun selectModel(name: String) {
         val id = conversationId.value
         chosenModel.value = name
@@ -211,6 +246,7 @@ class ChatViewModel(
         val sentAttachments = attachments.value
         val files = sentAttachments.mapNotNull { it.uploadId }
         val webOn = web.value
+        val toolsOn = tools.value && state.value.toolsAvailable
         val model = state.value.model
         // Cleared before the (slow) create, otherwise a second tap would create a second conversation.
         sending = true
@@ -231,7 +267,7 @@ class ChatViewModel(
                     events.send(ChatEvent.Error(ChatError.CREATE))
                     return@launch
                 }
-                guarded(ChatError.SEND) { backend.send(id, text, model, webOn, files) }
+                guarded(ChatError.SEND) { backend.send(id, text, model, webOn, files, toolsOn) }
             } finally {
                 sending = false
             }
@@ -351,6 +387,8 @@ class ChatViewModel(
         val defaultModel: String?,
     )
 
+    private class ToolState(val on: Boolean, val enabled: Boolean, val rows: List<JournalEntity>)
+
     private fun build(
         r: Remote,
         text: Draft,
@@ -358,10 +396,14 @@ class ChatViewModel(
         files: List<AttachmentUi>,
         picked: String?,
         more: Boolean,
+        toolsNow: ToolState,
     ): ChatUiState {
         val model = r.conversation?.model ?: picked ?: r.defaultModel
         val info = r.models.firstOrNull { it.name == model }
-        val items = r.messages.filter { it.role == "user" || it.role == "assistant" }.map { toItem(it, r, info) }
+        val items = withCards(
+            r.messages.filter { it.role == "user" || it.role == "assistant" }.map { toItem(it, r, info) },
+            toolsNow.rows.map { it.toCard(backend.toolRegistry) },
+        )
         val live = items.filterIsInstance<ChatItem.Assistant>().lastOrNull { it.live != null }
         val sending = items.any { it is ChatItem.User && it.delivery == UserDelivery.SENDING }
         val busy = live != null || sending
@@ -372,6 +414,8 @@ class ChatViewModel(
             modelState = info?.state,
             models = r.models,
             web = webOn,
+            tools = toolsNow.on,
+            toolsAvailable = info?.tools == true && toolsNow.enabled,
             draft = text.text,
             draftVersion = text.version,
             attachments = files,
@@ -381,6 +425,18 @@ class ChatViewModel(
             hasMore = more,
             canSend = text.text.isNotBlank() && !busy && files.none { it.uploading },
         )
+    }
+
+    /** A card goes under its own answer; one whose answer is not in the list goes under the last answer. */
+    private fun withCards(items: List<ChatItem>, cards: List<ProposalCard>): List<ChatItem> {
+        if (cards.isEmpty()) return items
+        val ids = items.filterIsInstance<ChatItem.Assistant>().map { it.message.id }
+        val last = ids.lastOrNull() ?: return items
+        val owner = cards.associate { it.proposalId to (it.assistantMessageId.takeIf { id -> id in ids } ?: last) }
+        return items.map { item ->
+            if (item !is ChatItem.Assistant) return@map item
+            item.copy(proposals = cards.filter { owner[it.proposalId] == item.message.id })
+        }
     }
 
     private fun toItem(m: MessageEntity, r: Remote, info: ModelInfo?): ChatItem {
