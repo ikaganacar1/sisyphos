@@ -2,12 +2,18 @@
 # Set verified: true only after a real photo test on this server (spec §6, §15.2).
 default_text: muse-fast
 default_vision: qwen3.8-27b
+# `tools: true` lets /api/v1 runs offer phone tools to the model; set `tools_verified` only after a live
+# tool-call test (P4 spec §8.1).
 # quick: extra request keys for short helper calls (the web query rewrite), so a thinking model answers at once.
 models:
   muse-fast:
+    tools: true
+    tools_verified: true
     quick:
       chat_template_kwargs: {reasoning_effort: low}
   qwen3.8-27b:
+    tools: true
+    tools_verified: true
     vision: true
     verified: true
     quick:

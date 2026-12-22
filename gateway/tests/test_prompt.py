@@ -3,7 +3,7 @@ from datetime import date
 import pytest
 
 from sisyphos_gateway.errors import ApiError
-from sisyphos_gateway.prompt import Attachment, Source, build_messages
+from sisyphos_gateway.prompt import TOOLS_RULE, Attachment, Source, build_messages
 
 
 def test_keeps_newest_history_within_budget():
@@ -87,3 +87,11 @@ def test_snippet_sources_are_marked():
     last = build_messages([], "q", sources=[snippet, full])[-1]["content"]
     assert '<kaynak n="1" baslik="t" url="u" okuma="özet">' in last
     assert '<kaynak n="2" baslik="t\'" url="u2">' in last
+
+
+def test_tools_rule_is_added_only_with_tools():
+    with_tools = build_messages([], "Pilim kaç?", tools=True, today=date(2026, 12, 22))
+    assert with_tools[0]["content"].endswith(TOOLS_RULE)
+    assert build_messages([], "Pilim kaç?", today=date(2026, 12, 22)) == build_messages(
+        [], "Pilim kaç?", tools=False, today=date(2026, 12, 22))
+    assert TOOLS_RULE not in build_messages([], "x", today=date(2026, 12, 22))[0]["content"]

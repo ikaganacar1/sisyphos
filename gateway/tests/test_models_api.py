@@ -295,3 +295,17 @@ def test_load_503_with_a_loading_model_is_followed_until_ready(client, device, f
     assert model_states(ctx) == ["loading", "ready"]
     stages = [e["data"]["stage"] for e in ctx.store.events_after(0) if e["type"] == "model.loading"]
     assert stages == ["KV belleği"]  # one loading watcher, not two
+
+
+def test_models_report_the_tools_capability(settings, fake):
+    settings.capabilities_file.write_text(
+        "default_text: muse-fast\ndefault_vision: qwen3.8-27b\nmodels:\n  muse-fast:\n    tools: true\n"
+        "    tools_verified: true\n  qwen3.8-27b:\n    vision: true\n    verified: true\n")
+    app = create_app(settings, upstream_transport=httpx.ASGITransport(app=fake.app), background=False)
+    cert = make_cert("tools-phone")
+    with TestClient(app) as test_client:
+        test_client.app.state.ctx.store.add_device("tools-phone", cert["sha256"], cert["serial"])
+        items = {m["name"]: m for m in test_client.get("/api/v1/models", headers=auth_headers(cert)).json()["items"]}
+    assert items["muse-fast"]["capabilities"]["tools"] is True and items["muse-fast"]["tools_verified"] is True
+    assert items["qwen3.8-27b"]["capabilities"]["tools"] is False
+    assert items["qwen3.8-27b"]["tools_verified"] is False

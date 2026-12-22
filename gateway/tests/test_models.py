@@ -44,7 +44,7 @@ async def test_list_hides_embeddings_and_marks_vision(catalog, fake):
     items = {item["name"]: item for item in await catalog.list()}
     assert set(items) == {"muse-fast", "qwen3.8-27b"}
     assert items["muse-fast"]["tuning_active"] is True and items["muse-fast"]["state"] == "ready"
-    assert items["qwen3.8-27b"]["capabilities"] == {"text": True, "vision": True}
+    assert items["qwen3.8-27b"]["capabilities"] == {"text": True, "vision": True, "tools": False}
     assert items["qwen3.8-27b"]["verified"] is False
     assert items["qwen3.8-27b"]["loading"] == {"stage": "Ağırlıklar okunuyor", "elapsed_s": 5}
 
