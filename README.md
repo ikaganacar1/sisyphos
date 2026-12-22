@@ -75,13 +75,13 @@ Eşleştirme akışı (QR'ı okutma, anahtar özetini terminalde onaylama) [andr
 | Takım | Komut | Not |
 |---|---|---|
 | Gateway | `cd gateway && python -m pytest -q -p no:cacheprovider` | `gateway/.venv` içinde çalıştırın. Edge testleri geçici bir nginx başlatır (nginx yoksa atlanır). Kurulum betikleri sahte komutlarla sınanır, root gerekmez. |
-| Panel | `cd admin && python -m pytest -q tests` | |
+| Panel | `python -m pytest -q -p no:cacheprovider admin/tests` | depo kökünden; `admin/requirements.txt` paketleri ve `pytest` olan bir Python ortamı gerekir; sahte bir llama-swap kullanır |
 | Android | `cd android && ./gradlew testDebugUnitTest assembleDebug` | JDK ve Android SDK 36 gerekir. |
 | Panel: yükleme ayrıştırıcısı | `python3 test_loading.py` | `admin/tests/data/agent-live.log` kaydını okur. |
 | Panel: bağlantı yükü | `bash run_connections.sh` | Panelin geçici bir kopyasını `18435` portunda açar ve 100 canlı akış dener. Her dizinden çalışır. |
 | Canlı doğrulamalar | `verify_vllm.py`, `verify_router.py`, `smoke_11435.py` | Gerçek modelleri yükler; yalnızca kurulum sırasında veya bilerek çalıştırın. |
 
-`.github/workflows/tests.yml` her push ve pull request'te gateway testlerini (Python 3.12) ve Android birim testlerini, ardından `assembleDebug` derlemesini çalıştırır.
+`.github/workflows/tests.yml` her push ve pull request'te gateway ve panel testlerini (Python 3.12) ve Android birim testlerini, ardından `assembleDebug` derlemesini çalıştırır.
 
 ## Panelde sohbet ve geçmiş
 
@@ -110,7 +110,7 @@ sudo ./install.sh "$PWD/verified-vllm.json"
 
 Kurucu GitHub Linux amd64 varlığının SHA-256 değerini denetler, eski dosyaları `/var/backups/llama-swap/` altına yedekler ve yeni YAML'ı llama-swap ikilisiyle doğrular. Canlı geçişte önceki model kataloğunu, Qwen reasoning yanıtını, embedding modeline otomatik takası, unload sonrası GPU taban değerine dönüşü ve panel erişimini kontrol eder. Geçiş denetimi başarısız olursa önceki servisi geri başlatır. Kurulum dosyaları teşhis için diskte kalır.
 
-Yönetim paneline Tailscale, sunucunun loopback adresi ve serviste `LLAMA_ADMIN_LAN_NETWORKS` ile belirtilen yerel ağlar üzerinden doğrudan erişilir. Yerel ağ adresi `http://10.10.10.10:11435/`, Tailscale adresi `http://<TAILSCALE_ADRESİ>:11435/`. `/v1/` API yolları yerel ağ ve Tailscale üzerinden parolasız çalışır. Panel değişikliklerinden önceki yapılandırmalar `/etc/llama-swap/backups/` içinde tutulur. Panel ve servis başlangıç betikleri `/opt/llama-swap-admin`, `/etc/llama-swap/config.yaml`, `/usr/local/bin/llama-swap`, `/etc/systemd/system/llama-swap.service`, `/etc/systemd/system/llama-swap-admin.service` ve `/etc/polkit-1/rules.d/49-llama-swap-admin.rules` yollarını kullanır.
+Yönetim paneline Tailscale, sunucunun loopback adresi ve serviste `LLAMA_ADMIN_LAN_NETWORKS` ile belirtilen yerel ağlar üzerinden doğrudan erişilir. Yerel ağ adresi `http://10.10.10.10:11435/`, Tailscale adresi `http://<TAILSCALE_ADRESİ>:11435/`. `/v1/` API yolları yerel ağ ve Tailscale üzerinden parolasız çalışır. Başka bir sitenin tarayıcıdan yaptığı istekler (yabancı `Origin`) reddedilir; tarayıcıda çalışan başka bir arayüz kullanacaksanız adresini servis dosyasında `LLAMA_ADMIN_ALLOWED_ORIGINS` ile (virgülle ayırarak) tanıtın. `Origin` göndermeyen istemciler (betikler, SDK'lar) etkilenmez. Panel değişikliklerinden önceki yapılandırmalar `/etc/llama-swap/backups/` içinde tutulur. Panel ve servis başlangıç betikleri `/opt/llama-swap-admin`, `/etc/llama-swap/config.yaml`, `/usr/local/bin/llama-swap`, `/etc/systemd/system/llama-swap.service`, `/etc/systemd/system/llama-swap-admin.service` ve `/etc/polkit-1/rules.d/49-llama-swap-admin.rules` yollarını kullanır.
 
 ## Yönetim paneli
 
