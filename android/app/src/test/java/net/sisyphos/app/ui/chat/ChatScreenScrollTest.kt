@@ -159,4 +159,44 @@ class ChatScreenScrollTest {
         rule.waitForIdle()
         assertTrue("the new message is on screen", onScreen("Benim yeni mesajım"))
     }
+
+    @Test
+    fun aTouchAtTheEndWhileTextArrivesDoesNotEndFollowingNorTheCollector() {
+        val grow = streaming(60)
+        rule.setContent { SisyphosTheme { ChatScreen(vm(), connection) {} } }
+        rule.waitUntil(5_000) { yOf("Paragraf-60 ") != null }
+        rule.waitForIdle()
+        // the finger goes down at the bottom and tries to push further (nothing to scroll), text arrives, finger up
+        list().performTouchInput { down(Offset(300f, 600f)); moveBy(Offset(0f, -30f)) }
+        grow("\n\nParagraf-61 burada okunacak bir metin var.")
+        rule.waitForIdle()
+        list().performTouchInput { up() }
+        rule.waitForIdle()
+        for (i in 62..80) {
+            grow("\n\nParagraf-$i burada okunacak bir metin var.")
+            rule.waitUntil(5_000) { yOf("Paragraf-$i ") != null }
+            rule.waitForIdle()
+            assertTrue("Paragraf-$i is on screen after a touch at the end", onScreen("Paragraf-$i "))
+        }
+    }
+
+    @Test
+    fun aFailedMessageOfTheOwnerAtTheEndDoesNotThrowARestoredReaderToTheEnd() {
+        backend.rows.value = (1..30).map {
+            backend.message("m%02d".format(it), if (it % 2 == 1) "user" else "assistant", "done",
+                "Mesaj-$it " + "uzun metin ".repeat(20), runId = "r$it")
+                .copy(createdAt = "2026-12-22T10:00:%02dZ".format(it))
+        } + backend.message("k99", "user", LocalStatus.SEND_FAILED, "gitmeyen mesaj").copy(
+            createdAt = "2026-12-22T10:05:00Z", errorCode = "network")
+        val tester = StateRestorationTester(rule)
+        tester.setContent { SisyphosTheme { ChatScreen(vm(), connection) {} } }
+        rule.waitForIdle()
+        dragDown(3_000)
+        rule.waitForIdle()
+        val before = visible()
+        assertTrue(before.toString(), "Mesaj-30" !in before)
+        tester.emulateSavedInstanceStateRestore()
+        rule.waitForIdle()
+        assertTrue("restored at the end instead of where the reader was: ${visible()}", "Mesaj-30" !in visible())
+    }
 }

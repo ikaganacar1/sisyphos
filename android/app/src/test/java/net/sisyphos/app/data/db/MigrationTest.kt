@@ -87,7 +87,9 @@ class MigrationTest {
         assertEquals("sending", k1.status)
         assertEquals(true, k1.web)
         assertEquals(toolsOnK1, k1.tools)
-        assertEquals(false, k1.external) // the new column is off for what was written before
+        assertEquals(false, k1.external) // the new columns are off for what was written before
+        assertEquals(false, k1.tainted)
+        assertNull(drafts().get(""))
         assertEquals("[\"up1\"]", k1.attachmentsJson)
         assertEquals("network", unsent[1].errorCode)
         assertNotNull(conversations().get("c1"))

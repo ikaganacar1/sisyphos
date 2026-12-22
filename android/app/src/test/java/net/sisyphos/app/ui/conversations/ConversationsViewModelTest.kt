@@ -36,6 +36,7 @@ private class FakeConversationsBackend : ConversationsBackend {
         if (refreshFails) throw IOException("offline")
     }
 
+    override val nextCursor: Flow<String?> = MutableStateFlow(null)
     var loadMoreGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
 
     override suspend fun loadMore() {

@@ -58,6 +58,7 @@ fun MessageDto.toEntity(conversationId: String, existing: MessageEntity?): Messa
         web = existing?.web ?: false,
         tools = existing?.tools ?: false,
         external = existing?.external ?: false,
+        tainted = tainted || existing?.tainted == true,
         finishReason = existing?.finishReason,
     )
 }

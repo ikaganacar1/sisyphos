@@ -203,6 +203,9 @@ class DaoSqlTest {
         val dao = db.messages()
         dao.upsert(message("1"))
         assertEquals(0, dao.untrustedIn("c1"))
+        dao.upsert(message("t").copy(tainted = true))
+        assertEquals(1, dao.untrustedIn("c1"))
+        dao.delete("t")
         dao.upsert(message("2", external = true))
         assertEquals(1, dao.untrustedIn("c1"))
         dao.upsert(message("3", web = true))
@@ -247,6 +250,40 @@ class DaoSqlTest {
         db.journal().insertIgnore(journal("p1"))
         assertEquals(listOf("p1"), db.journal().proposalIdsIn("c1"))
         assertEquals(emptyList<String>(), db.journal().proposalIdsIn("c2"))
+    }
+
+    @Test
+    fun draftsKeepOneRowPerKeyAndAppendWithABlankLine() = runBlocking {
+        val dao = db.drafts()
+        assertNull(dao.get(""))
+        dao.upsert(DraftEntity("", "ilk", false, 1))
+        dao.upsert(DraftEntity("", "ikinci", true, 2)) // the same key: replaced
+        assertEquals("ikinci", dao.get("")!!.text)
+        dao.append("", "üçüncü", false, 3)
+        assertEquals("ikinci\n\nüçüncü", dao.get("")!!.text)
+        assertTrue(dao.get("")!!.external) // once external, always until the draft is gone
+        dao.append("c1", "yeni", false, 4)
+        assertEquals("yeni", dao.get("c1")!!.text)
+        dao.deleteIfText("c1", "başka") // someone typed something else since: stays
+        assertEquals("yeni", dao.get("c1")!!.text)
+        dao.deleteIfText("c1", "yeni")
+        assertNull(dao.get("c1"))
+        dao.delete("")
+        assertNull(dao.get(""))
+    }
+
+    @Test
+    fun unsentIsOldestFirst() = runBlocking {
+        val dao = db.messages()
+        dao.upsertAll(
+            listOf(
+                message("b", status = "send_failed", createdAt = "2026-12-22T10:00:02.000Z"),
+                message("a", status = "sending", createdAt = "2026-12-22T10:00:01.000Z"),
+                message("x", status = "done"),
+                message("o", conversation = "c2", status = "sending"),
+            ),
+        )
+        assertEquals(listOf("a", "b"), dao.unsentIn("c1").map { it.id })
     }
 
     // ---- conversations, runs, sync, history ----

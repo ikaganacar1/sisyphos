@@ -5,7 +5,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicLong
 import net.sisyphos.app.data.db.ConversationDao
+import net.sisyphos.app.data.db.DraftDao
 import net.sisyphos.app.data.db.HistoryDao
+import net.sisyphos.app.data.db.append
 import net.sisyphos.app.data.db.MessageDao
 import net.sisyphos.app.data.db.MessageEntity
 import net.sisyphos.app.data.db.RunDao
@@ -56,6 +58,8 @@ class RoomEventSink(
     private val sync: SyncDao,
     private val conversations: ConversationDao,
     private val history: HistoryDao,
+    private val drafts: DraftDao,
+    private val deleted: DeletedConversations,
     private val refresher: RestRefresher,
     private val models: ModelsState,
     private val alerts: AlertsState,
@@ -174,17 +178,34 @@ class RoomEventSink(
     }
 
     /**
-     * Another device deleted the conversation: drop it here too, with its runs, journal rows and history mark. What
-     * the server has not accepted yet (`sending`, `send_failed`) exists only on this phone, so those messages stay
-     * and so does the conversation row that holds them.
+     * Another device deleted the conversation: drop it here too, with its messages, runs, journal rows and history
+     * mark. Text that has not reached the server (`sending`, `send_failed`) and what was typed in its draft exist
+     * only on this phone, so it moves to the draft of the new chat (after what is there, `external` as it was) and
+     * the row goes: nothing typed is lost and no half-dead conversation remains. The id is remembered first, so a
+     * POST answer or reload already under way cannot write it back; the open screen is told once Room is done.
      */
     private suspend fun conversationDeleted(id: String): suspend () -> Unit {
-        messages.deleteAcceptedByConversation(id)
+        deleted.mark(id)
+        val now = System.currentTimeMillis()
+        var moved = false
+        for (unsent in messages.unsentIn(id)) {
+            drafts.append(NEW_CHAT_DRAFT, unsent.text, unsent.external, now)
+            moved = true
+        }
+        drafts.get(id)?.let { own ->
+            drafts.append(NEW_CHAT_DRAFT, own.text, own.external, now)
+            drafts.delete(id)
+            moved = moved || own.text.isNotBlank()
+        }
+        messages.deleteByConversation(id)
         runs.deleteByConversation(id)
         history.delete(id)
         val afterTools = tools.onConversationDeleted(id)
-        if (id !in messages.conversationIdsWithUnsent()) conversations.deleteAll(listOf(id))
-        return suspend { afterTools() }
+        conversations.deleteAll(listOf(id))
+        return suspend {
+            afterTools()
+            deleted.announce(id, moved)
+        }
     }
 
     private suspend fun status(data: RunStatusData) {

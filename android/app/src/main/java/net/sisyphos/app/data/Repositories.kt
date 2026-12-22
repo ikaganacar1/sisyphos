@@ -14,6 +14,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import net.sisyphos.app.data.db.ConversationDao
+import net.sisyphos.app.data.db.DraftDao
+import net.sisyphos.app.data.db.append
 import net.sisyphos.app.data.db.ConversationEntity
 import net.sisyphos.app.data.db.HistoryDao
 import net.sisyphos.app.data.db.JournalDao
@@ -56,6 +58,8 @@ class ConversationsRepository(
     private val runs: RunDao,
     private val journal: JournalDao,
     private val history: HistoryDao,
+    private val drafts: DraftDao,
+    private val deleted: DeletedConversations = DeletedConversations(),
 ) {
     private val _nextCursor = MutableStateFlow<String?>(null)
     private val createdSeq = java.util.concurrent.atomic.AtomicLong()
@@ -75,7 +79,8 @@ class ConversationsRepository(
         val createdSince = created.filterValues { it > mark }.keys
         created.values.removeAll { it <= mark }
         tx.run {
-            val fresh = page.items.map { it.toEntity() }
+            // Asked inside the transaction: a deletion that commits just before it must not be undone.
+            val fresh = page.items.filterNot { deleted.isDeleted(it.id) }.map { it.toEntity() }
             conversations.upsertAll(fresh)
             val listed = fresh.map { it.id }.toSet()
             val window = if (page.nextCursor == null) {
@@ -88,6 +93,10 @@ class ConversationsRepository(
             val changed = conversations.stamps().filter { before[it.id] != it.updatedAt }.map { it.id }
             val keep = messages.conversationIdsWithUnsent().toSet() + createdSince + changed
             val gone = window.filterNot { it in listed || it in keep }
+            // Deleted elsewhere while this phone was away: what was typed there moves to the new chat.
+            for (id in gone) drafts.get(id)?.let {
+                drafts.append(NEW_CHAT_DRAFT, it.text, it.external, System.currentTimeMillis())
+            }
             if (gone.isNotEmpty()) purge(gone)
         }
         _nextCursor.value = page.nextCursor
@@ -97,7 +106,7 @@ class ConversationsRepository(
     suspend fun loadMore() {
         val cursor = _nextCursor.value ?: return
         val page = api.conversations(cursor)
-        conversations.upsertAll(page.items.map { it.toEntity() })
+        tx.run { conversations.upsertAll(page.items.filterNot { deleted.isDeleted(it.id) }.map { it.toEntity() }) }
         _nextCursor.value = page.nextCursor
     }
 
@@ -129,6 +138,7 @@ class ConversationsRepository(
             conversations.setDeleted(id, false)
             throw e
         }
+        deleted.mark(id) // an answer that was under way must not bring it back
         tx.run { purge(listOf(id)) }
     }
 
@@ -139,6 +149,7 @@ class ConversationsRepository(
             runs.deleteByConversation(id)
             journal.deleteByConversation(id) // spec §11.8: Room too
             history.delete(id)
+            drafts.delete(id)
         }
     }
 }
@@ -150,6 +161,7 @@ class ChatRepository(
     private val messages: MessageDao,
     private val runs: RunDao,
     private val history: HistoryDao,
+    private val drafts: DraftDao,
     /** Waits between network retries of one send; tests pass zeros. */
     private val retryDelaysMs: List<Long> = listOf(1_000, 2_000, 4_000),
     private val pause: suspend (Long) -> Unit = { delay(it) },
@@ -162,7 +174,12 @@ class ChatRepository(
      * waits for the POST), which is what the unit tests use.
      */
     private val scope: CoroutineScope? = null,
+    private val deleted: DeletedConversations = DeletedConversations(),
+    /** Whether the events connection is up; see [retryLater]. */
+    private val connected: () -> Boolean = { false },
+    private val retryLaterMs: Long = 30_000,
 ) {
+    private val retryPlanned = java.util.concurrent.atomic.AtomicBoolean()
     private val locks = ConcurrentHashMap<String, Mutex>()
 
     /** The conversation on screen; the sink reloads it on `sync.reset` and after a run ends. */
@@ -192,7 +209,12 @@ class ChatRepository(
     }
 
     private suspend fun store(conversationId: String, detail: net.sisyphos.app.net.api.ConversationDetail): Boolean {
+        var stored = false
         tx.run {
+            // A reload that was under way when the conversation was deleted elsewhere must not write it back. Asked
+            // inside the transaction, so a deletion that commits just before it counts too.
+            if (deleted.isDeleted(conversationId)) return@run
+            stored = true
             conversations.upsert(detail.conversation.toEntity())
             if (!detail.hasMore) history.markComplete(conversationId)
             messages.upsertAll(detail.messages.map { it.toEntity(conversationId, messages.get(it.id)) })
@@ -214,7 +236,7 @@ class ChatRepository(
                 }
             }
         }
-        return detail.hasMore
+        return stored && detail.hasMore
     }
 
     /**
@@ -229,24 +251,35 @@ class ChatRepository(
         attachments: List<String> = emptyList(),
         tools: Boolean = false,
         external: Boolean = false,
+        /** The draft this text was typed in: removed in the same transaction that stores the pending row. */
+        draftKey: String? = null,
     ): String {
         val key = newKey()
-        messages.upsert(
-            MessageEntity(
-                id = key,
-                conversationId = conversationId,
-                role = "user",
-                text = text,
-                status = LocalStatus.SENDING,
-                model = model,
-                attachmentsJson = encodeIds(attachments),
-                createdAt = now(),
-                clientMsgId = key,
-                web = web,
-                tools = tools,
-                external = external,
-            ),
-        )
+        if (deleted.isDeleted(conversationId)) {
+            // Deleted elsewhere while the owner wrote: there is nothing to send it to, and nothing typed is lost.
+            drafts.append(NEW_CHAT_DRAFT, text, external, System.currentTimeMillis())
+            draftKey?.let { drafts.deleteIfText(it, text) }
+            return key
+        }
+        tx.run {
+            messages.upsert(
+                MessageEntity(
+                    id = key,
+                    conversationId = conversationId,
+                    role = "user",
+                    text = text,
+                    status = LocalStatus.SENDING,
+                    model = model,
+                    attachmentsJson = encodeIds(attachments),
+                    createdAt = now(),
+                    clientMsgId = key,
+                    web = web,
+                    tools = tools,
+                    external = external,
+                ),
+                )
+            draftKey?.let { drafts.delete(it) }
+        }
         dispatch(conversationId)
         return key
     }
@@ -254,13 +287,28 @@ class ChatRepository(
     /** Tries a stored outgoing message again with the same `client_msg_id` (a network retry, A12). */
     suspend fun resend(pendingId: String) {
         val conversationId = messages.get(pendingId)?.conversationId ?: return
-        launchInOrder(conversationId) { deliver(pendingId) }
+        // Then the messages that waited behind it go on, in the same turn under the same lock.
+        launchInOrder(conversationId) { deliver(pendingId); drain(conversationId, mutableSetOf(pendingId)) }
     }
 
-    /** Drops an outgoing message the server did not accept (the owner chose "Sil" or took the text back to edit). */
-    suspend fun discard(pendingId: String) {
-        val row = messages.get(pendingId) ?: return
-        if (row.status == LocalStatus.SEND_FAILED) messages.delete(pendingId)
+    /**
+     * Drops an outgoing message the server did not accept (the owner chose "Sil" or took the text back to edit):
+     * one that failed, or one that only waits behind a failed one. Under the conversation's lock, so no delivery of
+     * it is in flight. Returns whether a row was deleted (false: it was accepted meanwhile, or is gone), and lets
+     * the messages behind it go on.
+     */
+    suspend fun discard(pendingId: String): Boolean {
+        val conversationId = messages.get(pendingId)?.conversationId ?: return false
+        var deleted = false
+        inOrder(conversationId) {
+            val row = messages.get(pendingId)
+            if (row != null && LocalStatus.isLocalOnly(row.status)) {
+                messages.delete(pendingId)
+                deleted = true
+            }
+        }
+        if (deleted) dispatch(conversationId)
+        return deleted
     }
 
     /**
@@ -299,8 +347,7 @@ class ChatRepository(
      * server anyway, so nothing is posted past it: the later ones stay `sending` until the next resume retries
      * the oldest first. Messages of other conversations are not held up.
      */
-    private suspend fun drain(conversationId: String) {
-        val tried = mutableSetOf<String>()
+    private suspend fun drain(conversationId: String, tried: MutableSet<String> = mutableSetOf()) {
         while (true) {
             val row = messages.resumable().firstOrNull { it.conversationId == conversationId } ?: return
             if (!tried.add(row.id)) return
@@ -312,7 +359,28 @@ class ChatRepository(
                 messages.get(row.id)?.takeIf { it.status == LocalStatus.SENDING }?.let { fail(it, INTERNAL_ERROR, null) }
             }
             val after = messages.get(row.id)
-            if (after != null && after.status == LocalStatus.SEND_FAILED && after.errorCode == NETWORK_ERROR) return
+            if (after != null && after.status == LocalStatus.SEND_FAILED && after.errorCode == NETWORK_ERROR) {
+                retryLater()
+                return
+            }
+        }
+    }
+
+    /**
+     * The queue is resumed when the events connection comes up. A POST can fail while that connection stays up
+     * (measured live: the proxy was replaced and kept the open socket), and then nothing would ever resume it. So
+     * look again after a while, as long as the connection is up; without it the reconnect does the resume.
+     */
+    private fun retryLater() {
+        val owner = scope ?: return
+        if (!retryPlanned.compareAndSet(false, true)) return
+        owner.launch {
+            try {
+                delay(retryLaterMs)
+            } finally {
+                retryPlanned.set(false)
+            }
+            if (connected()) resumePending()
         }
     }
 
@@ -376,7 +444,11 @@ class ChatRepository(
                 if (attempt >= retryDelaysMs.size) return fail(row, NETWORK_ERROR, null).let { null }
                 pause(retryDelaysMs[attempt++])
             } catch (e: ApiException) {
-                return fail(row, e.code, e.message).let { null }
+                if (e.status !in NOT_THROUGH) return fail(row, e.code, e.message).let { null }
+                // The gateway or a proxy in front of it could not take the message right now (a restart): the same as
+                // no network, but the answer's own text stays for the screen.
+                if (attempt >= retryDelaysMs.size) return fail(row, NETWORK_ERROR, e.message).let { null }
+                pause(retryDelaysMs[attempt++])
             }
         }
     }
@@ -390,6 +462,15 @@ class ChatRepository(
      * run row that events had already written (a shadow row), or null when none did.
      */
     private suspend fun commit(row: MessageEntity, response: PostMessageResponse): RunEntity? = tx.run {
+        if (deleted.isDeleted(row.conversationId)) {
+            // Accepted, but the conversation was deleted meanwhile: it must not come back. The text is not lost: the
+            // deletion moved it to the new chat's draft, unless this row was written after it.
+            if (messages.get(row.id) != null) {
+                messages.delete(row.id)
+                drafts.append(NEW_CHAT_DRAFT, row.text, row.external, System.currentTimeMillis())
+            }
+            return@run null
+        }
         messages.delete(row.id)
         messages.upsert(
             row.copy(
@@ -477,6 +558,9 @@ class ChatRepository(
 
     companion object {
         const val NETWORK_ERROR = "network"
+
+        /** HTTP statuses that mean "did not get through" (too many requests, bad gateway, unavailable, timeout). */
+        private val NOT_THROUGH = setOf(429, 502, 503, 504)
         const val INTERNAL_ERROR = "internal"
     }
 }
@@ -494,7 +578,9 @@ class MonitorRepository(
     /** Reads the snapshot, seeds the open alerts, and returns it for the server screen. */
     suspend fun refresh() = api.monitorSnapshot().also {
         alerts.replaceAll(it.alerts)
-        onSnapshot(it.alerts.map { alert -> alert.alertId }.toSet())
+        // Before the first sampling (a gateway that just restarted) the list is empty because nothing is known yet,
+        // not because the alerts are over: it must not cancel the notifications of alerts that are still open.
+        if (it.sampledAt != null) onSnapshot(it.alerts.map { alert -> alert.alertId }.toSet())
     }
 }
 

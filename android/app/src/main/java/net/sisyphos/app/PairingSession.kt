@@ -88,6 +88,9 @@ class PairingSession(
         }.also { closing = it }
     }
 
+    /** A wipe is owed (not run yet, or it failed): the data in Room may belong to an old pairing. */
+    val wipePending: Boolean get() = flag.pending
+
     /** Waits until a [close] in progress has finished. */
     suspend fun awaitIdle() {
         closing?.join()
@@ -110,9 +113,14 @@ class PairingSession(
     /** At process start: finishes a wipe that was interrupted (the flag is still set), before anything reads Room. */
     fun recover() {
         if (!flag.pending) return
-        runBlocking(io) {
-            wipe()
-            flag.pending = false
+        try {
+            runBlocking(io) {
+                wipe()
+                flag.pending = false
+            }
+        } catch (_: Exception) {
+            // The mark stays set. The container has cleared the chain and the key already, so the app is unpaired
+            // and shows no data of the old pairing; the next pairing redoes the wipe first ([awaitCleanSlate]).
         }
     }
 }

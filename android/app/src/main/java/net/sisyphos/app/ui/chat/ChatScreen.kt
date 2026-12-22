@@ -57,6 +57,9 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import kotlinx.coroutines.flow.filter
@@ -370,24 +373,67 @@ private fun MessageList(
     LaunchedEffect(list) {
         snapshotFlow { follow && list.canScrollForward && list.layoutInfo.visibleItemsInfo.isNotEmpty() }
             .filter { it }
-            .collect { list.scrollToEnd(newestIndex) }
+            .collect {
+                // A finger on the list pre-empts the move (a cancellation): that ends this move, not the collector.
+                try {
+                    list.scrollToEnd(newestIndex)
+                } catch (e: CancellationException) {
+                    currentCoroutineContext().ensureActive()
+                }
+            }
     }
     LaunchedEffect(resized) {
         if (follow) list.scrollToEnd(newestIndex)
     }
-    // Only the owner's own finger decides: after a drag or a fling, follow if it ended at the end.
+    // Only the owner's own scrolling decides: a real move towards older text ends following, getting back to the end
+    // starts it again. Touching the list, or text growing under a resting finger, never ends it.
     val tracker = remember(list) {
         object : NestedScrollConnection {
             override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
-                if (source == NestedScrollSource.UserInput) follow = !list.canScrollForward
+                if (source == NestedScrollSource.UserInput) {
+                    if (consumed.y > 0f) follow = false else if (!list.canScrollForward) follow = true
+                }
                 return Offset.Zero
             }
 
             override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
-                follow = !list.canScrollForward
+                if (!list.canScrollForward) follow = true
                 return Velocity.Zero
             }
         }
+    }
+    // The place being read: the item and how far into it (as a fraction of its height, so a different width after a
+    // rotation still lands on the same paragraph). Saved with the screen, so it also survives a process death.
+    var anchor by rememberSaveable { mutableStateOf<String?>(null) }
+    var restored by remember { mutableStateOf(false) }
+    val currentItems by rememberUpdatedState(items)
+    LaunchedEffect(list) {
+        anchor?.takeIf { !follow }?.let { saved ->
+            val key = saved.substringBeforeLast('|')
+            val fraction = saved.substringAfterLast('|').toFloatOrNull() ?: 0f
+            val index = currentItems.indexOfFirst { it.key == key }
+            if (index >= 0) {
+                // The item may still change its height for a few frames (text laid out at the new width): go on
+                // until it holds still.
+                var size = -1
+                var still = 0
+                repeat(40) {
+                    list.scrollToItem(index)
+                    withFrameNanos { }
+                    val now = list.layoutInfo.visibleItemsInfo.firstOrNull { it.index == index }?.size ?: 0
+                    list.scrollToItem(index, (fraction * now).toInt())
+                    still = if (now == size) still + 1 else 0
+                    if (still >= 3) return@let
+                    size = now
+                }
+            }
+        }
+        restored = true
+        snapshotFlow {
+            val first = list.layoutInfo.visibleItemsInfo.firstOrNull()
+            if (first == null || follow || list.canScrollForward.not()) null
+            else "${currentItems.getOrNull(first.index)?.key}|${(-first.offset).coerceAtLeast(0).toFloat() / first.size.coerceAtLeast(1)}"
+        }.collect { if (it != null) anchor = it }
     }
     // Near the start, but not on the way to the end: a chat opens at index 0 for one frame before it follows.
     val nearStart by remember {
@@ -399,8 +445,11 @@ private fun MessageList(
     LaunchedEffect(nearStart, state.hasMore) { if (nearStart && state.hasMore) onLoadOlder() }
     // A new newest message: opening the chat, an answer starting, or the owner's own message (which always goes
     // to the end, wherever they were reading).
+    var lastSeen by rememberSaveable { mutableStateOf<String?>(null) }
     LaunchedEffect(last.key) {
-        if (last is ChatItem.User) follow = true
+        // Only a message of the owner that this screen has not shown before takes them to the end (not a rotation).
+        if (last is ChatItem.User && last.key != lastSeen) follow = true
+        lastSeen = last.key
         if (follow) list.scrollToEnd(lastIndex)
     }
     LazyColumn(

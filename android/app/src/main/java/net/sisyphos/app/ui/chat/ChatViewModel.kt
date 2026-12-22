@@ -23,10 +23,17 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import java.util.concurrent.atomic.AtomicLong
 import net.sisyphos.app.data.ChatRepository
+import net.sisyphos.app.data.ConversationGone
+import net.sisyphos.app.data.NEW_CHAT_DRAFT
 import net.sisyphos.app.data.ModelInfo
 import net.sisyphos.app.data.db.ConversationEntity
+import net.sisyphos.app.data.db.DraftEntity
 import net.sisyphos.app.data.db.JournalEntity
 import net.sisyphos.app.data.db.LocalStatus
 import net.sisyphos.app.data.db.MessageEntity
@@ -52,7 +59,7 @@ interface ChatBackend {
     suspend fun refreshModels()
     suspend fun create(model: String?): String
     suspend fun send(conversationId: String, text: String, model: String?, web: Boolean,
-        attachments: List<String>, tools: Boolean, external: Boolean): String
+        attachments: List<String>, tools: Boolean, external: Boolean, draftKey: String?): String
     suspend fun resend(pendingId: String)
     suspend fun retry(assistantMessageId: String): String?
     suspend fun cancel(runId: String)
@@ -62,7 +69,7 @@ interface ChatBackend {
     suspend fun delete(conversationId: String)
 
     /** Drops an outgoing message the server did not accept (the owner chose "Sil" or took the text back). */
-    suspend fun discard(pendingId: String)
+    suspend fun discard(pendingId: String): Boolean
 
     /** This chat is on screen (resumed): notifications for it are not needed and a reset reloads it. */
     fun markOpen(conversationId: String)
@@ -73,10 +80,20 @@ interface ChatBackend {
     /** Where a send runs so that it outlives the screen: the pairing's session. */
     val scope: CoroutineScope
 
-    /** Text that could not be sent and whose screen is gone: the next new chat starts with it. */
-    fun keepUnsent(text: String)
+    /** The stored draft of a conversation (`""`: the new chat), or null. */
+    suspend fun loadDraft(key: String): DraftEntity?
 
-    fun takeUnsent(): String?
+    /** Stores the draft of [key]; blank text removes it. */
+    suspend fun saveDraft(key: String, text: String, external: Boolean)
+
+    /** Adds [text] after the draft of [key]. */
+    suspend fun appendDraft(key: String, text: String, external: Boolean)
+
+    /** Removes the draft of [key] if it still holds exactly [text]. */
+    suspend fun deleteDraftIf(key: String, text: String)
+
+    /** Conversations deleted somewhere else (after Room has been changed). */
+    val deletions: Flow<ConversationGone>
 
     /** The phone's tool registry: titles and risk classes of the cards. */
     val toolRegistry: ToolRegistry
@@ -245,10 +262,12 @@ class ChatViewModel(
 
     init {
         conversationId.value?.let { open(it) }
-        // A new chat starts with what an earlier new chat could not send and had to leave behind.
-        if (conversationId.value == null) backend.takeUnsent()?.let { text -> replaceDraft(external = true) { text } }
+        viewModelScope.launch { restoreDraft() }
         viewModelScope.launch { runCatching { backend.refreshModels() } }
         viewModelScope.launch { watchForDeletion() }
+        viewModelScope.launch {
+            backend.deletions.collect { if (it.id == conversationId.value) conversationGone(it.movedText) }
+        }
     }
 
     private fun open(id: String) {
@@ -282,7 +301,10 @@ class ChatViewModel(
     fun screenResumed() {
         resumed = true
         conversationId.value?.let { backend.markOpen(it) }
-        if (pausedOnce) reload()
+        if (pausedOnce) {
+            reload()
+            viewModelScope.launch { refreshDraftFromStore() }
+        }
     }
 
     /** The screen went away (another screen on top, or the app left the front). */
@@ -290,17 +312,19 @@ class ChatViewModel(
         resumed = false
         pausedOnce = true
         conversationId.value?.let { backend.clearOpen(it) }
+        if (!sending && !detached) flushDraft() // what is typed must survive the screen being left
     }
 
     override fun onCleared() {
         cleared = true
         conversationId.value?.let { backend.clearOpen(it) }
+        if (!sending && !detached) flushDraft() // in the session's scope: it outlives this view model
     }
 
     /**
-     * The conversation vanished from the local data after it had been there: deleted on another device (the owner's
-     * own delete leaves through [ChatEvent.Left]). Text that has not reached the server is not dropped with it: it is
-     * kept for the next new chat, and the screen says so.
+     * The conversation vanished from the local data after it had been there without a signal (a list reload no
+     * longer lists it). The owner's own delete leaves through [ChatEvent.Left]; a delete elsewhere comes through
+     * [ChatBackend.deletions] and ends in the same place, [conversationGone].
      */
     private suspend fun watchForDeletion() {
         var seen = false
@@ -309,25 +333,144 @@ class ChatViewModel(
                 seen = true
             } else if (seen && !deletingSelf) {
                 seen = false
-                val unsent = state.value.items.filterIsInstance<ChatItem.User>()
-                    .filter { it.delivery != UserDelivery.SENT }.map { it.message.text }
-                val typed = draft.value.text.takeIf { it.isNotBlank() }
-                val all = (unsent + listOfNotNull(typed)).joinToString("\n\n")
-                if (all.isNotBlank()) backend.keepUnsent(all)
-                replaceDraft { "" }
-                events.trySend(ChatEvent.Deleted(kept = all.isNotBlank()))
+                conversationGone(movedText = false)
+            }
+        }
+    }
+
+    /**
+     * The conversation is gone. Unsent messages and its stored draft were moved to the draft of the new chat by the
+     * data layer; what is in the field right now goes the same way. The screen says so and leaves.
+     */
+    private fun conversationGone(movedText: Boolean) {
+        if (deletingSelf || detached) return
+        detached = true // no more writes of this conversation's draft
+        persistJob?.cancel()
+        val typed = draft.value
+        replaceDraft { "" }
+        backend.scope.launch {
+            val kept = movedText || typed.text.isNotBlank()
+            if (typed.text.isNotBlank()) {
+                try {
+                    backend.appendDraft(NEW_CHAT_DRAFT, typed.text, typed.external)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    // Still in the stored draft of this conversation, which the data layer moved or keeps.
+                }
+            }
+            events.trySend(ChatEvent.Deleted(kept = kept))
+        }
+    }
+
+    // ---- the draft: stored in Room, written as the owner types ----
+
+    /** The key of this chat's draft; `""` while it has no conversation yet. */
+    private fun draftKey(): String = conversationId.value ?: NEW_CHAT_DRAFT
+
+    /** No more draft writes: the conversation is gone, or the screen is leaving with its text moved elsewhere. */
+    @Volatile private var detached = false
+    private var persistJob: Job? = null
+    private val writeSeq = AtomicLong()
+    private var writtenSeq = 0L
+    private val writeLock = Mutex()
+
+    /** What the store holds for this chat as far as this screen knows (read or written last). */
+    @Volatile private var persisted = Draft()
+
+    private suspend fun restoreDraft() {
+        val key = draftKey()
+        val stored = try {
+            backend.loadDraft(key)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        } ?: return
+        persisted = Draft(stored.text, 0, stored.external)
+        // Typed before the read came back: the stored text stays in front of it, nothing is overwritten.
+        draft.update { cur ->
+            when {
+                cur.text.isEmpty() -> Draft(stored.text, cur.version + 1, stored.external)
+                cur.text == stored.text -> cur
+                else -> Draft(stored.text + "\n" + cur.text, cur.version + 1, cur.external || stored.external)
+            }
+        }
+    }
+
+    /**
+     * Back on screen: another screen of the same conversation may have sent or changed the draft meanwhile. Only a
+     * field that was not edited since it was last stored follows the store; an edited one is never overwritten.
+     */
+    private suspend fun refreshDraftFromStore() {
+        if (detached || sending) return
+        val stored = try {
+            backend.loadDraft(draftKey())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            return
+        }
+        val cur = draft.value
+        if (cur.text != persisted.text || cur.text == (stored?.text ?: "")) return
+        persisted = Draft(stored?.text ?: "", 0, stored?.external == true)
+        replaceDraft(external = stored?.external == true) { stored?.text ?: "" }
+    }
+
+    private fun schedulePersist() {
+        if (detached || sending) return
+        persistJob?.cancel()
+        // The session's scope: a write that is due still happens when the screen goes away.
+        persistJob = backend.scope.launch {
+            delay(PERSIST_DEBOUNCE_MS)
+            write(snapshot())
+        }
+    }
+
+    private class Snapshot(val seq: Long, val key: String, val text: String, val external: Boolean)
+
+    private fun snapshot(): Snapshot {
+        val cur = draft.value
+        return Snapshot(writeSeq.incrementAndGet(), draftKey(), cur.text, cur.external)
+    }
+
+    /** Writes the field now (screen paused or going away, or a send is about to start); returns the write. */
+    private fun flushDraft(): Job {
+        persistJob?.cancel()
+        val snap = snapshot()
+        return backend.scope.launch { write(snap) }
+    }
+
+    /** Writes in order: a snapshot older than one already written is dropped. */
+    private suspend fun write(snap: Snapshot) {
+        writeLock.withLock {
+            if (snap.seq < writtenSeq) return
+            try {
+                backend.saveDraft(snap.key, snap.text, snap.external)
+                writtenSeq = snap.seq
+                if (snap.key == draftKey()) persisted = Draft(snap.text, 0, snap.external)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // The next change writes again; the text is still in the field.
             }
         }
     }
 
     // ---- intents ----
 
-    fun setDraft(text: String) {
+    /**
+     * The field's new text. [pasted]: the clipboard was read for this edit (any length). Without it, one edit that
+     * inserts [PASTE_CHARS] or more characters counts as a paste too (a keyboard's clipboard chip, dictation): what
+     * was inserted is what differs from the old text after the common start and end, so replacing a selection counts
+     * even when the text got shorter.
+     */
+    fun setDraft(text: String, pasted: Boolean = false) {
         draft.update {
-            // One edit that adds this much is a paste (typing and suggestions add a few characters).
-            val pasted = text.length - it.text.length >= PASTE_CHARS
-            it.copy(text = text, external = text.isNotEmpty() && (it.external || pasted))
+            val marked = pasted || insertedChars(it.text, text) >= PASTE_CHARS
+            it.copy(text = text, external = text.isNotEmpty() && (it.external || marked))
         }
+        schedulePersist()
     }
 
     fun toggleWeb() = web.update { !it }
@@ -365,6 +508,9 @@ class ChatViewModel(
         val webOn = web.value
         val toolsOn = tools.value && state.value.toolsAvailable
         val model = state.value.model
+        val oldKey = draftKey()
+        // The text is in the store before anything else happens; it stays there until the message row exists.
+        val stored = flushDraft()
         // Cleared before the (slow) create, otherwise a second tap would create a second conversation.
         sending = true
         replaceDraft { "" }
@@ -372,9 +518,12 @@ class ChatViewModel(
         // The session's scope, not the screen's: leaving the screen must neither lose the message nor stop it.
         backend.scope.launch {
             try {
+                stored.join()
                 val id = conversationId.value ?: try {
                     backend.create(model).also { created ->
                         conversationId.value = created
+                        // The conversation names its model now; a pick made before it existed must not outlive it.
+                        chosenModel.compareAndSet(model, null)
                         if (resumed) backend.markOpen(created)
                         viewModelScope.launch {
                             saved[SAVED_ID] = created
@@ -384,36 +533,46 @@ class ChatViewModel(
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    giveBack(sentDraft, external, sentAttachments)
+                    giveBack(sentDraft, external, sentAttachments, oldKey)
                     events.trySend(ChatEvent.Error(ChatError.CREATE))
                     return@launch
                 }
                 try {
-                    backend.send(id, text, model, webOn, files, toolsOn, external)
+                    // The draft goes in the same transaction that stores the pending row (never both, never neither).
+                    backend.send(id, text, model, webOn, files, toolsOn, external, draftKey = oldKey)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    giveBack(sentDraft, external, sentAttachments)
+                    giveBack(sentDraft, external, sentAttachments, oldKey)
                     events.trySend(ChatEvent.Error(ChatError.SEND))
                 }
             } finally {
                 sending = false
+                // What is in the field now (typed meanwhile, or given back) is the draft of this chat.
+                if (!detached) schedulePersist()
             }
         }
     }
 
     /**
      * A message that did not get as far as a stored row goes back where it came from: into the field (in front of
-     * what has been typed since), or, when the screen is gone, to the next new chat.
+     * what has been typed since), or, when the screen is gone, into the draft of its own conversation: the one it
+     * was created in, or the new chat's when there is none. [fromKey] is the draft it was typed in; a copy left
+     * there by a send that got as far as creating the conversation is removed once it has moved.
      */
-    private fun giveBack(text: String, external: Boolean, files: List<AttachmentUi>) {
-        if (cleared) {
-            backend.keepUnsent(text)
+    private suspend fun giveBack(text: String, external: Boolean, files: List<AttachmentUi>, fromKey: String? = null) {
+        val key = draftKey()
+        if (cleared || detached) {
+            detached = true // the text is in the store now; nothing of this screen may write over it
+            // The text may still be in the store (the send flushed it there and nothing took it out): not twice.
+            if (backend.loadDraft(key)?.text?.contains(text) != true) backend.appendDraft(key, text, external)
+            if (fromKey != null && fromKey != key) backend.deleteDraftIf(fromKey, text)
             return
         }
         draft.update {
             Draft(if (it.text.isEmpty()) text else text + "\n" + it.text, it.version + 1, it.external || external)
         }
+        if (fromKey != null && fromKey != key) backend.deleteDraftIf(fromKey, text)
         if (attachments.value.isEmpty()) attachments.value = files
     }
 
@@ -432,8 +591,9 @@ class ChatViewModel(
         if (item.delivery != UserDelivery.FAILED || item.attachmentCount > 0) return
         viewModelScope.launch {
             guarded(ChatError.SEND) {
-                backend.discard(pendingId)
-                giveBack(item.message.text, item.message.external, emptyList())
+                // Only when the row really went: a resume may have sent it meanwhile, and then it must not also
+                // be back in the field.
+                if (backend.discard(pendingId)) giveBack(item.message.text, item.message.external, emptyList())
             }
         }
     }
@@ -484,6 +644,7 @@ class ChatViewModel(
     /** Puts shared text in front of what is typed; it is never sent by itself. */
     fun appendDraft(text: String) {
         replaceDraft(external = true) { if (it.isBlank()) text else it + "\n" + text }
+        schedulePersist()
     }
 
     private fun addAttachment(load: suspend () -> PreparedFile) {
@@ -580,9 +741,9 @@ class ChatViewModel(
             toolsNow.rows.map { it.toCard(backend.toolRegistry) },
         )
         val live = mapped.filterIsInstance<ChatItem.Assistant>().lastOrNull { it.live != null }
-        val sending = mapped.any {
-            it is ChatItem.User && (it.delivery == UserDelivery.SENDING || it.delivery == UserDelivery.WAITING)
-        }
+        val items0 = markWaitingAndRetry(mapped, busy = false)
+        // A message waiting for the connection is queued, not running: the owner can write the next one (or delete it).
+        val sending = items0.any { it is ChatItem.User && it.delivery == UserDelivery.SENDING }
         val busy = live != null || sending
         val items = markWaitingAndRetry(mapped, busy)
         return ChatUiState(
@@ -690,7 +851,20 @@ class ChatViewModel(
         const val MAX_ATTACHMENTS = 4
 
         /** One edit that adds this many characters or more is taken for a paste. */
-        const val PASTE_CHARS = 80
+        const val PASTE_CHARS = 40
+
+        /** How many characters of [new] were inserted into [old]: the middle part that is neither start nor end. */
+        internal fun insertedChars(old: String, new: String): Int {
+            val limit = minOf(old.length, new.length)
+            var start = 0
+            while (start < limit && old[start] == new[start]) start++
+            var end = 0
+            while (end < limit - start && old[old.length - 1 - end] == new[new.length - 1 - end]) end++
+            return new.length - start - end
+        }
+
+        /** The field is written to the store this long after the last change. */
+        const val PERSIST_DEBOUNCE_MS = 500L
         private const val SAVED_ID = "conversationId"
     }
 }

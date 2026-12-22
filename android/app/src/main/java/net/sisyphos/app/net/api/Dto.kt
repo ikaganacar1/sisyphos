@@ -126,6 +126,8 @@ data class MessageDto(
     @SerialName("created_at") val createdAt: String = "",
     @SerialName("run_id") val runId: String? = null,
     val error: ErrorInfo? = null,
+    /** The gateway's taint of this message (absent on an older gateway: false). */
+    val tainted: Boolean = false,
 ) {
     val statusValue: MessageStatus get() = MessageStatus.parse(status)
 }

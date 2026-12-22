@@ -22,6 +22,8 @@ import androidx.core.content.ContextCompat
 import kotlinx.coroutines.flow.first
 import net.sisyphos.app.net.events.ConnectionState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -29,6 +31,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavDestination.Companion.hierarchy
 import androidx.navigation.NavGraph.Companion.findStartDestination
+import androidx.lifecycle.Lifecycle
+import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -145,11 +149,11 @@ fun SisyphosNavHost(container: AppContainer, debugQr: String?) {
                 onOpenTools = { nav.navigate(Routes.TOOLS) },
             )
         }
-        composable(Routes.TOOLS) {
+        composable(Routes.TOOLS) { entry ->
             val vm: ToolsViewModel = viewModel(
                 factory = ToolsViewModel.Factory(container.toolRegistry, container.toolSettings, container.db.journal()),
             )
-            ToolsScreen(vm) { nav.backToMain() }
+            ToolsScreen(vm, rememberBack(nav, entry))
         }
         composable(
             Routes.CHAT,
@@ -165,6 +169,7 @@ fun SisyphosNavHost(container: AppContainer, debugQr: String?) {
                 RepositoryChatBackend(
                     container.chat, container.conversations, container.models, container.modelsState,
                     container.db, container.toolRegistry, container.toolSettings, container.proposals, container.sessionScope,
+                    container.drafts, container.deletedConversations,
                 )
             }
             val preparer = remember(context) { AttachmentPreparer(context.applicationContext) }
@@ -185,15 +190,26 @@ fun SisyphosNavHost(container: AppContainer, debugQr: String?) {
             // The entry is reused when a notification opens another chat (launchSingleTop), and with it everything
             // rememberSaveable holds: keyed by the conversation, one chat's draft and dialogs can never show in another.
             key(id, shareSerial) {
-                ChatScreen(vm, connection) { nav.backToMain() }
+                ChatScreen(vm, connection, rememberBack(nav, entry))
             }
         }
     }
 }
 
-/** Back to the main screen; a second tap during the pop animation finds it already there and does nothing. */
-private fun NavHostController.backToMain() {
-    popBackStack(Routes.MAIN, inclusive = false)
+/**
+ * The arrow in a screen's own bar: pops this screen once, and only while it is the one on top and resumed. A second
+ * tap before the pop animation has even started finds this screen already marked as leaving and does nothing, so
+ * one tap pops one entry and a double tap cannot empty the stack.
+ */
+@Composable
+private fun rememberBack(nav: NavHostController, entry: NavBackStackEntry): () -> Unit {
+    var leaving by remember(entry) { mutableStateOf(false) }
+    return {
+        if (!leaving && entry.lifecycle.currentState == Lifecycle.State.RESUMED) {
+            leaving = true
+            nav.popBackStack()
+        }
+    }
 }
 
 @Composable

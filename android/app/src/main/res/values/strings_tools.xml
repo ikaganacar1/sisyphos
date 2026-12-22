@@ -33,14 +33,14 @@
     <!-- Composer and approval card -->
     <string name="composer_tools">Araçlar</string>
     <string name="card_reason">Modelin gerekçesi</string>
-    <string name="card_forced">Bu öneri web sayfası veya ek okunduktan sonra geldi.</string>
+    <string name="card_forced">Bu öneri dışarıdan gelen bir metin (web sayfası, ek ya da yapıştırılan metin) okunduktan sonra geldi.</string>
     <string name="card_allow">İzin ver</string>
     <string name="card_deny">Reddet</string>
 
     <!-- Notification -->
     <string name="channel_tools">Araç onayları</string>
     <string name="channel_tools_desc">Modelin telefonda bir araç çalıştırmak için onay istemesi.</string>
-    <string name="notification_tool_title">Sisyphos telefonunda bir işlem yapmak istiyor</string>
+    <string name="notification_tool_title">Sisyphos telefonunuzda bir işlem yapmak istiyor</string>
     <string name="notification_tool_text">Onaylamak ya da reddetmek için dokunun.</string>
     <string name="notification_tool_public">Sisyphos</string>
 </resources>

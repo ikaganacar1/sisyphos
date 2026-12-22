@@ -27,6 +27,8 @@ import net.sisyphos.app.data.AlertsState
 import net.sisyphos.app.data.ApiRestRefresher
 import net.sisyphos.app.data.ChatRepository
 import net.sisyphos.app.data.ConversationsRepository
+import net.sisyphos.app.data.DeletedConversations
+import net.sisyphos.app.data.DraftStore
 import net.sisyphos.app.data.ModelsRepository
 import net.sisyphos.app.data.ModelsState
 import net.sisyphos.app.data.MonitorRepository
@@ -90,7 +92,9 @@ class AppContainer(context: Context, val keyProvider: KeyProvider = AndroidKeySt
 
     /** True when both the device key and the issued chain are in place. */
     val isPaired: Boolean
-        get() = chainStore.isPaired() && keyProvider.exists()
+        // A wipe that keeps failing leaves the mark set: the app then shows as unpaired, so no screen reads the old
+        // pairing's data, and the next pairing redoes the wipe first.
+        get() = chainStore.isPaired() && keyProvider.exists() && !session.wipePending
 
     // `settings` and `db` come before `session`: its initializer may run a wipe that reads both, and a property
     // declared further down would still be null there (the app crashed in onCreate at every start).
@@ -175,7 +179,7 @@ class AppContainer(context: Context, val keyProvider: KeyProvider = AndroidKeySt
     @Volatile
     private var lastServerLeaf: Long? = null
 
-    private fun onServerLeaf(notAfter: Long) {
+    internal fun onServerLeaf(notAfter: Long) {
         if (lastServerLeaf == notAfter) return
         lastServerLeaf = notAfter
         appScope.launch { settings.setServerCertNotAfter(notAfter) }
@@ -230,13 +234,23 @@ class AppContainer(context: Context, val keyProvider: KeyProvider = AndroidKeySt
 
     private val tx by lazy { RoomTransactionRunner(db) }
 
+    /** The conversations deleted elsewhere while this process lives, and the signal the open chat screen waits for. */
+    val deletedConversations = DeletedConversations()
+    val drafts: DraftStore by lazy { DraftStore(tx, db.drafts()) }
+
     val modelsState = ModelsState()
     val alertsState = AlertsState()
     val conversations: ConversationsRepository by lazy {
-        ConversationsRepository(api, tx, db.conversations(), db.messages(), db.runs(), db.journal(), db.history())
+        ConversationsRepository(
+            api, tx, db.conversations(), db.messages(), db.runs(), db.journal(), db.history(), db.drafts(),
+            deletedConversations,
+        )
     }
     val chat: ChatRepository by lazy {
-        ChatRepository(api, tx, db.conversations(), db.messages(), db.runs(), db.history(), scope = session.scope)
+        ChatRepository(
+            api, tx, db.conversations(), db.messages(), db.runs(), db.history(), db.drafts(), scope = session.scope,
+            deleted = deletedConversations, connected = { events.state.value is ConnectionState.Connected },
+        )
     }
     val models: ModelsRepository by lazy { ModelsRepository(api, modelsState) }
     val monitor: MonitorRepository by lazy { MonitorRepository(api, alertsState) { notifier.onAlertsSnapshot(it) } }
@@ -277,7 +291,7 @@ class AppContainer(context: Context, val keyProvider: KeyProvider = AndroidKeySt
 
     private val sink: RoomEventSink by lazy {
         RoomEventSink(
-            tx, db.messages(), db.runs(), db.sync(), db.conversations(), db.history(),
+            tx, db.messages(), db.runs(), db.sync(), db.conversations(), db.history(), db.drafts(), deletedConversations,
             ApiRestRefresher(api, conversations, chat, models, monitor),
             modelsState, alertsState, notifier, session.scope, tools = proposals,
         )
@@ -356,6 +370,7 @@ class AppContainer(context: Context, val keyProvider: KeyProvider = AndroidKeySt
         toolNotifier.cancelAll() // no card of the old pairing may stay on the lock screen
         chainStore.clear()
         keyProvider.delete()
+        lastServerLeaf = null // the next server's date must be stored even if it is the same number
         _paired.value = false
         events.acknowledgePairing()
         selector.clear()

@@ -95,4 +95,22 @@ class SisyphosNavHostTest {
         rule.onNodeWithText("Ayarlar").assertExists()
         rule.onNodeWithText("Sohbet A").assertExists()
     }
+
+    @Test
+    fun theBackArrowPopsExactlyOneChatAndADoubleTapDoesNotEmptyTheStack() {
+        open("A")
+        rule.onNode(hasSetTextAction()).performTextInput("A icin taslak")
+        // something shared from another app opens a fresh chat over it
+        container.offerShare(net.sisyphos.app.SharedContent.Text("paylaşılan metin"))
+        rule.waitUntil(5_000) { typed() == "paylaşılan metin" }
+        rule.waitForIdle()
+        rule.mainClock.autoAdvance = false
+        val back = rule.onNodeWithContentDescription("Sohbetlere dön")
+        back.performClick()
+        back.performClick()
+        rule.mainClock.autoAdvance = true
+        rule.waitForIdle()
+        // one entry went: chat A is on screen again with its text, not the chat list
+        assertEquals("A icin taslak", typed())
+    }
 }

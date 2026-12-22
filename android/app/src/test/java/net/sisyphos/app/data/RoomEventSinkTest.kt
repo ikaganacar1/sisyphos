@@ -3,6 +3,7 @@ package net.sisyphos.app.data
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import net.sisyphos.app.data.db.JournalEntity
 import net.sisyphos.app.data.db.MessageEntity
@@ -28,6 +29,7 @@ class RoomEventSinkTest {
     private val smile = "\uD83D\uDE00"
     private val fakes = Fakes()
     private val refresher = FakeRefresher()
+    private val deleted = DeletedConversations()
     private val models = ModelsState()
     private val alerts = AlertsState()
     private val finished = mutableListOf<Pair<String?, RunErrorData?>>()
@@ -95,8 +97,9 @@ class RoomEventSinkTest {
     @Before
     fun setUp() {
         val scope = TestScope(UnconfinedTestDispatcher())
+
         sink = RoomEventSink(
-            fakes.tx, fakes.messages, fakes.runs, fakes.sync, fakes.conversations, fakes.history, refresher, models,
+            fakes.tx, fakes.messages, fakes.runs, fakes.sync, fakes.conversations, fakes.history, fakes.drafts, deleted, refresher, models,
             alerts, notifier, scope, toolEvents,
         )
     }
@@ -296,22 +299,44 @@ class RoomEventSinkTest {
     }
 
     @Test
-    fun conversationDeletedKeepsWhatTheServerHasNotAcceptedYet() = runTest {
+    fun conversationDeletedMovesWhatTheServerHasNotAcceptedToTheNewChatsDraftAndDropsTheRow() = runTest {
         fakes.conversations.upsert(net.sisyphos.app.data.db.ConversationEntity("c1", "T", null, "t", "u"))
         seedAnswer(text = "cevap", status = "done")
         fakes.messages.upsert(
-            MessageEntity("K1", "c1", "user", "yazdım", "sending", null, createdAt = "t", clientMsgId = "K1"),
+            MessageEntity("K1", "c1", "user", "yazdım", "sending", null, createdAt = "t1", clientMsgId = "K1", external = true),
         )
         fakes.messages.upsert(
-            MessageEntity("K2", "c1", "user", "olmadı", "send_failed", null, createdAt = "t", clientMsgId = "K2"),
+            MessageEntity("K2", "c1", "user", "olmadı", "send_failed", null, createdAt = "t2", clientMsgId = "K2"),
         )
+        fakes.drafts.upsert(net.sisyphos.app.data.db.DraftEntity("c1", "yarısı", false, 1))
+        fakes.drafts.upsert(net.sisyphos.app.data.db.DraftEntity("", "eski", false, 1))
+        val signals = mutableListOf<ConversationGone>()
+        val collector = launch(kotlinx.coroutines.Dispatchers.Unconfined) { deleted.gone.collect { signals += it } }
 
         feed(1, "conversation.deleted", """{"conversation_id":"c1"}""")
 
         assertNull(fakes.messages.get("a1"))
-        assertEquals("yazdım", fakes.messages.get("K1")!!.text) // a typed message is never lost
-        assertEquals("olmadı", fakes.messages.get("K2")!!.text)
-        assertTrue(fakes.conversations.get("c1") != null) // it still holds them
+        assertNull(fakes.messages.get("K1")) // no half-dead conversation: the rows go ...
+        assertNull(fakes.messages.get("K2"))
+        assertNull(fakes.conversations.get("c1"))
+        // ... and what was typed lands after what the new chat already holds, oldest first, then the draft itself
+        assertEquals("eski\n\nyazdım\n\nolmadı\n\nyarısı", fakes.drafts.get("")!!.text)
+        assertTrue(fakes.drafts.get("")!!.external) // as the sent text was marked
+        assertNull(fakes.drafts.get("c1"))
+        assertEquals(listOf(ConversationGone("c1", movedText = true)), signals) // the open screen is told explicitly
+        assertTrue(deleted.isDeleted("c1"))
+        collector.cancel()
+    }
+
+    @Test
+    fun conversationDeletedWithNothingUnsentSaysSoAndLeavesTheNewChatsDraftAlone() = runTest {
+        fakes.conversations.upsert(net.sisyphos.app.data.db.ConversationEntity("c1", "T", null, "t", "u"))
+        val signals = mutableListOf<ConversationGone>()
+        val collector = launch(kotlinx.coroutines.Dispatchers.Unconfined) { deleted.gone.collect { signals += it } }
+        feed(1, "conversation.deleted", """{"conversation_id":"c1"}""")
+        assertEquals(listOf(ConversationGone("c1", movedText = false)), signals)
+        assertNull(fakes.drafts.get(""))
+        collector.cancel()
     }
 
     @Test

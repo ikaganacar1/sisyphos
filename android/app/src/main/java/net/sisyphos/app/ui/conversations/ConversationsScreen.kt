@@ -129,7 +129,7 @@ fun ConversationsScreen(
             containerColor = MaterialTheme.colorScheme.primary,
             contentColor = MaterialTheme.colorScheme.onPrimary,
             shape = RoundedCornerShape(16.dp),
-            icon = { Icon(Icons.Outlined.Edit, contentDescription = null, modifier = Modifier.size(20.dp)) },
+            icon = { Icon(Icons.Outlined.Edit, contentDescription = stringResource(R.string.chats_new), modifier = Modifier.size(20.dp)) },
             text = { Text(stringResource(R.string.chats_new), fontWeight = FontWeight.SemiBold) },
         )
         SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(bottom = 88.dp))
@@ -245,7 +245,10 @@ private fun RowList(
             info.totalItemsCount > 0 && (info.visibleItemsInfo.lastOrNull()?.index ?: 0) >= info.totalItemsCount - 5
         }
     }
-    LaunchedEffect(nearEnd, state.rows.size) { if (nearEnd) onLoadMore() }
+    // Keyed on the cursor too: a page of conversations that were cached already leaves the list as it was.
+    LaunchedEffect(nearEnd, state.rows.size, state.cursor, state.loadingMore) {
+        if (nearEnd && state.cursor != null && !state.loadingMore) onLoadMore()
+    }
     LazyColumn(Modifier.fillMaxSize(), state = list,
         contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 96.dp)) {
         if (today.isNotEmpty()) {
