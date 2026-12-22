@@ -109,3 +109,13 @@ data class JournalEntity(
 /** A conversation whose whole history this phone has seen (plan P4a T19). Its own table: upserts cannot reset it. */
 @Entity(tableName = "history_marks")
 data class HistoryMarkEntity(@PrimaryKey @ColumnInfo(name = "conversation_id") val conversationId: String)
+
+/**
+ * One receipt per proposal, for the hourly quota only. Its own table, so "Geçmişi sil" (which clears the journal's
+ * finished rows) cannot reset the count. Rows older than an hour are pruned.
+ */
+@Entity(tableName = "tool_quota")
+data class QuotaEntity(
+    @PrimaryKey @ColumnInfo(name = "proposal_id") val proposalId: String,
+    @ColumnInfo(name = "received_at") val receivedAt: Long,
+)

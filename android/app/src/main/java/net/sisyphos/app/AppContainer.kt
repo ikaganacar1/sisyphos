@@ -210,7 +210,7 @@ class AppContainer(context: Context) {
     val proposals: ProposalCoordinator by lazy {
         val taint = LocalTaint(db.messages(), db.history(), db.journal(), toolRegistry) { chat.loadOlder(it) }
         ProposalCoordinator(
-            journal = db.journal(), history = db.history(), registry = toolRegistry,
+            journal = db.journal(), history = db.history(), runs = db.runs(), registry = toolRegistry,
             settings = { toolSettings.snapshot() }, permitted = permitted, taint = taint::isTainted,
             api = api, notifier = toolNotifier,
             isShowing = { id -> foreground.isForeground && chat.openConversationId == id },

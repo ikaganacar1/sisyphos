@@ -17,6 +17,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import net.sisyphos.app.data.Fakes
 import net.sisyphos.app.data.db.JournalEntity
+import net.sisyphos.app.data.db.RunEntity
 import net.sisyphos.app.net.api.ApiException
 import net.sisyphos.app.net.api.RunDto
 import net.sisyphos.app.net.api.ToolResultApi
@@ -39,6 +40,9 @@ class ProposalCoordinatorTest {
         /** Proposals the gateway no longer lists as pending (timed out there); every journal row is pending else. */
         val notPending = mutableSetOf<String>()
         var runFailsWith: Exception? = null
+        /** Pending at the gateway though this phone never recorded them (a skipped event). */
+        val missed = mutableListOf<ToolProposalData>()
+        var runCalls = 0
 
         override suspend fun postToolResult(runId: String, request: ToolResultRequest): ToolResultResponse {
             failWith?.let { failWith = null; throw it }
@@ -48,8 +52,9 @@ class ProposalCoordinatorTest {
         }
 
         override suspend fun run(id: String): RunDto {
+            runCalls++
             runFailsWith?.let { throw it }
-            val pending = journal.rows.value.values.filter { it.runId == id && it.proposalId !in notPending }
+            val pending = missed.filter { it.runId == id } + journal.rows.value.values.filter { it.runId == id && it.proposalId !in notPending }
                 .map { ToolProposalData(proposalId = it.proposalId, runId = id, tool = it.tool) }
             return RunDto(id = id, pendingProposals = pending)
         }
@@ -87,7 +92,7 @@ class ProposalCoordinatorTest {
     private var permitted = true
 
     private fun TestScope.coordinator(journal: net.sisyphos.app.data.db.JournalDao = daos.journal) = ProposalCoordinator(
-        journal = journal, history = daos.history, registry = registry, settings = { settings },
+        journal = journal, history = daos.history, runs = daos.runs, registry = registry, settings = { settings },
         permitted = { permitted }, taint = { onTaint(); tainted }, api = api, notifier = notifier, isShowing = { showing },
         scope = this, io = StandardTestDispatcher(testScheduler), clock = { now },
     )
@@ -123,6 +128,7 @@ class ProposalCoordinatorTest {
         receivedAt: Long = now,
         run: String = "R$id",
     ) = daos.journal.rows.let {
+        daos.journal.quota.value = daos.journal.quota.value + (id to receivedAt)
         it.value = it.value + (
             id to JournalEntity(
                 proposalId = id, runId = run, conversationId = "C1", assistantMessageId = "A1", tool = tool,
@@ -304,6 +310,32 @@ class ProposalCoordinatorTest {
     }
 
     @Test
+    fun clearingTheHistoryDoesNotResetTheHourlyQuota() = runTest {
+        val c = coordinator()
+        repeat(30) { assertTrue(c.receive(proposal(id = "Q$it", run = "RQ$it"))) }
+        advanceUntilIdle()
+        assertEquals(30, api.posted.size)
+        daos.journal.clearFinished() // "Geçmişi sil"
+        assertTrue(daos.journal.rows.value.isEmpty())
+        api.posted.clear()
+        c.receive(proposal(id = "P31", run = "R31"))
+        advanceUntilIdle()
+        assertEquals("rate_limited", api.posted.single().second.result!!.jsonObject["error"]!!.jsonPrimitive.content)
+        assertEquals(30, probe.reads)
+    }
+
+    @Test
+    fun quotaReceiptsOlderThanAnHourAreForgotten() = runTest {
+        val c = coordinator()
+        repeat(30) { c.record(proposal(id = "Q$it", run = "RQ$it"), "2026-12-22T10:00:00.000Z", "C1") }
+        now += 3_600_001
+        c.receive(proposal(id = "P31", run = "R31"))
+        advanceUntilIdle()
+        assertEquals("ok", api.posted.single { it.second.proposalId == "P31" }.second.status)
+        assertEquals(1, daos.journal.quota.value.size)
+    }
+
+    @Test
     fun theThirtiethProposalInAnHourStillRuns() = runTest {
         repeat(29) { seed("X$it", "device.time", "reported") }
         coordinator().receive(proposal())
@@ -424,6 +456,164 @@ class ProposalCoordinatorTest {
         assertEquals(JournalState.UNCERTAIN.wire, row().state)
         val request = api.posted.single().second
         assertEquals("uncertain", request.result!!.jsonObject["error"]!!.jsonPrimitive.content)
+    }
+
+    @Test
+    fun anExecutingToolWhoseToolWasSwitchedOffIsUncertainAndNeverRuns() = runTest {
+        seed("P1", "device.status", "executing", run = "R1")
+        settings = settings + ("device.status" to ToolSetting(false, Policy.AUTO))
+        coordinator().resume()
+        advanceUntilIdle()
+        assertEquals(0, probe.reads)
+        assertEquals(JournalState.UNCERTAIN.wire, row().state)
+        assertEquals("uncertain", api.posted.single().second.result!!.jsonObject["error"]!!.jsonPrimitive.content)
+    }
+
+    @Test
+    fun anExecutingToolWhoseWindowClosedDuringThePendingCheckIsUncertain() = runTest {
+        seed("P1", "device.status", "executing", run = "R1")
+        val slow = object : ToolResultApi by api {
+            override suspend fun run(id: String): RunDto = api.run(id).also { now += 31_000 }
+        }
+        val c = ProposalCoordinator(
+            journal = daos.journal, history = daos.history, runs = daos.runs, registry = registry, settings = { settings },
+            permitted = { permitted }, taint = { tainted }, api = slow, notifier = notifier, isShowing = { showing },
+            scope = this, io = StandardTestDispatcher(testScheduler), clock = { now },
+        )
+        c.resume()
+        advanceUntilIdle()
+        assertEquals(0, probe.reads)
+        assertEquals(JournalState.UNCERTAIN.wire, row().state)
+    }
+
+    @Test
+    fun anAutoApprovalDoesNotSurviveAPolicyChangeToAsk() = runTest {
+        seed("P1", "device.status", "approved", run = "R1")
+        daos.journal.rows.value = daos.journal.rows.value + ("P1" to row().copy(decision = "auto"))
+        settings = settings + ("device.status" to ToolSetting(true, Policy.ASK))
+        coordinator().resume()
+        advanceUntilIdle()
+        assertEquals(0, probe.reads)
+        assertEquals(JournalState.DENIED.wire, row().state)
+        assertEquals("denied", api.posted.single().second.status)
+    }
+
+    @Test
+    fun anAutoApprovalDoesNotSurviveNewTaint() = runTest {
+        seed("P1", "device.status", "approved", run = "R1")
+        daos.journal.rows.value = daos.journal.rows.value + ("P1" to row().copy(decision = "auto"))
+        tainted = true
+        coordinator().resume()
+        advanceUntilIdle()
+        assertEquals(0, probe.reads)
+        assertEquals(JournalState.DENIED.wire, row().state)
+    }
+
+    @Test
+    fun anExecutingAutoRowWhosePolicyBecameAskIsUncertain() = runTest {
+        seed("P1", "device.status", "executing", run = "R1")
+        daos.journal.rows.value = daos.journal.rows.value + ("P1" to row().copy(decision = "auto"))
+        settings = settings + ("device.status" to ToolSetting(true, Policy.ASK))
+        coordinator().resume()
+        advanceUntilIdle()
+        assertEquals(0, probe.reads)
+        assertEquals(JournalState.UNCERTAIN.wire, row().state)
+    }
+
+    @Test
+    fun anOwnerApprovedRowStillRunsWhenThePolicyIsAsk() = runTest {
+        settings = settings + ("device.status" to ToolSetting(true, Policy.ASK))
+        val c = coordinator()
+        c.receive(proposal())
+        advanceUntilIdle()
+        tainted = true // an ask row was settled by the owner; taint alone does not undo that
+        c.approve("P1")
+        advanceUntilIdle()
+        assertEquals(JournalState.REPORTED.wire, row().state)
+        assertEquals(1, probe.reads)
+    }
+
+    private fun activeRun(id: String = "R1", state: String = "running") {
+        daos.runs.rows.value = daos.runs.rows.value +
+            (id to RunEntity(id, "C1", "A1", stage = "tools", state = state))
+    }
+
+    private fun missed(serverTime: String? = "2026-12-22T10:00:00.000Z", expires: String = "2026-12-22T10:00:30.000Z") =
+        proposal(id = "P9").copy(expiresAt = expires, serverTime = serverTime)
+
+    @Test
+    fun aProposalMissedAcrossASyncResetIsRecordedAndRun() = runTest {
+        activeRun()
+        api.missed += missed()
+        val c = coordinator()
+        c.afterSyncReset()
+        advanceUntilIdle()
+        assertEquals(JournalState.REPORTED.wire, row("P9").state)
+        assertEquals(1, probe.reads)
+        assertEquals("P9", api.posted.single().second.proposalId)
+    }
+
+    @Test
+    fun aRecoveredProposalGetsTheWindowFromTheGatewaysOwnClock() = runTest {
+        settings = settings + ("device.status" to ToolSetting(true, Policy.ASK))
+        activeRun()
+        api.missed += missed(serverTime = "2026-12-22T10:00:20.000Z") // 10 s left, whatever this phone's clock says
+        coordinator().afterSyncReset()
+        advanceUntilIdle()
+        assertEquals(now + 10_000, row("P9").deadlineAt)
+        assertEquals("ask", row("P9").decision)
+    }
+
+    @Test
+    fun aRecoveredProposalWithoutServerTimeGetsTheThirtySecondFallback() = runTest {
+        settings = settings + ("device.status" to ToolSetting(true, Policy.ASK))
+        activeRun()
+        api.missed += missed(serverTime = null)
+        coordinator().afterSyncReset()
+        advanceUntilIdle()
+        assertEquals(now + 30_000, row("P9").deadlineAt)
+    }
+
+    @Test
+    fun everyConnectRecoversMissedProposalsOfOpenRunsOnly() = runTest {
+        settings = settings + ("device.status" to ToolSetting(true, Policy.ASK))
+        activeRun("R1")
+        activeRun("R2", state = "done")
+        api.missed += missed()
+        api.missed += proposal(id = "P8", run = "R2").copy(serverTime = "2026-12-22T10:00:00.000Z")
+        coordinator().onConnected()
+        advanceUntilIdle()
+        assertTrue("P9" in daos.journal.rows.value)
+        assertFalse("P8" in daos.journal.rows.value)
+    }
+
+    @Test
+    fun aNetworkErrorWhileRecoveringIsSkippedAndRetriedOnTheNextConnect() = runTest {
+        settings = settings + ("device.status" to ToolSetting(true, Policy.ASK))
+        activeRun()
+        api.missed += missed()
+        api.runFailsWith = IOException()
+        val c = coordinator()
+        c.onConnected()
+        advanceUntilIdle()
+        assertTrue(daos.journal.rows.value.isEmpty())
+        api.runFailsWith = null
+        c.onConnected()
+        advanceUntilIdle()
+        assertTrue("P9" in daos.journal.rows.value)
+    }
+
+    @Test
+    fun aKnownProposalIsNotRecordedTwice() = runTest {
+        settings = settings + ("device.status" to ToolSetting(true, Policy.ASK))
+        activeRun()
+        api.missed += missed()
+        val c = coordinator()
+        c.afterSyncReset()
+        c.onConnected()
+        advanceUntilIdle()
+        assertEquals(1, daos.journal.rows.value.size)
+        assertEquals(1, notifier.shown.size)
     }
 
     @Test

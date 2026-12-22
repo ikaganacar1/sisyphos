@@ -378,6 +378,15 @@ class SisyphosApiTest {
         assertEquals(RunStage.WAITING_TOOL, run.stageValue)
         assertEquals(listOf("P1"), run.pendingProposals.map { it.proposalId })
         assertEquals("device.time", run.pendingProposals[0].tool)
+        assertNull(run.pendingProposals[0].serverTime)
+    }
+
+    @Test
+    fun aPendingProposalCarriesTheGatewaysServerTime() = runBlocking {
+        reply(200, """{"id":"R1","state":"running","pending_proposals":[
+            {"proposal_id":"P1","run_id":"R1","tool":"device.time","expires_at":"2026-12-22T10:00:30.000Z",
+             "server_time":"2026-12-22T10:00:05.000Z"}]}""")
+        assertEquals("2026-12-22T10:00:05.000Z", api.run("R1").pendingProposals[0].serverTime)
     }
 
     @Test
