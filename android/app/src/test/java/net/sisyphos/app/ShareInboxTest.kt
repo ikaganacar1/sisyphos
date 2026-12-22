@@ -2,6 +2,7 @@ package net.sisyphos.app
 
 import net.sisyphos.app.ui.nav.Routes
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
 
@@ -33,6 +34,17 @@ class ShareInboxTest {
         val fresh = inbox.offer(SharedContent.Text("yeni"))
         assertNull(inbox.take(stale.serial))
         assertEquals(SharedContent.Text("yeni"), inbox.take(fresh.serial))
+    }
+
+    @Test
+    fun serialsDoNotRepeatAcrossProcesses() {
+        // A restored `chat/new?share=N` of the old process must not take the first share of the new one.
+        val oldProcess = ShareInbox().offer(SharedContent.Text("a")).serial
+        val newInbox = ShareInbox()
+        val fresh = newInbox.offer(SharedContent.Text("b"))
+        assertNotEquals(oldProcess, fresh.serial)
+        assertNull(newInbox.take(oldProcess))
+        assertEquals(SharedContent.Text("b"), newInbox.take(fresh.serial))
     }
 
     @Test

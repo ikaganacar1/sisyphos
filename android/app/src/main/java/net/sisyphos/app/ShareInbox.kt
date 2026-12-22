@@ -12,10 +12,12 @@ data class PendingShare(val serial: Long, val content: SharedContent)
  * into that screen's route; [take] gives the content only to the screen with the same serial. An older new-chat
  * screen still on the back stack (or on top, while the navigation is in flight) can therefore never take it.
  */
-class ShareInbox {
+class ShareInbox(firstSerial: Long = java.security.SecureRandom().nextLong() ushr 2) {
     private val _pending = MutableStateFlow<PendingShare?>(null)
     val pending: StateFlow<PendingShare?> = _pending.asStateFlow()
-    private var next = 0L
+    // Random start: a route restored after a process death still carries a serial of the old process, and a counter
+    // that began at 0 in every process would give the next share the same number.
+    private var next = firstSerial
 
     @Synchronized
     fun offer(content: SharedContent): PendingShare = PendingShare(next++, content).also { _pending.value = it }
