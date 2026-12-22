@@ -3956,3 +3956,11 @@ So, binding for Task 6:
   - A scripted last turn whose text is `to=device_status<|message|><atem:function_calls>…</atem:function_calls>` ends `empty_completion` / `LIMIT_EMPTY`.
 - Task 12's curl check of `tool_choice: "none"` is dropped. This table replaces it.
 - Scripts: scratchpad `tool_choice_none.py`, `final_turn_no_tools.py`, `final_a.py`, `final_b.py`.
+
+### A2 (review round 2): retention contract
+
+How long a tool result lives, and where (spec §11.8):
+
+- Gateway: `tool_proposals.summary` of a non-sensitive tool may hold the whole small result (at most 200 characters; §11.8 allows a short summary). The raw result of a sensitive tool is never stored there.
+- Android: the journal keeps the bounded raw result in `result_json` only until it is reported, or until the row leaves `executed`. This is needed for the offline retry of the report; `markReported` clears it.
+- Open for P4b: decide whether a sensitive result that cannot be reported (the phone stays offline) is dropped after a maximum offline time instead of waiting indefinitely.
