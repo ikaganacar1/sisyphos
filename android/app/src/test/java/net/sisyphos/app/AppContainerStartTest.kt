@@ -84,4 +84,36 @@ class AppContainerStartTest {
         assertEquals(payload.publicEndpoint, done.publicEndpoint)
         assertEquals(payload.lanEndpoint, done.lanEndpoint)
     }
+
+    @Test
+    fun theContainerReportsTheEarliestCertificateExpiryOnceTheOwnerIsPaired() {
+        val running = start()
+        assertEquals(null, running.certificateExpiry.value.earliest) // not paired
+        keys.create()
+        val ca = TestPki.ca(notAfter = 400 * DAY)
+        val device = TestPki.device(ca, keys.publicKey(), notAfter = 10 * DAY)
+        chains.save(device, ca.cert)
+        running.onPaired(payload)
+        waitFor { running.certificateExpiry.value.deviceNotAfter != null }
+        val expiry = running.certificateExpiry.value
+        assertEquals(device.notAfter.time, expiry.earliest)
+        assertTrue(expiry.expiresSoon) // 10 days left
+        // a server leaf that ends sooner takes over
+        val soon = System.currentTimeMillis() + 3 * DAY
+        kotlinx.coroutines.runBlocking { running.settings.setServerCertNotAfter(soon) }
+        waitFor { running.certificateExpiry.value.serverNotAfter == soon }
+        assertEquals(soon, running.certificateExpiry.value.earliest)
+    }
+
+    private fun waitFor(block: () -> Boolean) {
+        val end = System.currentTimeMillis() + 5_000
+        while (!block()) {
+            check(System.currentTimeMillis() < end) { "timed out" }
+            Thread.sleep(10)
+        }
+    }
+
+    private companion object {
+        const val DAY = 86_400_000L
+    }
 }

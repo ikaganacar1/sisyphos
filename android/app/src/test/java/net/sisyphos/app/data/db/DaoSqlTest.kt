@@ -242,7 +242,6 @@ class DaoSqlTest {
             ),
         )
         dao.deleteAcceptedByConversation("c1")
-        assertEquals(setOf("sending", "failed", "other"), dao.observe("c1").first().map { it.id }.toSet() + "other")
         assertEquals(listOf("sending", "failed").sorted(), dao.observe("c1").first().map { it.id }.sorted())
         assertEquals(1, dao.countIn("c2"))
         db.journal().insertIgnore(journal("p1"))

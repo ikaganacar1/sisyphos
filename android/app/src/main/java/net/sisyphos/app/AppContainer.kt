@@ -8,7 +8,10 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.drop
@@ -38,9 +41,11 @@ import net.sisyphos.app.net.api.SisyphosApi
 import net.sisyphos.app.net.events.ConnectionState
 import net.sisyphos.app.net.events.EventsClient
 import net.sisyphos.app.net.tls.AndroidKeyStoreProvider
+import net.sisyphos.app.net.tls.CertificateExpiry
 import net.sisyphos.app.net.tls.ChainStore
 import net.sisyphos.app.net.tls.KeyProvider
 import net.sisyphos.app.net.tls.PinnedTls
+import net.sisyphos.app.net.tls.ServerLeafRecorder
 import net.sisyphos.app.pairing.PairingState
 import net.sisyphos.app.pairing.QrPayload
 import net.sisyphos.app.pairing.keySummary
@@ -62,6 +67,7 @@ import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.WebSocket
 import java.io.File
+import java.util.concurrent.TimeUnit
 
 private val Context.settingsStore by preferencesDataStore(name = "settings")
 
@@ -160,7 +166,37 @@ class AppContainer(context: Context, val keyProvider: KeyProvider = AndroidKeySt
     @Synchronized
     private fun http(): OkHttpClient = httpClient ?: PinnedTls.client(keyProvider, chainStore).newBuilder()
         .addInterceptor(RevocationInterceptor { events.markNeedsPairing() })
+        .addNetworkInterceptor(ServerLeafRecorder(::onServerLeaf))
         .build().also { httpClient = it }
+
+    @Volatile
+    private var lastServerLeaf: Long? = null
+
+    private fun onServerLeaf(notAfter: Long) {
+        if (lastServerLeaf == notAfter) return
+        lastServerLeaf = notAfter
+        appScope.launch { settings.setServerCertNotAfter(notAfter) }
+    }
+
+    /**
+     * When the device and the server certificate end, and whether that is within 30 days (or past). The UI shows
+     * it; nothing notifies. Re-judged every hour, because the process can live for weeks.
+     */
+    val certificateExpiry: StateFlow<CertificateExpiry> by lazy {
+        val hourly = flow {
+            while (true) {
+                emit(Unit)
+                delay(TimeUnit.HOURS.toMillis(1))
+            }
+        }
+        combine(_paired, settings.serverCertNotAfter, hourly) { paired, server, _ ->
+            CertificateExpiry(
+                deviceNotAfter = if (paired) runCatching { chainStore.device()?.notAfter?.time }.getOrNull() else null,
+                serverNotAfter = if (paired) server else null,
+                now = System.currentTimeMillis(),
+            )
+        }.stateIn(appScope, SharingStarted.Eagerly, CertificateExpiry(null, null, System.currentTimeMillis()))
+    }
 
     /** Detaches the client; the caller closes it with [closeHttp]. */
     @Synchronized

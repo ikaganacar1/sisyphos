@@ -4,6 +4,7 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -16,6 +17,9 @@ class Settings(private val store: DataStore<Preferences>) {
     val alertNotifications: Flow<Boolean> = store.data.map { it[NOTIFY_ALERTS] ?: true }
     val answerNotifications: Flow<Boolean> = store.data.map { it[NOTIFY_ANSWERS] ?: true }
     val deviceName: Flow<String?> = store.data.map { it[DEVICE_NAME] }
+
+    /** `notAfter` (epoch ms) of the server's leaf certificate in the last handshake; see CertificateExpiry. */
+    val serverCertNotAfter: Flow<Long?> = store.data.map { it[SERVER_CERT_NOT_AFTER] }
 
     /** The `host:port` pairs of the pairing QR, stored when pairing succeeds. */
     val publicEndpoint: Flow<String?> = store.data.map { it[PUBLIC_ENDPOINT] }
@@ -35,6 +39,9 @@ class Settings(private val store: DataStore<Preferences>) {
         store.edit { it[NOTIFY_ANSWERS] = value }
     }
     suspend fun setDeviceName(value: String?) = put(DEVICE_NAME, value)
+    suspend fun setServerCertNotAfter(value: Long) {
+        store.edit { it[SERVER_CERT_NOT_AFTER] = value }
+    }
 
     suspend fun setEndpoints(publicEndpoint: String, lanEndpoint: String) {
         store.edit {
@@ -54,6 +61,7 @@ class Settings(private val store: DataStore<Preferences>) {
             it.remove(LAN_ENDPOINT)
             it.remove(LAST_ENDPOINT)
             it.remove(DEVICE_NAME)
+            it.remove(SERVER_CERT_NOT_AFTER)
         }
     }
 
@@ -67,6 +75,7 @@ class Settings(private val store: DataStore<Preferences>) {
         val NOTIFY_ALERTS = booleanPreferencesKey("notify_alerts")
         val NOTIFY_ANSWERS = booleanPreferencesKey("notify_answers")
         val DEVICE_NAME = stringPreferencesKey("device_name")
+        val SERVER_CERT_NOT_AFTER = longPreferencesKey("server_cert_not_after")
         val PUBLIC_ENDPOINT = stringPreferencesKey("public_endpoint")
         val LAN_ENDPOINT = stringPreferencesKey("lan_endpoint")
         val NOTIFY_ASKED = booleanPreferencesKey("notify_permission_asked")
