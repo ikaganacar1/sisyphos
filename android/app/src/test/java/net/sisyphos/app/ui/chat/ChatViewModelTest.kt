@@ -200,40 +200,43 @@ class FakeChatBackend : ChatBackend {
         if (openId == conversationId) openId = null
     }
 
+    /** The real store on the fake table: the view model is tested against the real merge rules. */
+    private val store = net.sisyphos.app.data.DraftStore(
+        object : net.sisyphos.app.data.db.TransactionRunner {
+            override suspend fun <T> run(block: suspend () -> T): T = block()
+        },
+        object : net.sisyphos.app.data.db.DraftDao {
+            override suspend fun get(key: String) = drafts[key]
+            override suspend fun upsert(draft: net.sisyphos.app.data.db.DraftEntity) {
+                if (failDraftWrites) throw IOException("disk full")
+                drafts[draft.conversationId] = draft
+            }
+            override suspend fun delete(key: String) { drafts.remove(key) }
+            override suspend fun deleteIfText(key: String, text: String) {
+                if (drafts[key]?.text == text) drafts.remove(key)
+            }
+            override suspend fun inFlightBefore(before: Long) = drafts.values.filter { it.conversationId.startsWith("sending:") }
+        },
+    ) { 0 }
+    var failDraftWrites = false
+
     override suspend fun loadDraft(key: String): net.sisyphos.app.data.db.DraftEntity? {
         loadGate?.await()
-        return drafts[key]
+        return store.load(key)
     }
 
-    override suspend fun saveDraft(key: String, text: String, external: Boolean) {
+    override suspend fun saveDraft(key: String, text: String, external: Boolean, expected: String): net.sisyphos.app.data.db.DraftEntity? {
         savedDrafts += key to text
-        if (text.isBlank()) drafts.remove(key) else drafts[key] = net.sisyphos.app.data.db.DraftEntity(key, text, external, 0)
+        return store.save(key, text, external, expected)
     }
 
-    override suspend fun appendDraft(key: String, text: String, external: Boolean) {
-        val old = drafts[key]
-        drafts[key] = net.sisyphos.app.data.db.DraftEntity(
-            key, if (old == null) text else old.text + "\n\n" + text, external || old?.external == true, 0,
-        )
-    }
-
-    override suspend fun deleteDraftIf(key: String, text: String) {
-        if (drafts[key]?.text == text) drafts.remove(key)
-    }
-
-    override suspend fun holdDraft(from: String, holdKey: String, text: String, external: Boolean) {
-        drafts[holdKey] = net.sisyphos.app.data.db.DraftEntity(holdKey, text, external, 0)
-        deleteDraftIf(from, text)
-    }
-
-    override suspend fun takeOverDraft(moved: String, text: String, external: Boolean) {
-        val old = drafts[""]
-        if (moved.isNotBlank() && old != null && old.text.endsWith(moved)) {
-            drafts[""] = old.copy(text = old.text.removeSuffix(moved) + text, external = external || old.external)
-        } else {
-            appendDraft("", text, external)
-        }
-    }
+    override suspend fun appendDraft(key: String, text: String, external: Boolean) = store.append(key, text, external)
+    override suspend fun deleteDraftIf(key: String, text: String) = store.deleteIfText(key, text)
+    override suspend fun holdDraft(from: String, holdKey: String, text: String, external: Boolean) =
+        store.hold(from, holdKey, text, external)
+    override suspend fun giveBackDraft(key: String, text: String, external: Boolean, holdKey: String?) =
+        store.giveBack(key, text, external, holdKey)
+    override suspend fun takeOverDraft(moved: String, text: String, external: Boolean) = store.takeOver(moved, text, external)
 
     override val deletions: kotlinx.coroutines.flow.Flow<net.sisyphos.app.data.ConversationGone> get() = gone
 
@@ -686,6 +689,50 @@ class ChatViewModelTest {
         assertTrue(backend.calls.contains("send:new-c:ilk sohbetin metni:muse-fast:false:"))
         assertEquals("ikinci sohbetin metni", backend.drafts[""]!!.text)
         assertEquals(setOf(""), backend.drafts.keys) // nothing of the first is left behind
+    }
+
+    @Test
+    fun aFirstNewChatThatFailsWhileASecondOneIsOpenLosesNeitherText() {
+        val (store, first) = dying(null)
+        backend.createGate = kotlinx.coroutines.CompletableDeferred()
+        first.setDraft("birinci sohbetin metni")
+        first.send()
+        store.clear()
+        val second = vm(null)
+        second.setDraft("ikinci")
+        second.screenPaused()
+        backend.failCreate = true
+        backend.createGate!!.complete(Unit) // the create times out: its text goes back to the draft both share
+        second.setDraft("ikinci taslak") // the second screen knows nothing of that and writes its own
+        second.screenPaused()
+        assertEquals("ikinci taslak\n\nbirinci sohbetin metni", backend.drafts[""]!!.text)
+        assertEquals("ikinci taslak\n\nbirinci sohbetin metni", second.state.value.draft) // and shows both
+        assertEquals(setOf(""), backend.drafts.keys)
+    }
+
+    @Test
+    fun sendingTheSecondChatDoesNotSendOrDropTheTextThatCameBackMeanwhile() {
+        val vm = vm(null)
+        vm.setDraft("ikinci taslak")
+        vm.screenPaused()
+        backend.drafts[""] = backend.drafts[""]!!.copy(text = "ikinci taslak\n\nbirinci sohbetin metni")
+        vm.send()
+        assertTrue(backend.calls.contains("send:new-c:ikinci taslak:muse-fast:false:"))
+        assertEquals("", vm.state.value.draft) // not in this conversation
+        assertEquals("birinci sohbetin metni", backend.drafts[""]!!.text) // but in the next new chat
+    }
+
+    @Test
+    fun whenTheDraftCannotBeWrittenBackTheHeldCopyStays() {
+        val vm = vm(null)
+        backend.createGate = kotlinx.coroutines.CompletableDeferred()
+        backend.failCreate = true
+        vm.setDraft("tek kopya")
+        vm.send()
+        backend.failDraftWrites = true // the disk is full when the text should go back
+        backend.createGate!!.complete(Unit)
+        assertEquals("tek kopya", vm.state.value.draft) // in the field
+        assertEquals(listOf("tek kopya"), backend.drafts.filterKeys { it.startsWith("sending:") }.values.map { it.text })
     }
 
     @Test

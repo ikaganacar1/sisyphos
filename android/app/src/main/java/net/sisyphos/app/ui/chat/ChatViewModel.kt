@@ -23,6 +23,9 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
@@ -33,6 +36,7 @@ import net.sisyphos.app.data.ChatRepository
 import net.sisyphos.app.data.ConversationGone
 import net.sisyphos.app.data.IN_FLIGHT_DRAFT
 import net.sisyphos.app.data.NEW_CHAT_DRAFT
+import net.sisyphos.app.data.SEPARATOR
 import net.sisyphos.app.data.ModelInfo
 import net.sisyphos.app.data.db.ConversationEntity
 import net.sisyphos.app.data.db.DraftEntity
@@ -86,7 +90,7 @@ interface ChatBackend {
     suspend fun loadDraft(key: String): DraftEntity?
 
     /** Stores the draft of [key]; blank text removes it. */
-    suspend fun saveDraft(key: String, text: String, external: Boolean)
+    suspend fun saveDraft(key: String, text: String, external: Boolean, expected: String): DraftEntity?
 
     /** Adds [text] after the draft of [key]. */
     suspend fun appendDraft(key: String, text: String, external: Boolean)
@@ -96,6 +100,9 @@ interface ChatBackend {
 
     /** Moves the draft [from] to [holdKey] while its send creates the conversation. */
     suspend fun holdDraft(from: String, holdKey: String, text: String, external: Boolean)
+
+    /** A text whose send failed after its screen was left goes back to the draft [key]; its held copy goes. */
+    suspend fun giveBackDraft(key: String, text: String, external: Boolean, holdKey: String?)
 
     /** What the field of a deleted conversation holds goes to the new chat, in place of the stored copy [moved]. */
     suspend fun takeOverDraft(moved: String, text: String, external: Boolean)
@@ -268,6 +275,19 @@ class ChatViewModel(
         build(r, text, webOn, files, extras)
     }.stateIn(viewModelScope, SharingStarted.Eagerly, ChatUiState(conversationId = conversationId.value))
 
+    // Declared before `init`: it starts reading the draft, and a property further down would be reset afterwards.
+
+    /** No more draft writes: the conversation is gone, or the screen is leaving with its text moved elsewhere. */
+    @Volatile private var detached = false
+    private var persistJob: Job? = null
+    private val writeSeq = AtomicLong()
+    private var writtenSeq = 0L
+    private val writeLock = Mutex()
+
+    /** What the store holds for [persistedKey] as far as this screen knows (read or written last). */
+    @Volatile private var persisted = Draft()
+    @Volatile private var persistedKey: String = NEW_CHAT_DRAFT
+
     init {
         conversationId.value?.let { open(it) }
         viewModelScope.launch { restoreDraft() }
@@ -360,7 +380,8 @@ class ChatViewModel(
             val kept = movedText || typed.text.isNotBlank()
             if (typed.text.isNotBlank()) {
                 try {
-                    backend.takeOverDraft(persisted.text, typed.text, typed.external)
+                    val moved = if (persistedKey == conversationId.value) persisted.text else ""
+                    backend.takeOverDraft(moved, typed.text, typed.external)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) {
@@ -376,16 +397,6 @@ class ChatViewModel(
     /** The key of this chat's draft; `""` while it has no conversation yet. */
     private fun draftKey(): String = conversationId.value ?: NEW_CHAT_DRAFT
 
-    /** No more draft writes: the conversation is gone, or the screen is leaving with its text moved elsewhere. */
-    @Volatile private var detached = false
-    private var persistJob: Job? = null
-    private val writeSeq = AtomicLong()
-    private var writtenSeq = 0L
-    private val writeLock = Mutex()
-
-    /** What the store holds for this chat as far as this screen knows (read or written last). */
-    @Volatile private var persisted = Draft()
-
     private suspend fun restoreDraft() {
         val key = draftKey()
         val stored = try {
@@ -394,7 +405,9 @@ class ChatViewModel(
             throw e
         } catch (_: Exception) {
             null
-        } ?: return
+        }
+        persistedKey = key
+        if (stored == null) return
         persisted = Draft(stored.text, 0, stored.external)
         // Typed before the read came back: the stored text stays in front of it, nothing is overwritten.
         draft.update { cur ->
@@ -422,6 +435,7 @@ class ChatViewModel(
         val cur = draft.value
         if (cur.text != persisted.text || cur.text == (stored?.text ?: "")) return
         persisted = Draft(stored?.text ?: "", 0, stored?.external == true)
+        persistedKey = draftKey()
         replaceDraft(external = stored?.external == true) { stored?.text ?: "" }
     }
 
@@ -442,27 +456,45 @@ class ChatViewModel(
         return Snapshot(writeSeq.incrementAndGet(), draftKey(), cur.text, cur.external)
     }
 
-    /** Writes the field now (screen paused or going away, or a send is about to start); returns the write. */
-    private fun flushDraft(): Job {
+    /** Writes the field now (screen paused or going away, or a send is about to start); true once it is stored. */
+    private fun flushDraft(): Deferred<Boolean> {
         persistJob?.cancel()
         val snap = snapshot()
-        return backend.scope.launch { write(snap) }
+        return backend.scope.async { write(snap) }
     }
 
-    /** Writes in order: a snapshot older than one already written is dropped. */
-    private suspend fun write(snap: Snapshot) {
-        writeLock.withLock {
-            if (snap.seq < writtenSeq) return
-            try {
-                backend.saveDraft(snap.key, snap.text, snap.external)
-                writtenSeq = snap.seq
-                if (snap.key == draftKey()) persisted = Draft(snap.text, 0, snap.external)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                // The next change writes again; the text is still in the field.
-            }
+    /**
+     * Writes in order: a snapshot older than one already written is dropped. What something else added to the stored
+     * draft meanwhile is kept behind the text and shown in the field too. False when nothing could be written.
+     */
+    private suspend fun write(snap: Snapshot): Boolean = writeLock.withLock {
+        if (snap.seq < writtenSeq) return true
+        val known = if (snap.key == persistedKey) persisted else Draft()
+        // Nothing new to say: writing it again could bring back what another screen has sent or cleared.
+        if (snap.text == known.text && snap.external == known.external) {
+            writtenSeq = snap.seq
+            return true
         }
+        try {
+            val stored = backend.saveDraft(snap.key, snap.text, snap.external, known.text)
+            writtenSeq = snap.seq
+            if (snap.key != draftKey()) return true
+            persisted = Draft(stored?.text.orEmpty(), 0, stored?.external == true)
+            persistedKey = snap.key
+            // While a send is on its way the field belongs to the next message: what was added stays in the store.
+            if (stored != null && stored.text != snap.text && !sending) showAdded(snap.text, stored)
+            true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            false // the next change writes again; the text is still in the field
+        }
+    }
+
+    private fun showAdded(written: String, stored: DraftEntity) = draft.update {
+        val added = if (written.isBlank()) stored.text else stored.text.removePrefix(written + SEPARATOR)
+        val text = if (it.text.isBlank()) added else it.text + SEPARATOR + added
+        Draft(text, it.version + 1, it.external || stored.external)
     }
 
     // ---- intents ----
@@ -530,7 +562,10 @@ class ChatViewModel(
                 if (heldKey == NEW_CHAT_DRAFT) {
                     // Every new chat shares that key: give this text its own while the conversation is created.
                     val own = IN_FLIGHT_DRAFT + java.util.UUID.randomUUID()
-                    if (runCatching { backend.holdDraft(heldKey, own, sentDraft, external) }.isSuccess) heldKey = own
+                    if (runCatching { backend.holdDraft(heldKey, own, sentDraft, external) }.isSuccess) {
+                        heldKey = own
+                        persisted = Draft() // the shared draft no longer is what this screen wrote there
+                    }
                     coroutineContext.ensureActive()
                 }
                 val id = conversationId.value ?: try {
@@ -578,17 +613,17 @@ class ChatViewModel(
         val key = draftKey()
         if (cleared || detached) {
             detached = true // the text is in the store now; nothing of this screen may write over it
-            // The text may still be in the store (the send flushed it there and nothing took it out): not twice.
-            if (backend.loadDraft(key)?.text?.contains(text) != true) backend.appendDraft(key, text, external)
-            if (fromKey != null && fromKey != key) backend.deleteDraftIf(fromKey, text)
+            // If this fails, the copy the send holds is still stored; the next start brings it back.
+            runCatching { backend.giveBackDraft(key, text, external, fromKey) }
+            currentCoroutineContext().ensureActive()
             return
         }
         draft.update {
             Draft(if (it.text.isEmpty()) text else text + "\n" + it.text, it.version + 1, it.external || external)
         }
         if (fromKey != null && fromKey != key) {
-            flushDraft().join() // stored under its own key first, so that it is never in neither place
-            backend.deleteDraftIf(fromKey, text)
+            // Stored under its own key first. If that fails the held copy stays: the next start brings it back.
+            if (flushDraft().await()) backend.deleteDraftIf(fromKey, text)
         }
         if (attachments.value.isEmpty()) attachments.value = files
     }

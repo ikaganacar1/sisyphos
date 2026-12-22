@@ -300,7 +300,7 @@ suspend fun DraftDao.append(key: String, text: String, external: Boolean, now: L
     upsert(
         DraftEntity(
             key,
-            if (old == null || old.text.isBlank()) text else old.text + "\n\n" + text,
+            if (old == null || old.text.isBlank()) text else old.text + net.sisyphos.app.data.SEPARATOR + text,
             external || old?.external == true,
             now,
         ),

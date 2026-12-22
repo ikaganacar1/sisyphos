@@ -91,7 +91,8 @@ class RepositoryChatBackend(
     override fun clearOpen(conversationId: String) = chat.clearOpen(conversationId)
     override suspend fun loadDraft(key: String) = drafts.load(key)
 
-    override suspend fun saveDraft(key: String, text: String, external: Boolean) = drafts.save(key, text, external)
+    override suspend fun saveDraft(key: String, text: String, external: Boolean, expected: String) =
+        drafts.save(key, text, external, expected)
 
     override suspend fun appendDraft(key: String, text: String, external: Boolean) = drafts.append(key, text, external)
 
@@ -99,6 +100,9 @@ class RepositoryChatBackend(
 
     override suspend fun holdDraft(from: String, holdKey: String, text: String, external: Boolean) =
         drafts.hold(from, holdKey, text, external)
+
+    override suspend fun giveBackDraft(key: String, text: String, external: Boolean, holdKey: String?) =
+        drafts.giveBack(key, text, external, holdKey)
 
     override suspend fun takeOverDraft(moved: String, text: String, external: Boolean) =
         drafts.takeOver(moved, text, external)

@@ -553,6 +553,39 @@ class RepositoriesTest {
     }
 
     @Test
+    fun aDraftWriteNeverOverwritesWhatSomethingElseAdded() = runTest {
+        val store = DraftStore(fakes.tx, fakes.drafts) { 1 }
+        store.save("", "ikinci", false)
+        store.append("", "geri dönen", true) // a failed send of another chat gives its text back
+        val stored = store.save("", "ikinci taslak", false, expected = "ikinci")!!
+        assertEquals("ikinci taslak\n\ngeri dönen", stored.text)
+        assertTrue(stored.external)
+        assertEquals("ikinci taslak!\n\ngeri dönen", store.save("", "ikinci taslak!\n\ngeri dönen", true, stored.text)!!.text)
+        assertNull(store.save("", "", false, "ikinci taslak!\n\ngeri dönen")) // emptied by the owner, who saw all of it
+        // a writer that knows nothing keeps what is there
+        store.append("", "başkası", false)
+        assertEquals("yeni\n\nbaşkası", store.save("", "yeni", false)!!.text)
+        // and one whose expectation no longer fits keeps it too, in the draft that all new chats share
+        assertEquals("üç\n\nyeni\n\nbaşkası", store.save("", "üç", false, "eski")!!.text)
+    }
+
+    @Test
+    fun holdingATextLeavesWhatWasAddedBehindIt() = runTest {
+        val store = DraftStore(fakes.tx, fakes.drafts) { 1 }
+        store.save("", "gönderilen", false)
+        store.append("", "geri dönen", false)
+        store.hold("", "sending:1", "gönderilen", false)
+        assertEquals("geri dönen", fakes.drafts.get("")!!.text)
+        assertEquals("gönderilen", fakes.drafts.get("sending:1")!!.text)
+        store.giveBack("", "gönderilen", false, "sending:1") // that send failed as well
+        assertEquals("geri dönen\n\ngönderilen", fakes.drafts.get("")!!.text)
+        assertNull(fakes.drafts.get("sending:1"))
+        store.giveBack("c1", "metin", false, null)
+        store.giveBack("c1", "metin", false, null) // still there: not twice
+        assertEquals("metin", fakes.drafts.get("c1")!!.text)
+    }
+
+    @Test
     fun aTextWhoseSendDiedWithTheProcessComesBackAsTheNewChatsDraft() = runTest {
         val store = DraftStore(fakes.tx, fakes.drafts) { 50 }
         store.save("", "ilk", false)
