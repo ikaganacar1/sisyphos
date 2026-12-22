@@ -17,10 +17,35 @@ KillSignal=SIGQUIT
 TimeoutStopSec=10
 Restart=on-failure
 RestartSec=3
+UMask=0027
 NoNewPrivileges=yes
 PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+# Under strict the whole file system is read-only except what systemd adds itself: RuntimeDirectory= (the pid file
+# and nginx's temp directories) and LogsDirectory= (the logs).
 ProtectHome=yes
-ProtectSystem=full
+ProtectProc=invisible
+ProcSubset=pid
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RemoveIPC=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+# nginx's master runs as root and must keep what it does at start: chown the temp directories and logs to the worker
+# user (CAP_CHOWN), open logs that already belong to that user and read the 0600 key (CAP_DAC_OVERRIDE), drop to
+# www-data with the gateway's group (CAP_SETUID, CAP_SETGID) and signal its workers (CAP_KILL). Workers hold nothing.
+CapabilityBoundingSet=CAP_CHOWN CAP_DAC_OVERRIDE CAP_SETUID CAP_SETGID CAP_KILL
 
 [Install]
 WantedBy=multi-user.target

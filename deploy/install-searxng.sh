@@ -3,8 +3,9 @@
 #   sudo deploy/install-searxng.sh
 # Idempotent and independent of the repository: the settings and the pinned image digest live in this script. An
 # existing secret_key is kept; the container is recreated only when the settings or the `docker run` arguments change.
-# The old container and settings stay available until the new container answers: on a failed health check the old
-# ones are put back.
+# The old container and settings stay available until the new container answers: on a failed health check, and on
+# INT or TERM during one, the old ones are put back. An interrupted run is judged by the next run the same way: a
+# leftover new container must pass the health check before the old one is dropped.
 set -euo pipefail
 umask 022
 cd /
@@ -81,13 +82,11 @@ wait_healthy() {  # succeeds once SearXNG answers with a results list; gives up 
 
 recover_leftovers() {  # an interrupted run left $NAME-prev (and maybe settings.yml.prev) behind
     if docker inspect "$NAME-prev" >/dev/null 2>&1; then
-        if [[ "$(docker inspect --format '{{ .State.Running }}' "$NAME" 2>/dev/null || true)" == true ]]; then
-            docker rm -f "$NAME-prev" >/dev/null   # the new one came up: the old one is no longer needed
-        else                                      # the new one is missing or dead: the old one was the last good one
-            docker rm -f "$NAME" >/dev/null 2>&1 || true
-            if [[ -f $DIR/settings.yml.prev ]]; then mv -f "$DIR/settings.yml.prev" "$DIR/settings.yml"; fi
-            docker rename "$NAME-prev" "$NAME"
-            docker start "$NAME" >/dev/null
+        if [[ "$(docker inspect --format '{{ .State.Running }}' "$NAME" 2>/dev/null || true)" == true ]] \
+                && wait_healthy; then
+            docker rm -f "$NAME-prev" >/dev/null   # the new one came up and answers: the old one is not needed
+        else                                      # the new one is missing, dead or unhealthy: the old one was the last good
+            rollback
             echo "install-searxng: restored $NAME left from an interrupted run" >&2
         fi
     fi
@@ -105,10 +104,23 @@ rollback() {  # the new container failed: remove it, then bring the old containe
     fi
 }
 
+PENDING=false  # a new container replaced the old one and has not passed the health check yet
+
+on_signal() {  # $1 = exit status
+    trap - INT TERM
+    if [[ $PENDING == true ]]; then
+        echo "install-searxng: interrupted before the health check passed; putting the old container back" >&2
+        rollback
+    fi
+    exit "$1"
+}
+
 require_root() { [[ $EUID -eq 0 ]] || die "run it with sudo"; }
 
 main() {
     require_root
+    trap 'on_signal 130' INT
+    trap 'on_signal 143' TERM
     [[ $# -eq 0 ]] || die "usage: sudo deploy/install-searxng.sh"
     local secret="" want current running replaced=false
 
@@ -142,6 +154,7 @@ main() {
             docker rm -f "$NAME" >/dev/null 2>&1 || true
         fi
         replaced=true
+        PENDING=true
         if ! docker run -d --name "$NAME" --label "sisyphos.want=$want" "${RUN_ARGS[@]}"; then
             rollback
             die "docker run failed; rolled back"
@@ -157,6 +170,7 @@ main() {
         rm -f "$DIR/settings.yml.prev"   # the settings did not change: the backup is a stale copy
         die "the running $NAME (unchanged) does not answer with a results list; left as it is"
     fi
+    PENDING=false
     echo "SearXNG answers on http://$PORT"
     docker rm -f "$NAME-prev" >/dev/null 2>&1 || true
     rm -f "$DIR/settings.yml.prev"

@@ -1,10 +1,93 @@
-# llama-swap geçişi
+# Sisyphos AI sunucusu
 
-Sunucudaki etkin llama.cpp override dosyası `11435` üzerinde v0.7.0-dev derlemesini başlatıyor. Paket, bu portta parolasız yönetim panelini ve mevcut OpenAI HTTP istemcileri için `/v1/...` yönlendirmesini sunar. Asıl router `11345` üzerinde çalışır. `11435/` adresinde yönetim paneli, `11345/ui/` adresinde llama-swap arayüzü açılır.
+Tek kullanıcılı, kendi sunucunuzda çalışan bir yapay zekâ sunucusu. Altı parçadan oluşur:
 
-`config.legacy.yaml` mevcut INI dosyasındaki 15 modelin önizlemesidir. Kurucu eski router'ın canlı `/v1/models` çıktısından alias ve çalışan komutları alır. Böylece router'ın diskten veya önbellekten keşfettiği ek modeller de aktarılır. llama-swap genel boşta kalma süresini `globalTTL: 300` ile tanımlar.
+| Parça | Ne yapar | Nerede çalışır | Kod |
+|---|---|---|---|
+| Router (llama-swap) | Modelleri istek geldikçe yükler ve boşaltır; OpenAI uyumlu `/v1/...` yollarını sunar | `:11345` | `config.legacy.yaml`, `generate.py`, `llama-swap.service` |
+| Yönetim paneli | Model, ayar, indirme, aktivite ve sohbet ekranları; `/v1/` isteklerini router'a iletir | `:11435`, parola yoktur | `admin/`, `llama-swap-admin.service` |
+| Gateway | Android uygulamasının API'si: sohbet, web araması, dosya, telefon araçları | unix soketi, doğrudan erişilmez | `gateway/` |
+| Edge | Gateway'in önündeki nginx; geçerli sertifikası olmayan istemciyi kabul etmez (mTLS) | `:25565` | `deploy/edge/`, `deploy/systemd/` |
+| SearXNG | Gateway'in web araması için kullandığı arama motoru (Docker konteyneri) | `127.0.0.1:8890` | `deploy/install-searxng.sh` |
+| Android uygulaması | Telefondaki istemci | telefon | `android/` ([android/README.md](android/README.md)) |
 
-## Sunucuda uygulama
+Tasarım belgeleri: [mobil v1 tasarımı](docs/superpowers/specs/2026-12-21-sisyphos-mobile-v1-design.md), [P4 telefon araçları tasarımı](docs/superpowers/specs/2026-12-22-p4-phone-tools-design.md). Uygulama planları `docs/superpowers/plans/` altındadır. Uzun vadeli kararlar [Sisyphos-Deep-Research.md](Sisyphos-Deep-Research.md) ve [Sisyphos-Mobile-Voice-Agents.md](Sisyphos-Mobile-Voice-Agents.md) dosyalarında.
+
+Bu depo herkese açıktır. Gerçek IP adresleri, anahtarlar, sertifikalar, `deploy/host.env`, `local.properties` ve imza anahtarı depoya girmez. Belgelerdeki `203.0.113.x` ve `192.0.2.x` adresleri örnektir; yerel ağ örnekleri `10.10.10.10` kullanır.
+
+## Nereye kurulur
+
+| Parça | Dosyalar | Servis |
+|---|---|---|
+| Router | `/usr/local/bin/llama-swap`, `/etc/llama-swap/config.yaml` (yedekler `/etc/llama-swap/backups/`) | `llama-swap.service` |
+| Panel | `/opt/llama-swap-admin` (kod ve `venv`); durum dosyaları `/var/lib/llama-swap-admin` | `llama-swap-admin.service`, `/etc/polkit-1/rules.d/49-llama-swap-admin.rules` |
+| Gateway | `/opt/sisyphos-gateway/releases/<commit>`, `current` bağlantısı, `rollback/`; ayarlar `/etc/sisyphos/` (`host.env`, `capabilities.yaml`, `pki/`); veritabanı `/var/lib/sisyphos-gateway/gateway.sqlite` | `sisyphos-gateway.service`, soket `/run/sisyphos-gateway/gateway.sock` |
+| Edge | `/etc/sisyphos/edge/nginx.conf`; günlükler `/var/log/sisyphos-edge/` (döndürme ayarı `/etc/logrotate.d/sisyphos-edge`) | `sisyphos-edge.service` |
+| SearXNG | `/etc/sisyphos/searxng/settings.yml` | Docker konteyneri `sisyphos-searxng` |
+
+## Kurulum, güncelleme, geri alma
+
+Kurulum betikleri `sudo` ile, yani root olarak çalışır. Kurulacak sürümü commit'in 40 karakterlik tam kimliğiyle verirsiniz. Depo sahibi o commit'i `git archive` ile dışa aktarır ve betik yalnızca bu kopyayı kurar; root olarak depo dizininde git veya Python çalıştırılmaz. Betik kendisini de o commit'teki kopyasıyla karşılaştırır ve yerel bir değişiklik varsa kurulum başlamadan durur. Betikler güvenlik duvarına, Docker'a ve `:25565` dinleyicisine dokunmaz; dışarıya açmak ayrı bir adımdır ve elle yapılır.
+
+| | İlk kurulum | Güncelleme | Geri alma |
+|---|---|---|---|
+| Router ve panel | `sudo ./install.sh verified-vllm.json` (aşağıda "İlk kurulum") | panel: `sudo deploy/install-panel.sh <commit>`; router: aşağıya bakın | panel: başarısız olursa kendiliğinden; elle: `/var/backups/llama-swap/panel-previous` |
+| Gateway ve edge | önce `deploy/host.env` dosyasını oluşturun (örnek: `deploy/host.env.example`), sonra `sudo deploy/install-gateway.sh <commit>` | aynı komut, yeni commit ile | `sudo deploy/install-gateway.sh --rollback` |
+| SearXNG | `sudo deploy/install-searxng.sh` | aynı komut | sağlık denetimi başarısız olursa kendiliğinden |
+
+**Gateway.** Betik her sürümü `/opt/sisyphos-gateway/releases/<commit>` altına, karma değerleri sabitlenmiş paketlerle kurar. PKI'yı yalnızca bir kez oluşturur. Edge ayarını önce hazırlayıp `nginx -t` ile dener; `current` bağlantısını ancak bundan sonra değiştirir. Sürüm değişirken sırasıyla şunlar olur:
+
+1. Çalışan gateway durdurulur.
+2. Veritabanı (`gateway.sqlite`) ve değişecek dosyalar `/opt/sisyphos-gateway/rollback` altına kopyalanır.
+3. Yeni sürüm başlatılır ve gateway'in soketi en çok 30 saniye boyunca yoklanır.
+
+Gateway yanıt vermezse betik hata ile çıkar; `journalctl -u sisyphos-gateway -n 50` komutunu ve geri alma komutunu yazar. Kurulumdan önce kapalı olan gateway kapalı kalır. Aynı sürümü yeniden kurmak mevcut yedeği silmez. Edge'in servis dosyası değiştiyse ve edge çalışıyorsa, betik edge'i `reload` ile değil, yeniden başlatarak devreye alır; çünkü `reload` eski sandbox ayarlarını korur ve yeni ayarın hatası ancak bir sonraki açılışta ortaya çıkar. Ardından `127.0.0.1:25565` adresine TLS bağlantısı kurulabildiğini denetler. Edge açılmazsa önceki servis dosyasını geri koyar, bunu açıkça yazar ve hata ile çıkar; sürümün geri kalanı kurulu kalır.
+
+`sudo deploy/install-gateway.sh --rollback` dosyaları, `current` bağlantısını ve veritabanını yedekten geri koyar, gateway'i yeniden başlatır ve yoklar. Yeni sürüm veritabanını yeni şemaya çevirmiş olabilir ve eski sürüm bu şemayı okuyamaz; bu yüzden veritabanı da eski haline döner. **Güncellemeden sonra yazılan mesajlar kaybolur.** Betik bunu söyler ve devam etmek için `yes` yazmanızı ister. Geri alınan veritabanının kopyası `/opt/sisyphos-gateway/rolled-back/<zaman>/` altında saklanır; hiçbir zaman üzerine yazılmaz. Yedek yoksa veya bu sürüm zaten geri alınmışsa betik hiçbir şey yapmadan durur.
+
+**Panel.** `sudo deploy/install-panel.sh <commit>` şunları yapar:
+
+1. `admin/` klasörünü commit'ten dışa aktarır.
+2. Şu anki dosyaları ve servis dosyasını `/var/backups/llama-swap/panel-previous` altına yedekler.
+3. Yeni dosyaları `/opt/llama-swap-admin` içine koyar. `requirements.txt` değiştiyse yeni paket sürümlerini `venv`'e kurar; değişmediyse `venv`'e dokunmaz.
+4. Paneli yeniden başlatır ve `http://127.0.0.1:11435/api/status` adresini yoklar.
+
+Panel yanıt vermezse eski dosyaları, servis dosyasını ve paket sürümlerini geri koyar. `/etc/llama-swap`, panelin veritabanı ve llama-swap'e dokunmaz. Depodaki servis dosyasında gerçek Tailscale değerleri yoktur, yalnızca yer tutucular vardır: `LLAMA_ADMIN_PANEL_HOSTS` satırı güncellemede kurulu dosyadaki haliyle korunur. İlk kurulumdan sonra `/etc/systemd/system/llama-swap-admin.service` içindeki `TAILSCALE_IP` ve `TAILNET_NAME` yer tutucularını bu makinenin değerleriyle değiştirin, ardından `sudo systemctl daemon-reload && sudo systemctl restart llama-swap-admin` çalıştırın.
+
+**Router.** llama-swap ikilisini ve `config.yaml` dosyasını güncelleyen bir betik yoktur. `config.yaml` panelin yapılandırma ekranından değişir. İkiliyi güncellemek için yeni sürümü elle indirip `/usr/local/bin/llama-swap` üzerine koyun; `config.yaml` yedekleri `/etc/llama-swap/backups/` altındadır.
+
+**SearXNG.** Konteyner görüntüsü betiğin içinde karma değeriyle sabitlenmiştir. Betik eski konteyneri ve ayarları, yeni konteyner sağlık denetimini geçene kadar saklar. Denetim başarısız olursa veya betik Ctrl-C ile kesilirse eskisini geri koyar.
+
+**Edge günlükleri.** Geçerli sertifikası olmayan istekler istek satırı olmadan, kısa bir satır olarak kaydedilir; doğrulanmış cihazların istekleri tam satırla kaydedilir. `logrotate` günde bir çalışır. `maxsize 50M` bir günlük dosyasını yaklaşık 50 MB ile sınırlar (üstüne en çok bir günlük büyüme eklenebilir).
+
+## Telefon eşleştirme ve iptal
+
+```bash
+sudo sisyphos-pair add --name telefon     # terminalde bir QR gösterir; pencere 120 saniye açık kalır
+sudo sisyphos-pair list
+sudo sisyphos-pair revoke telefon         # açık bağlantı en geç 30 saniyede kapanır
+```
+
+Eşleştirme akışı (QR'ı okutma, anahtar özetini terminalde onaylama) [android/README.md](android/README.md) dosyasında anlatılır. `sisyphos-pair` komutu, gateway kurulurken `/usr/local/sbin/` altına bağlanır. Sunucu sertifikasını yenilemek için `sudo sisyphos-pair renew-server` çalıştırın, ardından `sudo systemctl reload sisyphos-edge`.
+
+## Testler
+
+| Takım | Komut | Not |
+|---|---|---|
+| Gateway | `cd gateway && python -m pytest -q -p no:cacheprovider` | `gateway/.venv` içinde çalıştırın. Edge testleri geçici bir nginx başlatır (nginx yoksa atlanır). Kurulum betikleri sahte komutlarla sınanır, root gerekmez. |
+| Panel | `cd admin && python -m pytest -q tests` | |
+| Android | `cd android && ./gradlew testDebugUnitTest assembleDebug` | JDK ve Android SDK 36 gerekir. |
+| Panel: yükleme ayrıştırıcısı | `python3 test_loading.py` | `admin/tests/data/agent-live.log` kaydını okur. |
+| Panel: bağlantı yükü | `bash run_connections.sh` | Panelin geçici bir kopyasını `18435` portunda açar ve 100 canlı akış dener. Her dizinden çalışır. |
+| Canlı doğrulamalar | `verify_vllm.py`, `verify_router.py`, `smoke_11435.py` | Gerçek modelleri yükler; yalnızca kurulum sırasında veya bilerek çalıştırın. |
+
+`.github/workflows/tests.yml` her push ve pull request'te gateway testlerini (Python 3.12) ve Android birim testlerini, ardından `assembleDebug` derlemesini çalıştırır.
+
+## Panelde sohbet ve geçmiş
+
+Panelin **Sohbet** sayfası router'daki modellerle konuşmak içindir; sohbet geçmişi tarayıcıda saklanır. **Geçmiş** sayfası günlük istek ve GPU ölçümlerini gösterir (İstanbul saati). Bir `selector` modelinin `metadata` bölümüne `sisyphos_round_robin: <N>` yazılırsa panel, gelen istekleri o selector'ın hedef modelleri arasında sırayla dağıtır ve her hedefe aynı anda en çok N istek verir. Bunun için en az iki, birbirinden farklı hedef gerekir.
+
+## İlk kurulum: router ve panel
 
 Sunucu oturumu NVIDIA aygıtlarına, systemd'ye ve indirme ağına erişebilmelidir. Keşifte iki RTX 3090 ve ayrıca GPU 0'ı kullanabilen ayrı bir `llama-qwen36-3090.service` bulundu. Başlatmadan önce `nvidia-smi` ile GPU'ların boş olduğuna bakın.
 
@@ -27,7 +110,7 @@ sudo ./install.sh "$PWD/verified-vllm.json"
 
 Kurucu GitHub Linux amd64 varlığının SHA-256 değerini denetler, eski dosyaları `/var/backups/llama-swap/` altına yedekler ve yeni YAML'ı llama-swap ikilisiyle doğrular. Canlı geçişte önceki model kataloğunu, Qwen reasoning yanıtını, embedding modeline otomatik takası, unload sonrası GPU taban değerine dönüşü ve panel erişimini kontrol eder. Geçiş denetimi başarısız olursa önceki servisi geri başlatır. Kurulum dosyaları teşhis için diskte kalır.
 
-Yönetim paneline Tailscale, sunucunun loopback adresi ve serviste `LLAMA_ADMIN_LAN_NETWORKS` ile belirtilen yerel ağlar üzerinden doğrudan erişilir. Yerel ağ adresi `http://10.10.10.10:11435/`, Tailscale adresi `http://100.101.152.12:11435/`. `/v1/` API yolları yerel ağ ve Tailscale üzerinden parolasız çalışır. Panel değişikliklerinden önceki yapılandırmalar `/etc/llama-swap/backups/` içinde tutulur. Panel ve servis başlangıç betikleri `/opt/llama-swap-admin`, `/etc/llama-swap/config.yaml`, `/usr/local/bin/llama-swap`, `/etc/systemd/system/llama-swap.service`, `/etc/systemd/system/llama-swap-admin.service` ve `/etc/polkit-1/rules.d/49-llama-swap-admin.rules` yollarını kullanır.
+Yönetim paneline Tailscale, sunucunun loopback adresi ve serviste `LLAMA_ADMIN_LAN_NETWORKS` ile belirtilen yerel ağlar üzerinden doğrudan erişilir. Yerel ağ adresi `http://10.10.10.10:11435/`, Tailscale adresi `http://<TAILSCALE_ADRESİ>:11435/`. `/v1/` API yolları yerel ağ ve Tailscale üzerinden parolasız çalışır. Panel değişikliklerinden önceki yapılandırmalar `/etc/llama-swap/backups/` içinde tutulur. Panel ve servis başlangıç betikleri `/opt/llama-swap-admin`, `/etc/llama-swap/config.yaml`, `/usr/local/bin/llama-swap`, `/etc/systemd/system/llama-swap.service`, `/etc/systemd/system/llama-swap-admin.service` ve `/etc/polkit-1/rules.d/49-llama-swap-admin.rules` yollarını kullanır.
 
 ## Yönetim paneli
 

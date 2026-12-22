@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Install or upgrade sisyphos-gateway and its nginx edge (spec §13, P1b D1-D4, D9-D10, Task 8 amendments):
 #   sudo deploy/install-gateway.sh <full 40-character commit sha>
+#   sudo deploy/install-gateway.sh --rollback
 #
 # Trust model: the checkout's owner is trusted as root-equivalent (a sudoer, and root installs and runs the code they
 # commit); a compromised owner account is out of scope. What this script guarantees is narrower:
@@ -9,8 +10,15 @@
 #   files in that export;
 # - it refuses to run if it differs from the committed copy of itself (an accidental local edit);
 # - nothing live changes until the release venv, the PKI and the staged edge configuration have all been checked.
-# The files of the release being replaced are kept in /opt/sisyphos-gateway/rollback. It never touches the firewall,
-# containers or the 25565 listener: the cutover is a separate, explicit step.
+# The files of the release being replaced, and the gateway database as the old release left it, are kept in
+# /opt/sisyphos-gateway/rollback (a newer release migrates the database and the older one refuses it, so the database
+# is part of the bundle). The gateway is stopped while the database is copied. After a start the script probes the
+# gateway's unix socket and exits non-zero when nothing answers; a gateway that was stopped before stays stopped.
+# A running edge is restarted (not reloaded: a reload keeps the old sandbox) when its unit file changed, and checked with
+# a TLS connection; if it does not come up, the previous unit file is put back and the script exits non-zero. A stopped
+# edge stays stopped.
+# `--rollback` puts the bundle back and probes again, and refuses to run twice for the same release; it loses what the gateway stored since the upgrade, so it asks.
+# It never touches the firewall, containers or the 25565 listener: the cutover is a separate, explicit step.
 set -euo pipefail
 umask 022
 
@@ -22,7 +30,15 @@ PREFIX=/opt/sisyphos-gateway
 ETC=/etc/sisyphos
 STATE=/var/lib/sisyphos-gateway
 LOCK=/run/sisyphos-install.lock  # /run is root-only; /run/lock is world-writable
+UNIT_DIR=/etc/systemd/system
+LOGROTATE_FILE=/etc/logrotate.d/sisyphos-edge
+SOCKET=/run/sisyphos-gateway/gateway.sock
+EDGE_URL=https://127.0.0.1:25565/  # a client without a certificate gets HTTP 400 from a live edge
+PAIR_LINK=/usr/local/sbin/sisyphos-pair
+PROBE_SECONDS=30  # how long a started gateway has to answer on its socket
+PROBE_SLEEP=1
 SRC=""
+STOPPED=false  # this run stopped the gateway and has not started it again yet
 
 step() { printf '\n== %s\n' "$*"; }
 die() { printf 'install-gateway: %s\n' "$*" >&2; exit 1; }
@@ -39,9 +55,215 @@ host_value() {  # KEY from deploy/host.env, read as data by the owner, never sou
     printf '%s' "$value"
 }
 
+cleanup() {  # on any exit: drop the export, and never leave behind a gateway that this run stopped
+    local result=$?
+    if [[ -n $SRC ]]; then rm -rf "$SRC"; fi
+    if [[ $STOPPED == true ]]; then
+        STOPPED=false
+        printf 'install-gateway: stopped before it finished; starting the gateway again\n' >&2
+        systemctl restart sisyphos-gateway || true
+    fi
+    exit "$result"
+}
+
+unit_wanted() {  # $1 = unit: was it meant to run? A crash-looping one is "activating" or "failed", not "active"
+    case "$(systemctl show -p ActiveState --value "$1" 2>/dev/null || true)" in
+        active|activating|reloading|failed) return 0 ;;
+    esac
+    return 1
+}
+gateway_wanted() { unit_wanted sisyphos-gateway; }
+
+probe_edge() {  # the unit is active and a TLS connection is accepted (HTTP 400 without a certificate counts)
+    local deadline=$((SECONDS + PROBE_SECONDS)) code
+    while ((SECONDS < deadline)); do
+        if systemctl is-active --quiet sisyphos-edge; then
+            code="$(curl -sk -o /dev/null -w '%{http_code}' --connect-timeout 2 --max-time 5 "$EDGE_URL" 2>/dev/null \
+                    || true)"
+            if [[ -n $code && $code != 000 ]]; then return 0; fi
+        fi
+        sleep "$PROBE_SLEEP"
+    done
+    return 1
+}
+
+refresh_edge() {  # $1 = a copy of the edge unit that was installed before ("" if none), $2 = true if the unit changed
+    if [[ $2 != true ]]; then
+        if systemctl is-active --quiet sisyphos-edge; then systemctl reload sisyphos-edge; fi
+        return 0
+    fi
+    # A reload keeps the old sandbox: a unit that cannot start would only show at the next reboot. A stopped edge stays so.
+    unit_wanted sisyphos-edge || return 0
+    systemctl restart sisyphos-edge || true
+    if probe_edge; then echo "the edge answers on $EDGE_URL"; return 0; fi
+    printf 'install-gateway: THE EDGE DID NOT COME UP WITH THE NEW UNIT FILE (port 25565 would be dead)\n' >&2
+    printf '  look at: journalctl -u sisyphos-edge -n 50 --no-pager\n' >&2
+    if [[ -z $1 ]]; then return 1; fi
+    put "$1" "$UNIT_DIR/sisyphos-edge.service"
+    systemctl daemon-reload
+    systemctl restart sisyphos-edge || true
+    if probe_edge; then
+        printf 'install-gateway: the previous edge unit is back and the edge answers; the rest of the release stays installed\n' >&2
+    else
+        printf 'install-gateway: THE EDGE IS DOWN, also with the previous unit file; port 25565 does not answer\n' >&2
+    fi
+    return 1
+}
+
+probe_gateway() {  # any HTTP answer from the app counts (a 401 is expected); gives up after PROBE_SECONDS
+    local deadline=$((SECONDS + PROBE_SECONDS)) code
+    while ((SECONDS < deadline)); do
+        code="$(curl -s -o /dev/null -w '%{http_code}' --connect-timeout 2 --max-time 5 \
+                    --unix-socket "$SOCKET" http://localhost/api/v1/devices 2>/dev/null || true)"
+        if [[ -n $code && $code != 000 ]]; then return 0; fi
+        sleep "$PROBE_SLEEP"
+    done
+    return 1
+}
+
+probe_or_die() {
+    step "Probe the gateway (up to $PROBE_SECONDS s)"
+    if ! probe_gateway; then
+        printf 'install-gateway: the gateway does not answer on %s\n' "$SOCKET" >&2
+        printf '  look at:   journalctl -u sisyphos-gateway -n 50 --no-pager\n' >&2
+        printf '  roll back: sudo deploy/install-gateway.sh --rollback\n' >&2
+        exit 1
+    fi
+    echo "the gateway answers"
+}
+
+bundle_files() {  # the files a release replaces, by their place; the bundle keeps them under their base names
+    printf '%s\n' "$ETC/host.env" "$ETC/capabilities.yaml" "$ETC/edge/nginx.conf" \
+        "$UNIT_DIR/sisyphos-gateway.service" "$UNIT_DIR/sisyphos-edge.service" "$LOGROTATE_FILE"
+}
+
+save_bundle() {  # $1 = the release link being replaced; the gateway must be stopped
+    local file
+    rm -rf "$PREFIX/rollback.new"
+    install -d -m 0700 "$PREFIX/rollback.new"
+    printf '%s\n' "$1" > "$PREFIX/rollback.new/release"
+    while IFS= read -r file; do
+        if [[ -e $file ]]; then cp -p "$file" "$PREFIX/rollback.new/"; fi
+    done < <(bundle_files)
+    if [[ -f $STATE/gateway.sqlite ]]; then
+        cp -p "$STATE/gateway.sqlite" "$PREFIX/rollback.new/"
+        if [[ -e $STATE/gateway.sqlite-journal ]]; then cp -p "$STATE/gateway.sqlite-journal" "$PREFIX/rollback.new/"; fi
+        printf 'present\n' > "$PREFIX/rollback.new/database"
+    else
+        printf 'absent\n' > "$PREFIX/rollback.new/database"
+    fi
+    rm -rf "$PREFIX/rollback"
+    mv -T "$PREFIX/rollback.new" "$PREFIX/rollback"
+}
+
+put() {  # $1 = file, $2 = place: copy keeping owner and mode, then rename into place
+    cp -p "$1" "$2.restore" && mv -f "$2.restore" "$2"
+}
+
+switch_release() {  # $1 = sha; the release, PKI and staged configuration are ready
+    local sha="$1" name previous running=false switching=false edge_changed=false edge_prev="" edge_ok=true
+    previous="$(readlink "$PREFIX/current" 2>/dev/null || true)"
+    if [[ -n $previous && $previous != "releases/$sha" ]]; then switching=true; fi
+    if gateway_wanted; then running=true; fi
+    if [[ $switching == true ]]; then
+        # Keep what the replaced release ran with; a re-install of the same release keeps the older bundle.
+        if [[ $running == true ]]; then STOPPED=true; systemctl stop sisyphos-gateway; fi
+        save_bundle "$previous"
+    fi
+    for name in host.env capabilities.yaml edge/nginx.conf; do
+        mv -f "$ETC/$name.new" "$ETC/$name"
+    done
+    ln -sfn "releases/$sha" "$PREFIX/current.new"
+    mv -T "$PREFIX/current.new" "$PREFIX/current"
+    ln -sfn "$PREFIX/current/bin/sisyphos-pair" "$PAIR_LINK"
+    if ! cmp -s "$SRC/deploy/systemd/sisyphos-edge.service" "$UNIT_DIR/sisyphos-edge.service"; then
+        edge_changed=true
+        if [[ -f $UNIT_DIR/sisyphos-edge.service ]]; then
+            edge_prev="$PREFIX/sisyphos-edge.service.before"
+            cp -p "$UNIT_DIR/sisyphos-edge.service" "$edge_prev"
+        fi
+    fi
+    install -m 0644 "$SRC/deploy/systemd/sisyphos-gateway.service" "$SRC/deploy/systemd/sisyphos-edge.service" \
+        "$UNIT_DIR/"
+    install -m 0644 "$SRC/deploy/logrotate/sisyphos-edge" "$LOGROTATE_FILE"
+    systemctl daemon-reload
+    if [[ $running == true ]]; then systemctl restart sisyphos-gateway; STOPPED=false; fi
+    refresh_edge "$edge_prev" "$edge_changed" || edge_ok=false
+    printf '\nInstalled release %s (previous: %s).\n' "$sha" "${previous:-none}"
+    if [[ $running == true ]]; then
+        probe_or_die
+    else
+        echo "The gateway was not running and stays stopped."
+    fi
+    if [[ $switching == true ]]; then
+        printf 'Rollback: sudo deploy/install-gateway.sh --rollback (puts the files and the database from %s/rollback\n' \
+            "$PREFIX"
+        printf 'back; messages written after this upgrade are lost).\n'
+    fi
+    [[ $edge_ok == true ]] || die "the release is installed, but the edge needs attention (see above)"
+}
+
+rollback_release() {
+    local release file name running=false answer saved edge_changed=false edge_prev="" edge_ok=true
+    [[ -f $PREFIX/rollback/release ]] || die "there is no rollback bundle in $PREFIX/rollback; nothing to roll back to"
+    release="$(<"$PREFIX/rollback/release")"
+    [[ $release =~ ^releases/[0-9a-f]{40}$ && -f $PREFIX/$release/.complete ]] \
+        || die "the bundle names $release, which is not an installed release"
+    [[ -f $PREFIX/rollback/database ]] \
+        || die "the bundle has no database record (made by an older installer); restore by hand"
+    [[ $(readlink "$PREFIX/current" 2>/dev/null || true) != "$release" ]] \
+        || die "$release is already the current release (it was rolled back already); nothing to do"
+    printf 'Rolling back to %s. The gateway database goes back to the copy taken at the last upgrade:\n' "$release"
+    printf 'messages and conversations written since then are lost (the current database is kept in\n'
+    printf '%s/rolled-back/<time>). Type "yes" to continue: ' "$PREFIX"
+    read -r answer || answer=""
+    [[ $answer == yes ]] || die "not confirmed; nothing changed"
+    if gateway_wanted; then running=true; fi
+    if [[ $running == true ]]; then STOPPED=true; systemctl stop sisyphos-gateway; fi
+    if [[ $(<"$PREFIX/rollback/database") == present ]]; then
+        # Outside the bundle, so that the next upgrade (which replaces the bundle) cannot delete it; never reused.
+        saved="$PREFIX/rolled-back/$(date -u +%Y%m%dT%H%M%SZ)"
+        install -d -m 0700 "$PREFIX/rolled-back"
+        mkdir -m 0700 "$saved" || die "$saved exists already; not overwriting it"
+        for name in gateway.sqlite gateway.sqlite-journal; do
+            if [[ -e $STATE/$name ]]; then mv -f "$STATE/$name" "$saved/$name"; fi
+            if [[ -e $PREFIX/rollback/$name ]]; then put "$PREFIX/rollback/$name" "$STATE/$name"; fi
+        done
+    else
+        echo "The bundle has no database (there was none): the current one is left as it is."
+    fi
+    if [[ -f $PREFIX/rollback/sisyphos-edge.service ]] \
+            && ! cmp -s "$PREFIX/rollback/sisyphos-edge.service" "$UNIT_DIR/sisyphos-edge.service"; then
+        edge_changed=true
+        edge_prev="$PREFIX/sisyphos-edge.service.before"
+        cp -p "$UNIT_DIR/sisyphos-edge.service" "$edge_prev"
+    fi
+    while IFS= read -r file; do
+        if [[ -e $PREFIX/rollback/${file##*/} ]]; then put "$PREFIX/rollback/${file##*/}" "$file"; fi
+    done < <(bundle_files)
+    ln -sfn "$release" "$PREFIX/current.new"
+    mv -T "$PREFIX/current.new" "$PREFIX/current"
+    systemctl daemon-reload
+    if [[ $running == true ]]; then systemctl restart sisyphos-gateway; STOPPED=false; fi
+    refresh_edge "$edge_prev" "$edge_changed" || edge_ok=false
+    printf '\nRolled back to %s.\n' "$release"
+    if [[ $running == true ]]; then probe_or_die; else echo "The gateway was not running and stays stopped."; fi
+    [[ $edge_ok == true ]] || die "rolled back, but the edge needs attention (see above)"
+}
+
 main() {
     [[ $EUID -eq 0 ]] || die "run it with sudo"
-    [[ $# -eq 1 && $1 =~ ^[0-9a-f]{40}$ ]] || die "usage: sudo deploy/install-gateway.sh <full 40-character commit sha>"
+    trap cleanup EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    if [[ $# -eq 1 && $1 == --rollback ]]; then
+        exec 9>"$LOCK"
+        flock -n 9 || die "another install is running"
+        rollback_release
+        return 0
+    fi
+    [[ $# -eq 1 && $1 =~ ^[0-9a-f]{40}$ ]] \
+        || die "usage: sudo deploy/install-gateway.sh <full 40-character commit sha> | --rollback"
     local sha="$1"
     OWNER="$(stat -c %U "$REPO")"
     [[ $OWNER != root ]] || die "$REPO belongs to root; run the developer's checkout"
@@ -57,7 +279,6 @@ main() {
     public_ip="$(host_value PUBLIC_IP)"
     lan_ip="$(host_value LAN_IP)"
     SRC="$(mktemp -d)"
-    trap 'rm -rf "$SRC"' EXIT
     as_owner git -C "$REPO" archive --format=tar "$sha" gateway deploy \
         | tar -x --no-same-owner --no-same-permissions -C "$SRC"
     if find "$SRC" ! -type f ! -type d -print -quit | grep -q .; then
@@ -110,39 +331,7 @@ main() {
     install -m 0644 "$SRC/gateway/capabilities.yaml" "$ETC/capabilities.yaml.new"
 
     step "Switch to release $sha"
-    local name file previous
-    previous="$(readlink "$PREFIX/current" 2>/dev/null || true)"
-    if [[ -n $previous && $previous != "releases/$sha" ]]; then
-        # Keep what the replaced release ran with; a re-install of the same release keeps the older bundle.
-        rm -rf "$PREFIX/rollback.new"
-        install -d -m 0700 "$PREFIX/rollback.new"
-        printf '%s\n' "$previous" > "$PREFIX/rollback.new/release"
-        for file in "$ETC/host.env" "$ETC/capabilities.yaml" "$ETC/edge/nginx.conf" \
-                    /etc/systemd/system/sisyphos-gateway.service /etc/systemd/system/sisyphos-edge.service \
-                    /etc/logrotate.d/sisyphos-edge; do
-            if [[ -e $file ]]; then cp -p "$file" "$PREFIX/rollback.new/"; fi
-        done
-        rm -rf "$PREFIX/rollback"
-        mv -T "$PREFIX/rollback.new" "$PREFIX/rollback"
-    fi
-    for name in host.env capabilities.yaml edge/nginx.conf; do
-        mv -f "$ETC/$name.new" "$ETC/$name"
-    done
-    ln -sfn "releases/$sha" "$PREFIX/current.new"
-    mv -T "$PREFIX/current.new" "$PREFIX/current"
-    ln -sfn "$PREFIX/current/bin/sisyphos-pair" /usr/local/sbin/sisyphos-pair
-    install -m 0644 "$SRC/deploy/systemd/sisyphos-gateway.service" "$SRC/deploy/systemd/sisyphos-edge.service" \
-        /etc/systemd/system/
-    install -m 0644 "$SRC/deploy/logrotate/sisyphos-edge" /etc/logrotate.d/sisyphos-edge
-    systemctl daemon-reload
-    if systemctl is-active --quiet sisyphos-gateway; then systemctl restart sisyphos-gateway; fi
-    if systemctl is-active --quiet sisyphos-edge; then systemctl reload sisyphos-edge; fi
-
-    printf '\nInstalled release %s (previous: %s).\n' "$sha" "${previous:-none}"
-    printf 'Rollback: copy the files in %s/rollback back to their places, point %s/current at the release named in\n' \
-        "$PREFIX" "$PREFIX"
-    printf '%s/rollback/release, then systemctl daemon-reload, restart sisyphos-gateway, reload sisyphos-edge.\n' \
-        "$PREFIX"
+    switch_release "$sha"
 }
 
-main "$@"; exit $?
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then main "$@"; exit $?; fi

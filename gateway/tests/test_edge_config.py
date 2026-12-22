@@ -66,3 +66,8 @@ def test_the_rendered_config_passes_nginx_t(tmp_path):
     result = subprocess.run([NGINX, "-t", "-q", "-e", str(tmp_path / "log" / "error.log"), "-p", str(tmp_path),
                              "-c", str(conf)], capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
+
+
+def test_the_logrotate_file_caps_the_log_size_and_says_how_often_it_runs():
+    text = (TEMPLATE.parents[1] / "logrotate" / "sisyphos-edge").read_text()
+    assert re.search(r"(?m)^\s*maxsize 50M$", text) and "once a day" in text

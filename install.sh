@@ -37,6 +37,7 @@ if [[ -n "$listeners" ]] && { (( ! bridge_running )) || [[ "$listeners" != 10.10
 fi
 
 stage="$(mktemp -d)"
+created=0   # this run began installing: every path in the list above did not exist before
 changed=0
 committed=0
 bridge_stopped=0
@@ -53,6 +54,14 @@ finish() {
     fi
     if (( bridge_stopped && ! committed )); then
         systemctl start "$bridge_socket" || true
+    fi
+    if (( created && ! changed && result != 0 )); then
+        # A failure before the cutover: remove what this run installed, so the script can run again.
+        echo "Failed before the cutover. Removing the files this run installed so that it can be run again." >&2
+        rm -rf -- /usr/local/bin/llama-swap /etc/llama-swap /opt/llama-swap-admin \
+            /etc/systemd/system/llama-swap.service /etc/systemd/system/llama-swap-admin.service \
+            /etc/polkit-1/rules.d/49-llama-swap-admin.rules
+        systemctl daemon-reload || true
     fi
     rm -r -- "$stage"
     exit "$result"
@@ -115,6 +124,7 @@ PY
 if ! getent passwd llama-swap-admin >/dev/null; then
     useradd --system --user-group --home-dir /nonexistent --shell /usr/sbin/nologin llama-swap-admin
 fi
+created=1
 install -m 0755 "$stage/llama-swap" /usr/local/bin/llama-swap
 install -d -g llama-swap-admin -m 2770 /etc/llama-swap /etc/llama-swap/backups
 install -g llama-swap-admin -m 0640 "$stage/config.yaml" /etc/llama-swap/config.yaml

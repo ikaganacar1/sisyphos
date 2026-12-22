@@ -14,10 +14,8 @@ admin/.superdesign/
 
 # Measurement logs and raw benchmark output
 *.log
-download-2026-12-19/*.txt
-download-2026-12-19/*.csv
 # Fixture used by test_loading.py
-!download-2026-12-19/agent-live.log
+!admin/tests/data/agent-live.log
 
 # Secrets and host-specific material: never commit
 .env
