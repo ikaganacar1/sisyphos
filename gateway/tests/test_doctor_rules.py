@@ -86,6 +86,13 @@ def test_a_busy_process_must_be_busy_now_and_for_long_and_not_ours(changes, expe
     assert ids(processes=[process]).get("busy_process:kwin:5") == expected
 
 
+def test_decimals_are_written_the_turkish_way():
+    process = {"name": "kwin", "pid": 5, "unit": "session-5.scope", "cores_now": 1.0, "cores_average": 0.5,
+               "hours": 36.0, "memory_mb": 100, "own": False}
+    (finding,) = judge({"processes": [process]})
+    assert finding["evidence"] == "Şu an 1 çekirdek, 1,5 gündür ortalama 0,5."
+
+
 def test_services():
     assert ids(failed_units=["cups.service"]) == {"service_failed:cups.service": "warning"}
     broken = ids(own_units={"llama-swap.service": "failed"}, failed_units=["llama-swap.service"])

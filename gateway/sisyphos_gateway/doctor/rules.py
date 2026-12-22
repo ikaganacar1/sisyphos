@@ -35,6 +35,11 @@ class Finding:
     advice: str
 
 
+def decimal(value: float) -> str:
+    """One decimal with a comma, and none when it is a whole number: 1 · 0,5."""
+    return f"{value:.1f}".removesuffix(".0").replace(".", ",")
+
+
 def _disks(facts) -> list[Finding]:
     found = []
     for disk in facts.get("disks") or ():
@@ -64,7 +69,7 @@ def _memory(facts) -> list[Finding]:
     stalled = pressure.get("memory_full_pct", 0.0)
     if memory and (memory["available_pct"] < MEMORY_LOW_PCT or stalled >= MEMORY_STALL_PCT):
         found.append(Finding("memory_low", "warning", "Bellek yetmiyor",
-                             f"{memory['available_mb'] / 1024:.1f} GB kullanılabilir (%{memory['available_pct']:.0f}); "
+                             f"{decimal(memory['available_mb'] / 1024)} GB kullanılabilir (%{memory['available_pct']:.0f}); "
                              f"işlerin bellek beklediği süre: son dakikada %{stalled:.0f}.",
                              "En çok bellek kullanan programı kapat ya da yüklü modeli boşalt."))
     elif memory and memory["swap_total_mb"] and 100 * memory["swap_free_mb"] / memory["swap_total_mb"] < SWAP_FULL_PCT:
@@ -97,7 +102,7 @@ def _processes(facts) -> list[Finding]:
         found.append(Finding(
             f"busy_process:{p['name']}:{p['pid']}", "warning" if lasting else "info",
             f"{p['name']} {'sürekli' if lasting else 'şu an çok'} işlemci kullanıyor",
-            f"Şu an {p['cores_now']:.1f} çekirdek, {p['hours'] / 24:.1f} gündür ortalama {p['cores_average']:.1f}.",
+            f"Şu an {decimal(p['cores_now'])} çekirdek, {decimal(p['hours'] / 24)} gündür ortalama {decimal(p['cores_average'])}.",
             "Programı kapatıp yeniden aç; masaüstünün parçasıysa oturumu kapatıp aç."))
     return found
 
