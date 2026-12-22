@@ -81,6 +81,17 @@ def test_tools_payload_lists_only_offered_tools(client, ctx, device, fake):
     assert [t["function"]["name"] for t in fake.requests[-1]["tools"]] == ["device_time"]
 
 
+def test_a_tool_of_another_version_is_not_offered_and_cannot_be_called(client, ctx, device, fake):
+    status_v2 = {**STATUS, "version": 2}
+    fake.turns = [tool_turn(("c1", "device_status", "{}")), text_turn("Yapılamadı.")]
+    with phone(client, ctx, device, tools=(status_v2, TIME)):
+        _, ids = start(client, device)
+        wait_run(client, device["headers"], ids["run_id"])
+    assert [t["function"]["name"] for t in fake.requests[0]["tools"]] == ["device_time"]
+    assert proposal_rows(ctx, ids["run_id"]) == []
+    assert contents(fake.requests[-1]) == ['{"status":"failed","error":"unknown_tool"}']
+
+
 def test_the_gate_is_free_while_the_phone_decides(client, ctx, device, fake):
     fake.turns = [tool_turn(("c1", "device_status", "{}")), text_turn("Bitti.")]
     with phone(client, ctx, device):

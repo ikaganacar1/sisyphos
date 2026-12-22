@@ -54,7 +54,7 @@ class ToolBroker:
 @dataclass
 class ToolSession:
     """What one run may call (fixed at its start, T4) and its two separate budgets (§11.6)."""
-    offered: dict  # protocol name -> OfferedTool, registry tools only
+    offered: dict  # protocol name -> OfferedTool, registry tools of the matching version only
     tools: list  # the OpenAI `tools` payload
     turns: int = 0
     proposals: int = 0
@@ -62,10 +62,13 @@ class ToolSession:
 
     @classmethod
     def open(cls, offered: dict) -> "ToolSession | None":
-        tools = schemas(offered)
+        # One allowed set, name AND version, so what the model sees and what may be proposed cannot differ.
+        allowed = {name: tool for name, tool in offered.items()
+                   if name in REGISTRY and tool.version == REGISTRY[name].version}
+        tools = schemas(allowed)
         if not tools:
             return None
-        return cls(offered={name: tool for name, tool in offered.items() if name in REGISTRY}, tools=tools)
+        return cls(offered=allowed, tools=tools)
 
     def last_turn(self) -> bool:
         """The next model turn may not call: the last allowed turn, or any turn after the proposal budget (A1)."""
