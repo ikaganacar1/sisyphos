@@ -4,7 +4,9 @@ import java.io.IOException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -343,6 +345,20 @@ class ProposalCoordinatorTest {
         c.onBackground()
         advanceUntilIdle()
         assertEquals(JournalState.REPORTED.wire, row("P1").state)
+    }
+
+    @Test
+    fun anOpenCardExpiresAtItsDeadlineWithoutAnyOtherEvent() = runTest {
+        settings = settings + ("device.status" to ToolSetting(true, Policy.ASK))
+        coordinator().receive(proposal())
+        runCurrent()
+        assertEquals(JournalState.RECEIVED.wire, row().state)
+        now += 31_000
+        advanceTimeBy(30_001)
+        runCurrent()
+        assertEquals(JournalState.EXPIRED.wire, row().state)
+        assertTrue("P1" in notifier.cancelled)
+        advanceUntilIdle()
     }
 
     @Test

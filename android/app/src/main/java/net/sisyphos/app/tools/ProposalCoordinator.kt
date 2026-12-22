@@ -8,6 +8,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import java.util.concurrent.ConcurrentHashMap
@@ -196,9 +197,18 @@ class ProposalCoordinator(
             }
         } else {
             journal.setDecision(row.proposalId, DECISION_ASK, clock()) // the card shows it; the owner moves it on
+            scheduleExpiry(row)
             if (!isShowing(row.conversationId)) {
                 notifier.show(row.proposalId, row.conversationId, row.deadlineAt - clock())
             }
+        }
+    }
+
+    /** An open card ends at its deadline while the process lives (after a process death resume() handles it). */
+    private fun scheduleExpiry(row: JournalEntity) {
+        scope.launch {
+            delay((row.deadlineAt - clock()).coerceAtLeast(0) + 1)
+            locked(row.proposalId) { step(row.proposalId) }
         }
     }
 
