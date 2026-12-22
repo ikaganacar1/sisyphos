@@ -244,3 +244,10 @@ def test_the_error_log_does_not_carry_the_request_line_of_an_unverified_client(s
         plain.get("/api/v1/" + "q" * 7000)
     errors = (stack["root"] / "edge-log" / "error.log").read_text()
     assert "qqqq" not in errors
+
+
+def test_the_installer_probe_command_gets_http_400_from_a_live_edge(stack):
+    # the exact curl arguments of install-gateway.sh's probe_edge
+    result = subprocess.run(["curl", "-sk", "-o", "/dev/null", "-w", "%{http_code}", "--connect-timeout", "2",
+                             "--max-time", "5", stack["url"] + "/"], capture_output=True, text=True)
+    assert result.stdout == "400"

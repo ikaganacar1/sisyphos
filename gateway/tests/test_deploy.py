@@ -414,21 +414,30 @@ T="$FAKE_T"; mkdir -p "$T"
 PREFIX="$T/opt"; ETC="$T/etc"; STATE="$T/state"; UNIT_DIR="$T/units"; LOGROTATE_FILE="$T/logrotate/sisyphos-edge"
 PAIR_LINK="$T/pair"; SOCKET="$T/gateway.sock"; SRC="$T/src"; PROBE_SECONDS=1; PROBE_SLEEP=0
 sleep() { :; }
-systemctl() {  # gw-state: what `show -p ActiveState` says; gw-dead: the started gateway never answers
+systemctl() {  # gw-state / edge-state: what `show -p ActiveState` says; gw-dead: the started gateway never answers
     echo "systemctl $*" >> "$T/calls"
+    local unit=${@: -1}
     case $1 in
-    show) cat "$T/gw-state" 2>/dev/null || echo inactive ;;
+    show) if [[ $unit == sisyphos-edge ]]; then cat "$T/edge-state" 2>/dev/null || echo inactive
+          else cat "$T/gw-state" 2>/dev/null || echo inactive; fi ;;
     stop) echo inactive > "$T/gw-state"; echo "+flushed" >> "$STATE/gateway.sqlite" ;;
     restart)
-        if [[ $2 == sisyphos-gateway ]]; then
+        if [[ $2 == sisyphos-edge ]]; then  # a unit with the broken sandbox does not start
+            if grep -q broken-sandbox "$UNIT_DIR/sisyphos-edge.service"; then echo failed > "$T/edge-state"
+            else echo active > "$T/edge-state"; fi
+        else
             echo active > "$T/gw-state"  # the new release migrates the database; the old one leaves it alone
             [[ $(readlink "$PREFIX/current") == "releases/$SHA_NEW" ]] && echo "+schema2" >> "$STATE/gateway.sqlite"
         fi ;;
-    is-active) [[ -f $T/edge-active ]] ;;
+    is-active) [[ $(cat "$T/edge-state" 2>/dev/null) == active ]] ;;
     esac
     return 0
 }
 curl() {
+    if [[ "$*" == *"$EDGE_URL"* ]]; then  # a TLS client without a certificate gets HTTP 400 from a live edge
+        [[ $(cat "$T/edge-state" 2>/dev/null) == active ]] || { echo 000; return 7; }
+        echo 400; return 0
+    fi
     [[ $(cat "$T/gw-state" 2>/dev/null) == active && ! -f $T/gw-dead ]] || { echo 000; return 7; }
     echo 401
 }
@@ -464,7 +473,7 @@ def calls(root: Path) -> list[str]:
 
 
 def test_installing_a_new_release_saves_the_database_after_stopping_the_gateway(tmp_path):
-    body = 'setup; echo active > "$T/gw-state"; touch "$T/edge-active"; echo hot > "$STATE/gateway.sqlite-journal"\n' \
+    body = 'setup; echo active > "$T/gw-state"; echo active > "$T/edge-state"; echo hot > "$STATE/gateway.sqlite-journal"\n' \
            'switch_release "$SHA_NEW"'
     result, root = gateway(tmp_path, body)
     assert result.returncode == 0, result.stderr
@@ -482,7 +491,7 @@ def test_installing_a_new_release_saves_the_database_after_stopping_the_gateway(
     assert [c for c in calls(root) if "gateway" in c or c.endswith("daemon-reload")] == [
         "systemctl show -p ActiveState --value sisyphos-gateway", "systemctl stop sisyphos-gateway",
         "systemctl daemon-reload", "systemctl restart sisyphos-gateway"]
-    assert "systemctl reload sisyphos-edge" in calls(root) and "the gateway answers" in result.stdout
+    assert "systemctl restart sisyphos-edge" in calls(root) and "the gateway answers" in result.stdout
     assert "--rollback" in result.stdout
 
 
@@ -531,7 +540,7 @@ def test_an_install_that_dies_after_stopping_the_gateway_starts_it_again(tmp_pat
 
 
 def upgraded(extra: str = "") -> str:
-    return ('setup; echo active > "$T/gw-state"; touch "$T/edge-active"; switch_release "$SHA_NEW" > /dev/null\n'
+    return ('setup; echo active > "$T/gw-state"; echo active > "$T/edge-state"; switch_release "$SHA_NEW" > /dev/null\n'
             'echo "+written-after-upgrade" >> "$STATE/gateway.sqlite"\n' + extra)
 
 
@@ -554,7 +563,7 @@ def test_rollback_puts_files_database_and_release_back_and_probes(tmp_path):
     assert result.returncode == 0, result.stderr
     assert (root / "state" / "gateway.sqlite").read_text() == "schema1\n+flushed\n"
     assert oct((root / "state" / "gateway.sqlite").stat().st_mode & 0o777) == "0o600"
-    after = (root / "opt" / "rollback" / "after-upgrade" / "gateway.sqlite").read_text()
+    after = next((root / "opt" / "rolled-back").glob("*/gateway.sqlite")).read_text()
     assert "+written-after-upgrade" in after  # what the rollback replaces is kept
     assert os.readlink(root / "opt" / "current") == f"releases/{SHA_OLD}"
     assert (root / "etc" / "host.env").read_text() == "old-host\n"
@@ -830,3 +839,86 @@ def test_a_panel_update_hands_the_real_systemd_analyze_a_unit_it_accepts(tmp_pat
     result, root = panel(tmp_path, body)
     assert result.returncode == 0, result.stderr
     assert "Failed to prepare filename" not in result.stderr
+
+
+EDGE_RUNNING = 'echo active > "$T/edge-state"; '
+
+
+def test_a_changed_edge_unit_restarts_the_running_edge_and_checks_it(tmp_path):
+    result, root = gateway(tmp_path, "setup; " + EDGE_RUNNING + 'switch_release "$SHA_NEW"')
+    assert result.returncode == 0, result.stderr
+    assert "systemctl restart sisyphos-edge" in calls(root) and "systemctl reload sisyphos-edge" not in calls(root)
+    assert "the edge answers" in result.stdout
+
+
+def test_an_unchanged_edge_unit_is_only_reloaded(tmp_path):
+    body = "setup; " + EDGE_RUNNING + 'cp "$UNIT_DIR/sisyphos-edge.service" "$SRC/deploy/systemd/"\nswitch_release "$SHA_NEW"'
+    result, root = gateway(tmp_path, body)
+    assert result.returncode == 0, result.stderr
+    assert "systemctl reload sisyphos-edge" in calls(root) and "systemctl restart sisyphos-edge" not in calls(root)
+
+
+def test_a_stopped_edge_stays_stopped_even_when_its_unit_changed(tmp_path):
+    result, root = gateway(tmp_path, 'setup; switch_release "$SHA_NEW"')
+    assert result.returncode == 0, result.stderr
+    assert not [c for c in calls(root) if c.endswith("sisyphos-edge") and "show" not in c and "is-active" not in c]
+    assert (root / "units" / "sisyphos-edge.service").read_text() == "new-edge\n"
+
+
+def test_an_edge_that_does_not_come_up_with_the_new_unit_gets_the_previous_unit_back(tmp_path):
+    body = ("setup; " + EDGE_RUNNING + 'echo broken-sandbox > "$SRC/deploy/systemd/sisyphos-edge.service"\n'
+            'switch_release "$SHA_NEW"')
+    result, root = gateway(tmp_path, body)
+    assert result.returncode != 0
+    assert "EDGE" in result.stderr and "previous edge unit is back" in result.stderr
+    assert (root / "units" / "sisyphos-edge.service").read_text() == "old-edge\n"
+    assert calls(root).count("systemctl restart sisyphos-edge") == 2
+    assert (root / "edge-state").read_text().strip() == "active"
+    assert os.readlink(root / "opt" / "current") == f"releases/{SHA_NEW}"  # the rest of the release stays
+    assert (root / "units" / "sisyphos-gateway.service").read_text() == "new-gw\n"
+
+
+def test_an_edge_that_stays_down_even_with_the_previous_unit_is_reported_as_down(tmp_path):
+    body = ("setup; " + EDGE_RUNNING + 'echo broken-sandbox > "$SRC/deploy/systemd/sisyphos-edge.service"\n'
+            'echo broken-sandbox-before > "$UNIT_DIR/sisyphos-edge.service"\nswitch_release "$SHA_NEW"')
+    result, root = gateway(tmp_path, body)
+    assert result.returncode != 0 and "THE EDGE IS DOWN" in result.stderr
+
+
+def test_rollback_restarts_a_running_edge_whose_unit_changes_and_leaves_a_stopped_one(tmp_path):
+    result, root = gateway(tmp_path, upgraded("rollback_release"), stdin="yes\n")
+    assert result.returncode == 0, result.stderr
+    assert calls(root).count("systemctl restart sisyphos-edge") == 2  # the install, then the rollback
+    assert (root / "units" / "sisyphos-edge.service").read_text() == "old-edge\n"
+    sub = tmp_path / "stopped"
+    body = 'setup; switch_release "$SHA_NEW" > /dev/null; rollback_release'
+    result, root = gateway(sub, body, stdin="yes\n")
+    assert result.returncode == 0, result.stderr
+    assert "systemctl restart sisyphos-edge" not in calls(root)
+
+
+def test_a_second_rollback_is_refused_and_keeps_the_copy_of_what_was_written_after_the_upgrade(tmp_path):
+    body = upgraded("rollback_release > /dev/null") 
+    first, root = gateway(tmp_path, body, stdin="yes\n")
+    assert first.returncode == 0, first.stderr
+    saved = next((root / "opt" / "rolled-back").glob("*/gateway.sqlite"))
+    assert "+written-after-upgrade" in saved.read_text()
+    result, root = gateway(tmp_path, "rollback_release", stdin="yes\n")  # same tree: the bundle is still there
+    assert result.returncode != 0 and "already" in result.stderr
+    assert "+written-after-upgrade" in saved.read_text()
+    assert (root / "state" / "gateway.sqlite").read_text() == "schema1\n+flushed\n"
+
+
+def test_a_new_upgrade_after_a_rollback_keeps_the_copy_taken_by_the_rollback(tmp_path):
+    body = upgraded('rollback_release > /dev/null\n'
+                    'echo h > "$ETC/host.env.new"; echo c > "$ETC/capabilities.yaml.new"; echo n > "$ETC/edge/nginx.conf.new"\n'
+                    'switch_release "$SHA_NEW" > /dev/null')
+    result, root = gateway(tmp_path, body, stdin="yes\n")
+    assert result.returncode == 0, result.stderr
+    saved = list((root / "opt" / "rolled-back").glob("*/gateway.sqlite"))
+    assert len(saved) == 1 and "+written-after-upgrade" in saved[0].read_text()
+
+
+def test_the_edge_probe_in_the_script_uses_the_arguments_the_edge_test_runs_for_real():
+    script = SCRIPT.read_text()
+    assert "curl -sk -o /dev/null -w '%{http_code}' --connect-timeout 2 --max-time 5 \"$EDGE_URL\"" in script
