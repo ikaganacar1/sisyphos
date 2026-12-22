@@ -2,6 +2,7 @@ package net.sisyphos.app.ui.theme
 
 import android.provider.Settings
 import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.VisibilityThreshold
 import androidx.compose.animation.core.spring
@@ -28,6 +29,10 @@ object Motion {
 
     fun <T> fade(): FiniteAnimationSpec<T> = tween(180, easing = Ease)
     fun <T> slowFade(): FiniteAnimationSpec<T> = tween(320, easing = Ease)
+
+    /** One page goes before the next one comes, so that their words never lie on each other. */
+    fun <T> leave(): FiniteAnimationSpec<T> = tween(80, easing = LinearEasing)
+    fun <T> arrive(): FiniteAnimationSpec<T> = tween(240, delayMillis = 70, easing = Ease)
 
     val Ease = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
 }

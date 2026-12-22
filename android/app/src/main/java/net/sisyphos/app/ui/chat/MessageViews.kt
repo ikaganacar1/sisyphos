@@ -60,6 +60,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.stringResource
@@ -77,6 +78,7 @@ import androidx.compose.ui.unit.sp
 import com.mikepenz.markdown.compose.components.markdownComponents
 import com.mikepenz.markdown.compose.elements.MarkdownCodeBlock
 import com.mikepenz.markdown.compose.elements.MarkdownCodeFence
+import com.mikepenz.markdown.compose.MarkdownElement
 import com.mikepenz.markdown.m3.Markdown
 import com.mikepenz.markdown.m3.markdownColor
 import com.mikepenz.markdown.m3.markdownTypography
@@ -220,11 +222,12 @@ fun AssistantBlock(
     onShowSources: (List<SourceDto>) -> Unit,
     onAllow: (String) -> Unit,
     onDeny: (String) -> Unit,
+    places: BlockPlaces = remember { BlockPlaces() },
 ) {
     val text = item.message.text
     val live = item.live
     val streaming = live != null && live.stage == RunStage.GENERATING
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(Modifier.fillMaxWidth().onPlaced { places.item = it }, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (item.sources.isNotEmpty()) SourcesSummary(item.sources)
         if (text.isNotBlank()) {
             val shown = remember(text, item.sources) { Citations.literalBlockHtml(Citations.linkify(text, item.sources)) }
@@ -233,7 +236,7 @@ fun AssistantBlock(
             val body = @Composable {
                 AnswerMarkdown(
                     rememberThrottled(shown, active = streaming),
-                    immediate = live == null && shown.length <= IMMEDIATE_MAX_CHARS,
+                    immediate = live == null && shown.length <= IMMEDIATE_MAX_CHARS, places = places,
                 )
             }
             // Words can be picked out once they no longer change under the finger.
@@ -369,7 +372,7 @@ private fun CodeBlock(code: String, language: String?, style: TextStyle) {
 }
 
 @Composable
-internal fun AnswerMarkdown(text: String, immediate: Boolean = false) {
+internal fun AnswerMarkdown(text: String, immediate: Boolean = false, places: BlockPlaces = remember { BlockPlaces() }) {
     val body = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onBackground)
     val title = body.copy(fontFamily = Carved, fontWeight = FontWeight.Medium)
     val mono = body.copy(fontFamily = Mono, fontSize = 13.5.sp)
@@ -407,6 +410,11 @@ internal fun AnswerMarkdown(text: String, immediate: Boolean = false) {
             codeFence = { model -> MarkdownCodeFence(model.content, model.node, model.typography.code) { code, language, style -> CodeBlock(code, language, style) } },
             codeBlock = { model -> MarkdownCodeBlock(model.content, model.node, model.typography.code) { code, language, style -> CodeBlock(code, language, style) } },
         ),
+        success = { state, components, modifier ->
+            PlacedBlocks(places, modifier) {
+                state.node.children.forEach { MarkdownElement(it, components, state.content) }
+            }
+        },
         modifier = Modifier.fillMaxWidth(),
     )
     }

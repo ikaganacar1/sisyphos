@@ -166,7 +166,7 @@ class ChatScreenLongAnswersTest {
         tester.emulateSavedInstanceStateRestore()
         rule.waitForIdle()
         val after = firstParagraph()
-        assertTrue("the answer was at P$before, after the restore the screen shows P$after", after != null && kotlin.math.abs(after - before) <= 4)
+        assertTrue("the answer was at P$before, after the restore the screen shows P$after", after != null && kotlin.math.abs(after - before) <= 1)
     }
 
     @Test

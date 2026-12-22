@@ -8,6 +8,8 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -25,10 +27,12 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -82,15 +86,18 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
@@ -100,6 +107,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.launch
@@ -116,7 +124,6 @@ import net.sisyphos.app.ui.components.StoneButton
 import net.sisyphos.app.ui.components.groupShape
 import net.sisyphos.app.ui.components.sinks
 import net.sisyphos.app.ui.conversations.RenameDialog
-import net.sisyphos.app.ui.nav.LocalHandover
 import net.sisyphos.app.ui.stone.ClimbingStone
 import net.sisyphos.app.ui.stone.Hillside
 import net.sisyphos.app.ui.theme.LocalStill
@@ -177,7 +184,7 @@ fun ChatScreen(
     CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onBackground) {
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         Header(
-            id = state.conversationId,
+            opening = state.load == ChatLoad.LOADING && state.items.isEmpty(),
             title = state.title,
             model = state.model,
             modelState = state.modelState,
@@ -280,7 +287,7 @@ private fun errorMessages(): (ChatError) -> String {
 
 @Composable
 private fun Header(
-    id: String?,
+    opening: Boolean,
     title: String,
     model: String?,
     modelState: ModelState?,
@@ -300,16 +307,15 @@ private fun Header(
                 Icon(Icons.AutoMirrored.Outlined.ArrowBack, stringResource(R.string.chat_back))
             }
             Column(Modifier.weight(1f)) {
-                Box(Modifier.padding(start = 4.dp)) {
-                    Text(
-                        title.ifBlank { stringResource(R.string.chats_untitled) },
-                        modifier = id?.let { LocalHandover.current?.title(it) } ?: Modifier,
-                        style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    )
-                }
+                Text(
+                    // Nothing yet is not "untitled": the name of a conversation being opened is a moment away.
+                    title.ifBlank { if (opening) "" else stringResource(R.string.chats_untitled) },
+                    Modifier.padding(start = 4.dp), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
                 val stateText = modelStateText(modelState)
                 Row(
-                    Modifier.clip(MaterialTheme.shapes.small).clickable(onClick = onModel).padding(horizontal = 4.dp, vertical = 5.dp),
+                    Modifier.alpha(if (opening && model == null) 0f else 1f).clip(MaterialTheme.shapes.small).clickable(onClick = onModel)
+                        .padding(horizontal = 4.dp, vertical = 5.dp),
                     Arrangement.spacedBy(6.dp), Alignment.CenterVertically,
                 ) {
                     StatusDot(modelDotColor(modelState), size = 7.dp)
@@ -406,6 +412,8 @@ private fun MessageList(
     }
     val lastIndex = items.lastIndex
     val last = items[lastIndex]
+    // The messages this screen has shown: one that joins them at the end rises into its place.
+    val known = remember { items.mapTo(HashSet()) { it.key } }
     val newestIndex by rememberUpdatedState(lastIndex)
     // Content above the end can still grow after it was measured (a parsed answer); while following, the end stays in view.
     LaunchedEffect(list) {
@@ -440,16 +448,16 @@ private fun MessageList(
             }
         }
     }
-    // The place being read: the item and how far into it (as a fraction of its height, so a different width after a
-    // rotation still lands on the same paragraph). Saved with the screen, so it also survives a process death.
+    // The place being read: the item and the paragraph in it, so a different width after a rotation still shows the same
+    // words. Saved with the screen, so it also survives a process death.
+    val places = remember { mutableMapOf<String, BlockPlaces>() }
     var anchor by rememberSaveable { mutableStateOf<String?>(null) }
     var restored by remember { mutableStateOf(false) }
     val currentItems by rememberUpdatedState(items)
     LaunchedEffect(list) {
         anchor?.takeIf { !follow }?.let { saved ->
-            val key = saved.substringBeforeLast('|')
-            val fraction = saved.substringAfterLast('|').toFloatOrNull() ?: 0f
-            val index = currentItems.indexOfFirst { it.key == key }
+            val place = ReadingPlace.parse(saved) ?: return@let
+            val index = currentItems.indexOfFirst { it.key == place.key }
             if (index >= 0) {
                 // The item may still change its height for a few frames (text laid out at the new width): go on
                 // until it holds still.
@@ -459,7 +467,7 @@ private fun MessageList(
                     list.scrollToItem(index)
                     withFrameNanos { }
                     val now = list.layoutInfo.visibleItemsInfo.firstOrNull { it.index == index }?.size ?: 0
-                    list.scrollToItem(index, (fraction * now).toInt())
+                    list.scrollToItem(index, place.text?.let { places[place.key]?.yOf(it) } ?: (place.part * now).toInt())
                     still = if (now == size) still + 1 else 0
                     if (still >= 3) return@let
                     size = now
@@ -470,7 +478,10 @@ private fun MessageList(
         snapshotFlow {
             val first = list.layoutInfo.visibleItemsInfo.firstOrNull()
             if (first == null || follow || list.canScrollForward.not()) null
-            else "${currentItems.getOrNull(first.index)?.key}|${(-first.offset).coerceAtLeast(0).toFloat() / first.size.coerceAtLeast(1)}"
+            else currentItems.getOrNull(first.index)?.key?.let { key ->
+                val into = (-first.offset).coerceAtLeast(0)
+                ReadingPlace(key, into.toFloat() / first.size.coerceAtLeast(1), places[key]?.at(into)).save()
+            }
         }.collect { if (it != null) anchor = it }
     }
     // Near the start, but not on the way to the end: a chat opens at index 0 for one frame before it follows.
@@ -500,11 +511,15 @@ private fun MessageList(
     ) {
         items(items, key = { it.key }) { item ->
             // The newest item grows as the answer streams in: while following, the end stays in view.
-            Box(if (item.key == last.key) Modifier.onSizeChanged { resized++ } else Modifier) {
+            val newest = item.key == last.key || item.key == items.getOrNull(lastIndex - 1)?.key
+            val fresh = remember { known.add(item.key) && newest }
+            Box(Modifier.arrives(fresh).then(if (item.key == last.key) Modifier.onSizeChanged { resized++ } else Modifier)) {
                 when (item) {
                     is ChatItem.User -> UserBubble(item, onResend, onEdit, onDiscard)
                     is ChatItem.Assistant ->
-                        AssistantBlock(item, labels, onRetry, onOpenUrl, onShowSources, onAllow, onDeny)
+                        AssistantBlock(
+                            item, labels, onRetry, onOpenUrl, onShowSources, onAllow, onDeny, places.getOrPut(item.key) { BlockPlaces() },
+                        )
                 }
             }
         }
@@ -545,6 +560,18 @@ private fun ToEnd(visible: Boolean, running: Boolean, onClick: () -> Unit, modif
     }
 }
 
+/** A message that comes while the chat is open rises into its place. Only its drawing moves, never the text around it. */
+@Composable
+private fun Modifier.arrives(fresh: Boolean): Modifier {
+    if (!fresh || LocalStill.current) return this
+    val shown = remember { Animatable(0f) }
+    LaunchedEffect(Unit) { shown.animateTo(1f, Motion.settle()) }
+    return graphicsLayer {
+        alpha = shown.value.coerceIn(0f, 1f)
+        translationY = (1 - shown.value) * 28.dp.toPx()
+    }
+}
+
 /** To the very end of the list: the last item is scrolled until its own end is at the bottom edge. */
 private suspend fun LazyListState.scrollToEnd(lastIndex: Int) {
     withFrameNanos { } // never inside a layout pass: scrolling remeasures the list
@@ -554,6 +581,13 @@ private suspend fun LazyListState.scrollToEnd(lastIndex: Int) {
 
 @Composable
 private fun LoadingChat() {
+    // What the phone already has is there at once; only a wait worth mentioning is mentioned.
+    var slow by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        delay(350)
+        slow = true
+    }
+    if (!slow) return
     Column(Modifier.fillMaxSize().padding(32.dp), Arrangement.spacedBy(16.dp, Alignment.CenterVertically), Alignment.CenterHorizontally) {
         ClimbingStone(height = 40.dp)
         Text(stringResource(R.string.chat_loading), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.stone.muted)
@@ -578,9 +612,11 @@ private fun EmptyChat(state: ChatUiState, onPhoto: () -> Unit, onFile: () -> Uni
     val still = LocalStill.current
     val climb = remember { Animatable(if (still) 0.16f else 0f) }
     LaunchedEffect(Unit) { climb.animateTo(0.16f, spring(dampingRatio = 0.75f, stiffness = 60f)) }
-    // It moves on when the keyboard opens: there is less room, and the text field is what matters then.
+    // The keyboard takes half of the room: the hill gives way, so that the words and the three beginnings stay in view.
+    val typing = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+    val tall by animateDpAsState(if (typing) 136.dp else 248.dp, if (still) snap() else Motion.settle(), label = "hill")
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-        Hillside({ climb.value }, Modifier.fillMaxWidth().height(248.dp), fadeTop = true)
+        Hillside({ climb.value }, Modifier.fillMaxWidth().height(tall), fadeTop = true)
         Column(Modifier.padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 20.dp), Arrangement.spacedBy(6.dp)) {
             Text(stringResource(R.string.chat_empty_title), style = MaterialTheme.typography.headlineMedium)
             val eyes = state.models.filter { it.vision }.singleOrNull()?.name?.takeIf { it != state.model }

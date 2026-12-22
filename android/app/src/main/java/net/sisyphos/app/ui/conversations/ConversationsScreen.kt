@@ -98,7 +98,6 @@ import net.sisyphos.app.ui.components.PageBar
 import net.sisyphos.app.ui.components.PageTitle
 import net.sisyphos.app.ui.components.pastTitle
 import net.sisyphos.app.ui.components.sinks
-import net.sisyphos.app.ui.nav.LocalHandover
 import net.sisyphos.app.ui.stone.ClimbingStone
 import net.sisyphos.app.ui.stone.Hillside
 import net.sisyphos.app.ui.stone.SkyUnderStatusBar
@@ -419,7 +418,6 @@ private fun ConversationItem(
                     Box(Modifier.weight(1f).alignByBaseline()) {
                         Text(
                             row.title.ifBlank { stringResource(R.string.chats_untitled) },
-                            modifier = LocalHandover.current?.title(row.id) ?: Modifier,
                             style = MaterialTheme.typography.titleMedium,
                             color = MaterialTheme.colorScheme.onBackground,
                             maxLines = 1,

@@ -267,7 +267,7 @@ class ChatViewModel(
         combine(chosenModel, hasMore, toolState, load) { m, h, t, l -> Extras(m, h, t, l) },
     ) { r, text, webOn, files, extras ->
         build(r, text, webOn, files, extras)
-    }.stateIn(viewModelScope, SharingStarted.Eagerly, ChatUiState(conversationId = conversationId.value))
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, ChatUiState(conversationId = conversationId.value, load = load.value))
 
     // Declared before `init`: it starts reading the draft, and a property further down would be reset afterwards.
 

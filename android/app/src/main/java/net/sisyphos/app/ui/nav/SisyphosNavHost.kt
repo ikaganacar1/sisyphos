@@ -1,12 +1,6 @@
-@file:OptIn(ExperimentalSharedTransitionApi::class)
-
 package net.sisyphos.app.ui.nav
 
 import androidx.compose.animation.AnimatedContentTransitionScope
-import androidx.compose.animation.AnimatedVisibilityScope
-import androidx.compose.animation.ExperimentalSharedTransitionApi
-import androidx.compose.animation.SharedTransitionLayout
-import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
@@ -17,10 +11,6 @@ import androidx.compose.material.icons.filled.ChatBubble
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.staticCompositionLocalOf
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.layout.ContentScale
 import net.sisyphos.app.ui.theme.LocalStill
 import net.sisyphos.app.ui.theme.Motion
 import androidx.compose.material3.MaterialTheme
@@ -82,29 +72,6 @@ import net.sisyphos.app.ui.settings.SettingsTab
 import net.sisyphos.app.ui.tools.ToolsScreen
 import net.sisyphos.app.ui.tools.ToolsViewModel
 
-/** Set where the list and the chat can hand an element to each other; null in tests and previews. */
-val LocalHandover = staticCompositionLocalOf<Handover?> { null }
-
-/** A conversation's title travels from its row to the chat's header and back. */
-class Handover(private val shared: SharedTransitionScope, private val visibility: AnimatedVisibilityScope) {
-    @Composable
-    fun title(id: String): Modifier = with(shared) {
-        Modifier.sharedBounds(
-            rememberSharedContentState("title-$id"), visibility,
-            enter = fadeIn(Motion.fade()), exit = fadeOut(Motion.fade()),
-            boundsTransform = { _, _ -> Motion.settle() },
-            resizeMode = SharedTransitionScope.ResizeMode.scaleToBounds(ContentScale.FillWidth, Alignment.CenterStart),
-        )
-    }
-}
-
-@Composable
-private fun AnimatedVisibilityScope.Handing(shared: SharedTransitionScope, content: @Composable () -> Unit) {
-    val still = LocalStill.current
-    val handover = remember(shared, this) { Handover(shared, this) }
-    CompositionLocalProvider(LocalHandover provides handover.takeIf { !still }, content = content)
-}
-
 @Composable
 fun SisyphosNavHost(container: AppContainer, debugQr: String?) {
     val nav = rememberNavController()
@@ -156,14 +123,12 @@ fun SisyphosNavHost(container: AppContainer, debugQr: String?) {
     val still = LocalStill.current
     // Deeper comes in from the right and lies on top; going back uncovers what was there (also under a back swipe).
     fun deeper(sign: Int) = { full: Int -> if (still) 0 else sign * full / 5 }
-    SharedTransitionLayout {
-    val shared = this
     NavHost(
         navController = nav, startDestination = start,
-        enterTransition = { slideInHorizontally(Motion.slide, deeper(1)) + fadeIn(Motion.slowFade()) },
-        exitTransition = { slideOutHorizontally(Motion.slide, deeper(-1)) + fadeOut(Motion.fade()) },
-        popEnterTransition = { slideInHorizontally(Motion.slide, deeper(-1)) + fadeIn(Motion.slowFade()) },
-        popExitTransition = { slideOutHorizontally(Motion.slide, deeper(1)) + fadeOut(Motion.fade()) },
+        enterTransition = { slideInHorizontally(Motion.slide, deeper(1)) + fadeIn(Motion.arrive()) },
+        exitTransition = { slideOutHorizontally(Motion.slide, deeper(-1)) + fadeOut(Motion.leave()) },
+        popEnterTransition = { slideInHorizontally(Motion.slide, deeper(-1)) + fadeIn(Motion.arrive()) },
+        popExitTransition = { slideOutHorizontally(Motion.slide, deeper(1)) + fadeOut(Motion.leave()) },
     ) {
         composable(Routes.PAIRING) {
             val vm: PairingViewModel = viewModel(
@@ -184,13 +149,11 @@ fun SisyphosNavHost(container: AppContainer, debugQr: String?) {
             }
         }
         composable(Routes.MAIN) {
-            Handing(shared) {
-                MainScaffold(
-                    container,
-                    onOpenChat = { nav.navigate(Routes.chat(it)) },
-                    onOpenTools = { nav.navigate(Routes.TOOLS) },
-                )
-            }
+            MainScaffold(
+                container,
+                onOpenChat = { nav.navigate(Routes.chat(it)) },
+                onOpenTools = { nav.navigate(Routes.TOOLS) },
+            )
         }
         composable(Routes.TOOLS) { entry ->
             val vm: ToolsViewModel = viewModel(
@@ -233,10 +196,9 @@ fun SisyphosNavHost(container: AppContainer, debugQr: String?) {
             // The entry is reused when a notification opens another chat (launchSingleTop), and with it everything
             // rememberSaveable holds: keyed by the conversation, one chat's draft and dialogs can never show in another.
             key(id, shareSerial) {
-                Handing(shared) { ChatScreen(vm, connection, rememberBack(nav, entry)) }
+                ChatScreen(vm, connection, rememberBack(nav, entry))
             }
         }
-    }
     }
 }
 
@@ -293,8 +255,8 @@ private fun MainScaffold(
             navController = tabNav,
             startDestination = Routes.CHATS,
             modifier = Modifier.padding(padding),
-            enterTransition = { val way = way(); slideInHorizontally(Motion.slide) { way * it / 12 } + fadeIn(Motion.slowFade()) },
-            exitTransition = { fadeOut(Motion.fade()) },
+            enterTransition = { val way = way(); slideInHorizontally(Motion.slide) { way * it / 12 } + fadeIn(Motion.arrive()) },
+            exitTransition = { fadeOut(Motion.leave()) },
         ) {
             composable(Routes.CHATS) {
                 val backend = remember(container) { RepositoryConversationsBackend(container.conversations, container.db) }
