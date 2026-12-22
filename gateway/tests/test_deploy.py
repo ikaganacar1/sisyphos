@@ -761,3 +761,28 @@ def test_the_panel_installer_has_the_standard_shape_and_never_touches_the_router
     assert "http://127.0.0.1:11435/api/status" in script
     result = subprocess.run(["bash", str(PANEL_SCRIPT)], capture_output=True, text=True, cwd="/")
     assert result.returncode != 0 and "sudo" in result.stderr
+
+
+def test_run_connections_does_not_depend_on_the_working_directory():
+    script = (ROOT / "run_connections.sh").read_text()
+    assert "llama-swap-migration" not in script and "mnt/2tb_ssd" not in script
+    assert '--app-dir "$here/admin"' in script and '"$here/test_connections.py"' in script
+    assert (ROOT / "test_connections.py").is_file()
+    subprocess.run(["bash", "-n", str(ROOT / "run_connections.sh")], check=True)
+
+
+def test_install_sh_removes_what_it_installed_when_it_fails_before_the_cutover():
+    text = (ROOT / "install.sh").read_text()
+    finish = text[text.index("finish() {"):text.index("trap finish EXIT")]
+    assert "created && ! changed && result != 0" in finish
+    for path in ("/usr/local/bin/llama-swap", "/etc/llama-swap", "/opt/llama-swap-admin",
+                 "/etc/systemd/system/llama-swap.service", "/etc/systemd/system/llama-swap-admin.service",
+                 "/etc/polkit-1/rules.d/49-llama-swap-admin.rules"):
+        assert path in finish, path
+    head = text[:text.index("exec 9>")]
+    for path in ("/usr/local/bin/llama-swap", "/etc/llama-swap", "/opt/llama-swap-admin",
+                 "/etc/systemd/system/llama-swap{,-admin}.service", "/etc/polkit-1/rules.d/49-llama-swap-admin.rules"):
+        assert path in head, path  # the paths the run refuses to start over
+    assert text.index("created=1") < text.index("install -m 0755 \"$stage/llama-swap\"")
+    assert text.index("created=1") > text.index("exec 9>") and text.index("created=1") < text.index("changed=1")
+    subprocess.run(["bash", "-n", str(ROOT / "install.sh")], check=True)
