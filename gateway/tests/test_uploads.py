@@ -3,6 +3,7 @@ import io
 import pytest
 from PIL import Image
 
+from sisyphos_gateway import uploads
 from sisyphos_gateway.errors import ApiError
 from sisyphos_gateway.uploads import process
 
@@ -255,7 +256,7 @@ def test_the_child_gets_a_longer_cpu_limit_for_uploads_only():
     assert (resource.RLIMIT_CPU, (22, 22)) in calls
 
 
-def test_pdf_children_run_at_most_two_at_once_and_may_return_a_big_result(monkeypatch):
+def test_pdf_children_run_at_most_four_at_once_and_may_return_a_big_result(monkeypatch):
     running = peak = 0
     lock = threading.Lock()
     seen = []
@@ -272,11 +273,25 @@ def test_pdf_children_run_at_most_two_at_once_and_may_return_a_big_result(monkey
         return {"title": None, "published": None, "pages": 1, "text": "x", "truncated": False, "no_text": False}
 
     monkeypatch.setattr(reader, "extract", fake_extract)
-    threads = [threading.Thread(target=process, args=(text_pdf("a"), "application/pdf", "r.pdf")) for _ in range(6)]
+    threads = [threading.Thread(target=process, args=(text_pdf("a"), "application/pdf", "r.pdf")) for _ in range(9)]
     for thread in threads:
         thread.start()
     for thread in threads:
         thread.join()
-    assert peak == uploads.PDF_SLOTS == 2
+    assert peak == uploads.PDF_SLOTS == 4
     assert all(item["max_output"] >= 40_000 * 12 for item in seen)  # 40,000 characters, each at most a surrogate pair
     assert all(item["timeout"] == uploads.PDF_TIMEOUT_SECONDS for item in seen)
+
+
+def test_a_pdf_that_finds_no_free_slot_is_told_so_before_the_phone_gives_up(monkeypatch):
+    assert uploads.PDF_WAIT_SECONDS + uploads.PDF_TIMEOUT_SECONDS < 30  # the phone's read timeout
+    monkeypatch.setattr(uploads, "PDF_WAIT_SECONDS", 0.05)
+    taken = [uploads._pdf_slots.acquire(blocking=False) for _ in range(uploads.PDF_SLOTS)]
+    try:
+        assert all(taken)
+        with pytest.raises(ApiError) as error:
+            uploads.process(b"%PDF-1.4", "application/pdf", "a.pdf")
+        assert (error.value.status, error.value.code) == (503, "busy")
+    finally:
+        for _ in taken:
+            uploads._pdf_slots.release()

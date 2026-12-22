@@ -33,6 +33,7 @@ RESTARTED = ("gateway_restarted", "Gateway yeniden başladığı için cevap yar
 CANCELLED = ("cancelled", "İptal edildi.")
 EMPTY_AFTER_REASONING = "Model yalnızca düşünme metni üretti, cevap boş kaldı."
 EMPTY = "Model boş cevap döndürdü."
+FILES_LEFT_OUT = "Önceki ekler sığmadı, cevap onlar olmadan üretiliyor."
 
 
 def title_from(text: str) -> str:
@@ -245,8 +246,19 @@ class RunManager:
             async with lock:  # held for the whole run, also while the phone decides (§11.6)
                 async with self.gate.slot(run["model"]):
                     watcher = await self._prepare_model(run, load, progress)
-                    messages = await self._first_prompt(run, progress, session)
-                    info = await self._generate(run, messages, progress, watcher, session)
+                    messages, without_files = await self._first_prompt(run, progress, session)
+                    try:
+                        info = await self._generate(run, messages, progress, watcher, session)
+                    except UpstreamError as exc:
+                        if exc.status != 400 or without_files is None or progress["text"]:
+                            raise
+                        # Most likely too long: the estimate is rough. Old files may not cost the owner this answer.
+                        LOG.info("run %s: refused with the files of earlier turns, trying without them", run["id"])
+                        self._status(run, "generating", FILES_LEFT_OUT)
+                        if session is not None:
+                            session.turns -= 1  # the refused turn was not one
+                        messages = without_files()
+                        info = await self._generate(run, messages, progress, watcher, session)
                 while info["tool_calls"]:
                     # waiting_tool: the gate is free for other runs while the phone answers (§11.6)
                     messages = messages + await self._tool_turn(run, session, info, progress)
@@ -330,9 +342,12 @@ class RunManager:
         load["watcher"] = watcher
         return watcher
 
-    async def _first_prompt(self, run: dict, progress: dict, session: ToolSession | None = None) -> list[dict]:
+    async def _first_prompt(self, run: dict, progress: dict, session: ToolSession | None = None):
         """History, web sources and attachments of the run's first model turn. Also settles the run's taint (T12)
-        and sensitive origin (T13) from what enters the context."""
+        and sensitive origin (T13) from what enters the context.
+
+        Returns the messages and, when files of earlier turns are among them, a function that builds the same
+        messages without those files (their documents become short notes); otherwise None."""
         user = self._store.get_message(run["user_message_id"])
         history = answered_turns(self._store.list_messages(run["conversation_id"], before=user["id"],
                                                            limit=HISTORY_LIMIT))
@@ -345,10 +360,14 @@ class RunManager:
         if sources:
             documents = [f for m in remembered for f in m.get("files", ()) if f.kind != "image"]
             sources = fit_sources(sources, source_budget(user["text"], attachments, history_documents=documents))
-        messages = build_messages(remembered, user["text"], attachments, sources, tools=session is not None)
+        def build(files: bool = True) -> list[dict]:
+            return build_messages(remembered, user["text"], attachments, sources, tools=session is not None,
+                                  history_files=files)
+
+        messages = build()
         if sources:  # only what the model sees, and only once the prompt could be built
             self._publish_sources(run, sources)
-        return messages
+        return messages, (lambda: build(False)) if any(m.get("files") for m in remembered) else None
 
     def _image_turns(self, history: list[dict]) -> list[dict]:
         """The user messages among the last IMAGE_TURNS answered turns of `history` that carry an image."""

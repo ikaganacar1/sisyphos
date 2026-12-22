@@ -28,6 +28,7 @@ class FakeUpstream:
         self.garbage_after: int | None = None  # emit one non-JSON data line after this many content pieces
         self.busy_times = 0
         self.fail_with: tuple[int, str] | None = None
+        self.context_chars: int | None = None  # a longer request is refused with 400, as vLLM and llama.cpp do
         self.online = True
         self.action_fail_status: int | None = None  # opt-in: model actions answer this status, state untouched
         self.fail_paths: set[str] = set()  # paths that answer 503 even when online
@@ -97,6 +98,9 @@ class FakeUpstream:
             if self.fail_with:
                 status, message = self.fail_with
                 return JSONResponse({"error": {"message": message}}, status)
+
+            if self.context_chars is not None and len(json.dumps(body["messages"])) > self.context_chars:
+                return JSONResponse({"error": {"message": "maximum context length exceeded"}}, 400)
 
             if self.turns:
                 script = self.turns.pop(0)

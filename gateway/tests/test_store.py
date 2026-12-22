@@ -500,3 +500,14 @@ def test_purge_never_touches_a_conversation_that_is_not_deleted(store):
     assert store.purge_deleted_conversations("9999-01-01T00:00:00.000Z") == 0
     assert store.get_message(user["id"])["text"] == "gizli soru live"
     assert event_types(store).count("run.done") == 1
+
+
+def test_stale_uploads_reads_the_messages_once_not_once_per_upload(store):
+    """It runs on the event loop every hour; the plan of the statement it really executes has no correlated subquery."""
+    statements = []
+    store._conn.set_trace_callback(statements.append)
+    store.stale_uploads("2099-01-01T00:00:00.000Z")
+    store._conn.set_trace_callback(None)
+    [statement] = [s for s in statements if "FROM uploads" in s]
+    plan = " ".join(row["detail"] for row in store._all("EXPLAIN QUERY PLAN " + statement))
+    assert "SUBQUERY" in plan and "CORRELATED" not in plan

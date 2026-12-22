@@ -26,9 +26,11 @@ _MUSE_CALL_BLOCK = re.compile(r"<atem:function_calls\s*>.*?(?:</atem:function_ca
 _MUSE_HEADER = re.compile(r"(?:<\|channel\|>\s*\w+\s+)?to=[\w.\-]{1,64}(?:\s*<\|constrain\|>\s*\w+)?\s*<\|message\|>",
                           re.IGNORECASE)
 # Qwen writes a call it may not make as `<tool_call>\n<function=name>…</function>\n</tool_call>`. Only a complete block
-# with a `<function=` inside is a call; a bare `<tool_call>` is left to the special-token removal.
-_QWEN_CALL_BLOCK = re.compile(r"<tool_call>(?:(?!</tool_call>).)*?<function=(?:(?!</tool_call>).)*</tool_call>",
-                              re.DOTALL)
+# with a `<function=` inside is a call; a bare `<tool_call>` is left to the special-token removal. The quantifiers are
+# possessive and stop at the next `<tool_call>`: a model looping on an unclosed call must not cost more than linear
+# time, because this runs on the event loop.
+_QWEN_CALL_BLOCK = re.compile(r"<tool_call>(?:(?!</?tool_call>|<function=).)*+<function=(?:(?!</?tool_call>).)*+"
+                              r"</tool_call>", re.DOTALL)
 # Code is never touched: fenced blocks (an unclosed one runs to the end, as in Markdown) and inline code spans.
 _FENCED_CODE = re.compile(r"^ {0,3}(?:`{3,}[^`\n]*\n.*?(?:^ {0,3}`{3,}[ \t]*$|\Z)"
                           r"|~{3,}[^\n]*\n.*?(?:^ {0,3}~{3,}[ \t]*$|\Z))", re.DOTALL | re.MULTILINE)
@@ -191,7 +193,11 @@ def strip_tool_markup(text: str) -> str:
     """
     masked, sentinel, spans = _mask_code(text)
     cleaned = _remove_special_tokens(_QWEN_CALL_BLOCK.sub("", _drop_headers(_MUSE_CALL_BLOCK.sub("", masked))))
-    cleaned = re.sub(f"{sentinel}(\\d+){sentinel}", lambda match: spans[int(match.group(1))], cleaned)
+    while True:  # an inline span can hold a fenced block's placeholder: restore from the outside in
+        restored = re.sub(f"{sentinel}(\\d+){sentinel}", lambda match: spans[int(match.group(1))], cleaned)
+        if restored == cleaned:
+            break
+        cleaned = restored
     return cleaned.strip() if cleaned != text else text
 
 

@@ -252,10 +252,10 @@ def test_a_queued_run_never_sends_a_history_photo_to_a_model_without_vision(clie
     assistant = ctx.store.add_message(conversation["id"], "assistant", "", model="muse-fast", status="pending")
     run = ctx.store.create_run(conversation_id=conversation["id"], user_message_id=user["id"],
                                assistant_message_id=assistant["id"], model="muse-fast", web=False)
-    messages = asyncio.run(ctx.runs._first_prompt(run, {}))
+    messages, _ = asyncio.run(ctx.runs._first_prompt(run, {}))
     assert not any(isinstance(m["content"], list) for m in messages) and "soru 1" in str(messages)
     run["model"] = "qwen3.8-27b"
-    again = asyncio.run(ctx.runs._first_prompt(run, {}))
+    again, _ = asyncio.run(ctx.runs._first_prompt(run, {}))
     assert any(isinstance(m["content"], list) for m in again)
 
 
@@ -300,3 +300,35 @@ def test_history_documents_are_sent_to_source_budget(client, device, ctx, monkey
     ctx.runs._search = OneSource()
     asyncio.run(ctx.runs._first_prompt(run, {}))
     assert [d.name for d in seen["history_documents"]] == ["eski.txt"]
+
+
+def test_a_request_that_is_too_long_is_repeated_without_the_old_files(client, device, ctx, fake):
+    """The token estimate is rough (Qwen spends one token per digit): old files must not cost the owner the answer."""
+    add_upload(ctx, "DOC1", "text", text="1234567890" * 900, name="sayilar.csv")
+    conversation = new_conversation(client, device["headers"])
+    assert ask(client, device, conversation["id"], 1, attachments=["DOC1"])["state"] == "done"
+    fake.context_chars = 6000
+    run = ask(client, device, conversation["id"], 2)
+    assert run["state"] == "done" and run["text_so_far"] == "Merhaba!"
+    refused, repeated = fake.requests[-2]["messages"], fake.requests[-1]["messages"]
+    assert "1234567890" in str(refused) and "1234567890" not in str(repeated)
+    assert "sayilar.csv" in str(repeated) and "artık gönderilmiyor" in str(repeated)  # the model can say so
+    details = [e["data"]["detail"] for e in ctx.store.events_after(0, 1000, device_id=ALL_DEVICES)
+               if e["type"] == "run.status" and e["data"]["run_id"] == run["id"]]
+    assert "Önceki ekler sığmadı, cevap onlar olmadan üretiliyor." in details
+
+
+def test_a_refused_request_without_old_files_is_not_repeated(client, device, ctx, fake):
+    conversation = new_conversation(client, device["headers"])
+    fake.context_chars = 10
+    run = ask(client, device, conversation["id"], 1)
+    assert run["state"] == "error" and run["error"]["code"] == "model_error" and len(fake.requests) == 1
+
+
+def test_a_refusal_of_the_repeated_request_is_final(client, device, ctx, fake):
+    add_upload(ctx, "DOC1", "text", text="belge", name="b.txt")
+    conversation = new_conversation(client, device["headers"])
+    ask(client, device, conversation["id"], 1, attachments=["DOC1"])
+    before, fake.context_chars = len(fake.requests), 10
+    assert ask(client, device, conversation["id"], 2)["state"] == "error"
+    assert len(fake.requests) - before == 2

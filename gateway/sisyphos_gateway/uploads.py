@@ -16,11 +16,12 @@ MAX_TEXT_CHARS = 40_000
 MAX_IMAGE_EDGE = 2048
 MAX_IMAGE_PIXELS = 40_000_000
 PDF_KIND = KIND_UPLOAD_PDF
-# The child checks its own 15 s between pages; this is the kill for a page that never ends. The phone gives up after 30 s
-# without an answer, so both stay below that.
+# The child checks its own 15 s between pages; this is the kill for a page that never ends. The phone gives up after
+# 30 s without an answer, so both stay below that.
 PDF_TIMEOUT_SECONDS = 22.0
 PDF_MAX_OUTPUT = MAX_TEXT_CHARS * 12 + 4096  # `ensure_ascii` JSON: a surrogate pair takes 12 bytes
-PDF_SLOTS = 2  # children at once
+PDF_SLOTS = 4  # children at once
+PDF_WAIT_SECONDS = 5.0  # for a free slot; with the time limit above still under the phone's 30 s
 TEXT_EXTENSIONS = (".txt", ".md", ".markdown", ".csv", ".log", ".json")
 Image.MAX_IMAGE_PIXELS = 50_000_000
 LOG = logging.getLogger(__name__)
@@ -95,20 +96,22 @@ def _pdf(data: bytes, filename: str) -> Processed:
 
 
 def _read_pdf(data: bytes) -> dict:
-    with _pdf_slots:
-        try:
-            return asyncio.run(reader.extract(PDF_KIND, "", data, timeout=PDF_TIMEOUT_SECONDS,
-                                              max_output=PDF_MAX_OUTPUT))
-        except reader.ReadError as exc:
-            if exc.code == "encrypted_pdf":
-                raise ApiError(415, "encrypted_pdf", "Şifreli PDF okunamıyor.") from None
-            if exc.code == "timeout":
-                raise ApiError(415, "invalid_pdf", "PDF çok karmaşık olduğu için okunamadı.") from None
-            if exc.code == "sandbox_failed":
-                LOG.error("the extractor sandbox could not be set up; uploaded PDFs cannot be read")
-                raise ApiError(500, "internal_error", "Sunucuda beklenmeyen bir hata oluştu.") from None
-            LOG.info("uploaded pdf could not be read: %s", exc)
-            raise ApiError(415, "invalid_pdf", "PDF okunamadı.") from None
+    if not _pdf_slots.acquire(timeout=PDF_WAIT_SECONDS):
+        raise ApiError(503, "busy", "Şu anda başka PDF'ler okunuyor. Biraz sonra yeniden deneyin.")
+    try:
+        return asyncio.run(reader.extract(PDF_KIND, "", data, timeout=PDF_TIMEOUT_SECONDS, max_output=PDF_MAX_OUTPUT))
+    except reader.ReadError as exc:
+        if exc.code == "encrypted_pdf":
+            raise ApiError(415, "encrypted_pdf", "Şifreli PDF okunamıyor.") from None
+        if exc.code == "timeout":
+            raise ApiError(415, "invalid_pdf", "PDF çok karmaşık olduğu için okunamadı.") from None
+        if exc.code == "sandbox_failed":
+            LOG.error("the extractor sandbox could not be set up; uploaded PDFs cannot be read")
+            raise ApiError(500, "internal_error", "Sunucuda beklenmeyen bir hata oluştu.") from None
+        LOG.info("uploaded pdf could not be read: %s", exc)
+        raise ApiError(415, "invalid_pdf", "PDF okunamadı.") from None
+    finally:
+        _pdf_slots.release()
 
 
 def _text(data: bytes, filename: str) -> Processed:

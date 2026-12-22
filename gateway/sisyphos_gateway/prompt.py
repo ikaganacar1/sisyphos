@@ -234,10 +234,12 @@ def _image_parts(images) -> list[dict]:
 
 
 def build_messages(history: list[dict], user_text: str, attachments=(), sources=(),
-                   budget_tokens: int = 24_000, today: date | None = None, tools: bool = False) -> list[dict]:
+                   budget_tokens: int = 24_000, today: date | None = None, tools: bool = False,
+                   history_files: bool = True) -> list[dict]:
     """The chat messages of a run. A history entry may carry `files` (Attachments of its turn): they come back in the
     same user turn, with what the budget leaves after the history texts, newest turn first (documents that do not fit
-    are cut or replaced by a short note; images cost IMAGE_TOKEN_ALLOWANCE each, MAX_IMAGES in total)."""
+    are cut or replaced by a short note; images cost IMAGE_TOKEN_ALLOWANCE each, MAX_IMAGES in total). Without
+    `history_files` every old document is only its note and old images are left out."""
     documents = [a for a in attachments if a.kind != "image"]
     text = _text_with_documents(user_text, documents)
     if sources:
@@ -267,7 +269,8 @@ def build_messages(history: list[dict], user_text: str, attachments=(), sources=
     if kept and kept[0]["role"] == "assistant":  # its user turn was trimmed away
         kept.pop(0)
     allowed_images = MAX_IMAGES - len(images)
-    for entry in reversed(kept):  # what is left goes to the files of the kept turns, newest first
+    # What is left goes to the files of the kept turns, newest first.
+    for entry in reversed(kept) if history_files else ():
         for index in range(len(entry["originals"])):
             remaining -= _upgrade_document(entry, index, remaining)
         for picture in entry["pictures"]:

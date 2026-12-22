@@ -500,10 +500,13 @@ class Store:
 
     def stale_uploads(self, created_before: str) -> list[dict]:
         """Uploads older than the cutoff that no live conversation's message refers to."""
+        # The inner query does not depend on `u`, so SQLite builds the set of used ids once instead of reading every
+        # message again for each upload (3.3 s on the event loop with 300 uploads and 16,000 messages).
         return self._all(
-            "SELECT u.* FROM uploads u WHERE u.created_at < ? AND NOT EXISTS ("
-            " SELECT 1 FROM messages m JOIN conversations c ON c.id = m.conversation_id,"
-            " json_each(m.attachments) a WHERE a.value = u.id AND c.deleted_at IS NULL)",
+            "SELECT u.* FROM uploads u WHERE u.created_at < ? AND u.id NOT IN ("
+            " SELECT a.value FROM messages m JOIN conversations c ON c.id = m.conversation_id,"
+            " json_each(m.attachments) a WHERE m.attachments != '[]' AND c.deleted_at IS NULL"
+            " AND a.value IS NOT NULL)",
             (created_before,),
         )
 

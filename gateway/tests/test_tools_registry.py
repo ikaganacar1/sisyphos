@@ -1,4 +1,5 @@
 import json
+import time
 
 import pytest
 
@@ -159,3 +160,25 @@ def test_strip_tool_markup_an_unclosed_fence_protects_to_the_end():
 def test_strip_tool_markup_a_leak_around_code_is_removed_whole():
     text = "Tamam. <atem:function_calls><atem:invoke name=\"x\">`a` ```b``` </atem:invoke></atem:function_calls> Bitti."
     assert strip_tool_markup(text) == "Tamam.  Bitti."
+
+
+@pytest.mark.parametrize("unit", ["<tool_call>\n<function=device_status>\n", "<tool_call><function=a>", "<tool_call>",
+                                  "<atem:function_calls>`", "to=a<|message|>{", "` ``", "``` ` "])
+def test_strip_tool_markup_is_fast_on_a_looping_answer(unit):
+    """It runs on the event loop. A model repeating an unclosed call once cost 17 s at 22,000 characters."""
+    text = unit * (200_000 // len(unit))
+    started = time.perf_counter()
+    strip_tool_markup(text)
+    assert time.perf_counter() - started < 2
+
+
+def test_strip_tool_markup_keeps_a_code_block_between_stray_backticks():
+    text = "Önce ` işareti:\n```python\nprint(1)\n```\nsonra ` işareti."
+    assert strip_tool_markup(text) == text
+    leaked = text + " <|im_end|>"
+    assert strip_tool_markup(leaked) == text  # restored whole, also when something was removed
+
+
+def test_strip_tool_markup_removes_each_of_several_complete_qwen_calls():
+    call = "<tool_call>\n<function=device_time>\n</function>\n</tool_call>"
+    assert strip_tool_markup(f"Bir {call} iki {call} üç") == "Bir  iki  üç"
