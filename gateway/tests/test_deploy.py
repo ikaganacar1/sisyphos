@@ -161,9 +161,9 @@ def test_the_searxng_settings_are_private_and_json_enabled():
     assert "bing" not in script
     assert "limiter: false" in script and "formats: [html, json]" in script
     write = script[script.index("write_settings()"):script.index("check_answer()")]
-    assert "umask 077" in write and write.index("umask 077") < write.index("settings.yml.new")
+    assert "umask 077" in write and write.index("umask 077") < write.index("settings.yml.stage")
     assert 'chown "root:$SEARXNG_ID"' in write and "chmod 0640" in write
-    assert write.index("chmod 0640") < write.index("mv -f")
+    assert "mv -f" not in write  # the staged file replaces the live one only in the cutover, after the pull
     assert "install -d -o root -g \"$SEARXNG_ID\" -m 0750" in script
     assert "openssl rand -hex 32" in script and "[0-9a-f]{64}" in script  # an existing secret is kept
 
@@ -181,7 +181,8 @@ def test_the_searxng_script_has_the_standard_shape():
 def test_searxng_keeps_the_old_service_until_the_new_one_is_healthy():
     script = SEARXNG.read_text()
     backup = script.index('cp -p "$DIR/settings.yml" "$DIR/settings.yml.prev"')
-    assert backup < script.index('write_settings "$secret"')
+    assert script.index('write_settings "$secret"') < script.index("docker pull") < backup
+    assert backup < script.index('mv -f "$DIR/settings.yml.stage" "$DIR/settings.yml"')
     assert 'docker rename "$NAME" "$NAME-prev"' in script and 'docker stop "$NAME-prev"' in script
     assert script.index('docker rename "$NAME" "$NAME-prev"') < script.index('docker run -d --name "$NAME"')
     main = script[script.index("main() {"):]
@@ -241,7 +242,7 @@ def test_the_gateway_unit_denies_private_addresses_but_not_loopback():
 
 FAKES = r'''
 S="$FAKE_STATE"; mkdir -p "$S/c"
-DIR="$FAKE_DIR"; HEALTH_SECONDS=1; HEALTH_SLEEP=0
+DIR="$FAKE_DIR"; LOCK="$S/lock"; HEALTH_SECONDS=1; HEALTH_SLEEP=0
 require_root() { :; }
 install() { mkdir -p "$DIR"; }
 chown() { :; }
@@ -258,7 +259,8 @@ curl() {  # CURL_OK: all | none | old (only the container labelled "old") | new 
 docker() {
     local cmd=$1; shift
     case $cmd in
-    pull|logs) return 0 ;;
+    pull) [[ ${PULL_FAIL:-} != 1 ]] ;;
+    logs) return 0 ;;
     inspect)
         local fmt=""; if [[ $1 == --format ]]; then fmt=$2; shift 2; fi
         [[ -d $S/c/$1 ]] || return 1
@@ -268,7 +270,7 @@ docker() {
         *sisyphos.want*) cat "$S/c/$1/want" ;;
         *) echo "fake docker: unknown template $fmt" >&2; return 99 ;;
         esac ;;
-    rename) [[ -d $S/c/$1 && ! -e $S/c/$2 ]] || return 1; mv "$S/c/$1" "$S/c/$2" ;;
+    rename) [[ ${RENAME_FAIL:-} != 1 ]] || return 1; [[ -d $S/c/$1 && ! -e $S/c/$2 ]] || return 1; mv "$S/c/$1" "$S/c/$2" ;;
     stop) fire stop; [[ -d $S/c/$1 ]] || return 1; echo stopped > "$S/c/$1/state" ;;
     start) fire start; [[ -d $S/c/$1 ]] || return 1; echo running > "$S/c/$1/state" ;;
     rm) shift; [[ -d $S/c/$1 ]] || return 1; rm -rf "$S/c/$1" ;;
@@ -298,13 +300,14 @@ SECRET_B = "b" * 64
 
 
 def drive(tmp_path: Path, body: str, curl_ok: str = "all", run_fail: bool = False, interrupt: str = "",
-          sig_on: str = "", sigs: str = ""):
+          sig_on: str = "", sigs: str = "", pull_fail: bool = False, rename_fail: bool = False):
     """Source the real script, define the fakes, run `body`; returns (result, containers, settings, prev exists)."""
     state, conf = tmp_path / "state", tmp_path / "conf"
     conf.mkdir()
     env = {**os.environ, "FAKE_STATE": str(state), "FAKE_DIR": str(conf), "CURL_OK": curl_ok,
            "RUN_FAIL": "1" if run_fail else "0", "INTERRUPT": interrupt,
-           "SIG_ON": sig_on, "SIGS": sigs}
+           "SIG_ON": sig_on, "SIGS": sigs, "PULL_FAIL": "1" if pull_fail else "0",
+           "RENAME_FAIL": "1" if rename_fail else "0"}
     program = f"source {shlex.quote(str(SEARXNG))}; {FAKES}\n{body}"
     result = subprocess.run(["bash", "-c", program], capture_output=True, text=True, env=env, cwd="/", timeout=60)
     containers = {}
@@ -1113,3 +1116,48 @@ def test_the_new_panel_must_answer_like_the_old_one_did_before_the_update(tmp_pa
             'echo \'x = "good-new-answers500"\' > "$T/new/admin/app.py"; update_panel "$T/new"')
     result, root = panel(sub, body)  # the old panel already answered 500 on that path: the new one may, too
     assert result.returncode == 0, result.stderr
+
+
+def test_searxng_a_failed_pull_changes_nothing_on_disk(tmp_path):
+    old = OLD_SETTINGS % SECRET_A
+    body = seed(old, "sisyphos-searxng:running:old") + "run_main"
+    result, containers, settings, prev = drive(tmp_path, body, curl_ok="old", pull_fail=True)
+    assert result.returncode != 0
+    assert containers == {"sisyphos-searxng": ("running", "old")}
+    assert settings == old.replace("\\n", "\n") and not prev
+    assert not list((tmp_path / "conf").glob("settings.yml.*"))  # no staged file left behind
+
+
+def test_searxng_a_shell_error_after_the_cutover_began_puts_the_settings_back(tmp_path):
+    old = OLD_SETTINGS % SECRET_A
+    body = seed(old, "sisyphos-searxng:running:old") + "run_main"
+    result, containers, settings, prev = drive(tmp_path, body, curl_ok="old", rename_fail=True)
+    assert result.returncode != 0
+    assert containers == {"sisyphos-searxng": ("running", "old")}  # the rename failed: the old one was never touched
+    assert settings == old.replace("\\n", "\n") and not prev
+
+
+def test_searxng_the_new_settings_are_staged_beside_the_live_ones_until_the_pull_is_done(tmp_path):
+    script = SEARXNG.read_text()
+    main = script[script.index("main() {"):]
+    assert main.index("docker pull") < main.index('mv -f "$DIR/settings.yml.stage" "$DIR/settings.yml"')
+
+
+def test_searxng_a_second_install_at_the_same_time_is_refused_before_any_recovery(tmp_path):
+    old = OLD_SETTINGS % SECRET_A
+    body = (seed(old, "sisyphos-searxng:running:cur", "sisyphos-searxng-prev:stopped:old")
+            + 'exec 8>"$LOCK"; flock -n 8\nrun_main')
+    result, containers, settings, prev = drive(tmp_path, body, curl_ok="all")
+    assert result.returncode != 0 and "another install is running" in result.stderr
+    assert containers == {"sisyphos-searxng": ("running", "cur"), "sisyphos-searxng-prev": ("stopped", "old")}
+
+
+def test_searxng_a_restored_container_that_does_not_answer_is_reported_as_such(tmp_path):
+    old = OLD_SETTINGS % SECRET_A
+    body = seed(old, "sisyphos-searxng:running:old") + "run_main"
+    result, containers, settings, prev = drive(tmp_path, body, curl_ok="none")
+    assert result.returncode != 0 and "rolled back" in result.stderr and "DOES NOT ANSWER" in result.stderr
+    sub = tmp_path / "ok"
+    sub.mkdir()
+    result, *_ = drive(sub, body, curl_ok="old")
+    assert "DOES NOT ANSWER" not in result.stderr and "answers again" in result.stderr
