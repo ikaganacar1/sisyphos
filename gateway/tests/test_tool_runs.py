@@ -345,6 +345,24 @@ def test_a_result_after_the_timeout_is_409_proposal_expired(client, ctx, device,
     assert response.status_code == 409 and response.json()["error"]["code"] == "proposal_expired"
 
 
+def test_a_result_past_the_deadline_is_refused_even_before_the_timer_fires(client, ctx, device, fake):
+    fake.turns = [tool_turn(("c1", "device_status", "{}")), text_turn("Tamam.")]
+    with phone(client, ctx, device):
+        _, ids = start(client, device)
+        proposal = pending(ctx, ids["run_id"])
+        ctx.store._exec("UPDATE tool_proposals SET expires_at = '2020-01-01T00:00:00.000Z' WHERE id = ?",
+                        (proposal["id"],))
+        assert client.get(f"/api/v1/runs/{ids['run_id']}", headers=device["headers"]).json()["pending_proposals"] == []
+        response = answer(client, device, ids["run_id"], proposal["id"], result={"battery_percent": 80})
+        assert response.status_code == 409 and response.json()["error"]["code"] == "proposal_expired"
+        run = wait_run(client, device["headers"], ids["run_id"])
+    assert run["state"] == "done"
+    assert ctx.store.get_proposal(proposal["id"])["status"] == "timeout"
+    assert [e["data"]["status"] for e in tool_events(ctx, ids["run_id"]) if e["type"] == "tool.resolved"] == [
+        "timeout"]
+    assert contents(fake.requests[-1]) == ['{"status":"timeout"}']
+
+
 def test_a_result_for_another_devices_run_is_404_run_not_found(client, ctx, device, fake):
     fake.turns = [tool_turn(("c1", "device_status", "{}")), text_turn("Tamam.")]
     _, other = second_device(ctx)

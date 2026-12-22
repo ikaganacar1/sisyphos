@@ -555,11 +555,13 @@ class Store:
         return self._proposal(self._one("SELECT * FROM tool_proposals WHERE id = ?", (proposal_id,)))
 
     def pending_proposals(self, run_id: str) -> list[dict]:
-        rows = self._all("SELECT * FROM tool_proposals WHERE run_id = ? AND status = 'pending' "
-                         "ORDER BY created_at, id", (run_id,))
+        """Proposals still open to an answer: pending and not past their deadline (the timer may lag behind it)."""
+        rows = self._all("SELECT * FROM tool_proposals WHERE run_id = ? AND status = 'pending' AND expires_at > ? "
+                         "ORDER BY created_at, id", (run_id, utcnow()))
         return [self._proposal(row) for row in rows]
 
     def all_pending_proposals(self) -> list[dict]:
+        """Every pending row, past its deadline or not: recovery settles them all."""
         return [self._proposal(row) for row in self._all("SELECT * FROM tool_proposals WHERE status = 'pending'")]
 
     def resolve_proposal(self, proposal_id: str, *, status: str, resolved_by: str, summary: str) -> bool:

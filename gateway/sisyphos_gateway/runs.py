@@ -16,7 +16,7 @@ from .errors import ApiError
 from .gate import ModelGate
 from .ids import new_id
 from .prompt import Attachment, build_messages, fit_sources, source_budget
-from .store import DEFAULT_TITLE, TERMINAL_RUN_STATES, iso
+from .store import DEFAULT_TITLE, TERMINAL_RUN_STATES, iso, utcnow
 from .toolcalls import ToolCallAssembler, assistant_echo
 from .toolrun import (LIMIT_EMPTY, NO_TOOL_MODEL, NO_TOOLS_OFFERED, RUNNING_DETAIL, WAITING_DETAIL, Outcome,
                       ToolBroker, ToolSession, model_content, proposal_view, reason_from, strip_tool_markup,
@@ -579,10 +579,16 @@ class RunManager:
         spec = REGISTRY.get(proposal["tool"])
         value = bound_result(clean_result(result)) if result is not None else None
         summary = summarize(status, value, sensitive=bool(spec and spec.sensitive))
-        if self._settle(proposal, status, by="device", summary=summary):
-            self._broker.resolve(proposal["id"], Outcome(status, value))  # raw value: memory only (T11)
-            return
-        current = self._store.get_proposal(proposal["id"])
-        if current is not None and current["resolved_by"] == "device":
+        with self._store.transaction():  # the deadline check and the compare-and-set are one step
+            current = self._store.get_proposal(proposal["id"])
+            expired = current is not None and current["status"] == "pending" and current["expires_at"] <= utcnow()
+            if expired:
+                self._settle(proposal, "timeout")  # the timer is late: settle it here, once
+            elif self._settle(proposal, status, by="device", summary=summary):
+                self._broker.resolve(proposal["id"], Outcome(status, value))  # raw value: memory only (T11)
+                return
+        if expired:
+            self._broker.resolve(proposal["id"], Outcome("timeout"))
+        elif current is not None and current["resolved_by"] == "device":
             return
         raise ApiError(409, "proposal_expired", "Bu öneri artık geçerli değil.")
