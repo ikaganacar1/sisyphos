@@ -1,6 +1,7 @@
 """The edge in front of the gateway: mTLS, identity headers, WebSocket, body limits (spec §3, §4.3, §12)."""
 
 import json
+import shlex
 import shutil
 import socket
 import ssl
@@ -251,3 +252,52 @@ def test_the_installer_probe_command_gets_http_400_from_a_live_edge(stack):
     result = subprocess.run(["curl", "-sk", "-o", "/dev/null", "-w", "%{http_code}", "--connect-timeout", "2",
                              "--max-time", "5", stack["url"] + "/"], capture_output=True, text=True)
     assert result.stdout == "400"
+
+
+def run_installer_probe(stack, call: str, **variables) -> subprocess.CompletedProcess:
+    """Source the real install-gateway.sh and run `call` against the scratch stack with the real curl."""
+    script = Path(__file__).resolve().parents[2] / "deploy" / "install-gateway.sh"
+    settings = " ".join(f"{name}={shlex.quote(value)};" for name, value in variables.items())
+    program = (f"source {shlex.quote(str(script))}; SOCKET={shlex.quote(str(stack['root'] / 'run' / 'gateway.sock'))}; "
+               f"EDGE_URL={shlex.quote(stack['url'] + '/')}; PROBE_SECONDS=2; PROBE_SLEEP=0; {settings} "
+               "systemctl() { return 0; }\n" + call)
+    return subprocess.run(["bash", "-c", program], capture_output=True, text=True, cwd="/", timeout=30)
+
+
+def test_the_installer_probes_accept_the_real_gateway_and_the_real_edge(stack):
+    assert run_installer_probe(stack, "gateway_answers").returncode == 0
+    assert run_installer_probe(stack, "probe_edge").returncode == 0
+
+
+def test_the_installer_probes_refuse_a_gateway_that_answers_500_and_a_dead_socket(stack, tmp_path):
+    sock = tmp_path / "broken.sock"
+    import socketserver
+    from http.server import BaseHTTPRequestHandler
+
+    class Broken(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(500)
+            self.send_header("Content-Length", "2")
+            self.end_headers()
+            self.wfile.write(b"{}")
+
+        def log_message(self, *args):
+            pass
+
+        def address_string(self):
+            return "unix"
+
+    class Server(socketserver.UnixStreamServer):
+        def get_request(self):
+            request, _ = super().get_request()
+            return request, ("unix", 0)
+
+    server = Server(str(sock), Broken)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        assert run_installer_probe(stack, "gateway_answers", SOCKET=str(sock)).returncode != 0
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert run_installer_probe(stack, "gateway_answers", SOCKET=str(tmp_path / "none.sock")).returncode != 0

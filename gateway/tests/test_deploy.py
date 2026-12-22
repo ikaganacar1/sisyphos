@@ -453,7 +453,8 @@ curl() {
     if [[ -f $T/gw-dead ]] && { [[ ! -s $T/gw-dead ]] || grep -qx "$(readlink "$PREFIX/current")" "$T/gw-dead"; }; then
         echo 000; return 7  # an empty gw-dead: nothing answers; otherwise the releases listed in it do not
     fi
-    echo 401
+    if [[ -f $T/gw-500 ]]; then printf '{}\n500\n'; return 0; fi  # listening, but broken
+    printf '{"error":{"code":"unauthorized","message":"x"}}\n401\n'
 }
 setup() {  # an installed old release with a database, units and config
     mkdir -p "$T/logrotate" "$PREFIX/releases/$SHA_OLD" "$ETC/edge" "$STATE" "$UNIT_DIR" "$SRC/deploy/systemd" "$SRC/deploy/logrotate"
@@ -1161,3 +1162,19 @@ def test_searxng_a_restored_container_that_does_not_answer_is_reported_as_such(t
     sub.mkdir()
     result, *_ = drive(sub, body, curl_ok="old")
     assert "DOES NOT ANSWER" not in result.stderr and "answers again" in result.stderr
+
+
+def test_a_release_that_answers_500_does_not_pass_the_probe_and_is_not_marked_good(tmp_path):
+    body = 'setup; echo active > "$T/gw-state"; touch "$T/gw-500"; switch_release "$SHA_NEW"'
+    result, root = gateway(tmp_path, body)
+    assert result.returncode != 0 and "does not answer" in result.stderr
+    assert not (root / "opt" / "releases" / SHA_NEW / ".good").exists()
+
+
+def test_the_probe_before_the_stop_is_as_strict_as_the_probe_after_the_start(tmp_path):
+    # the release being replaced answers 500: it is not known to have worked, so the older bundle stays
+    body = ('setup; echo active > "$T/gw-state"; touch "$T/gw-500"; mkdir -p "$PREFIX/rollback"\n'
+            'echo releases/older > "$PREFIX/rollback/release"\n( switch_release "$SHA_NEW" ) || true')
+    result, root = gateway(tmp_path, body)
+    assert (root / "opt" / "rollback" / "release").read_text() == "releases/older\n"
+    assert "not known to have worked" in result.stderr

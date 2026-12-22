@@ -90,13 +90,13 @@ unit_wanted() {  # $1 = unit: was it meant to run? A crash-looping one is "activ
 }
 gateway_wanted() { unit_wanted sisyphos-gateway; }
 
-probe_edge() {  # the unit is active and a TLS connection is accepted (HTTP 400 without a certificate counts)
+probe_edge() {  # the unit is active and answers a client without a certificate with 400, as the edge must
     local deadline=$((SECONDS + PROBE_SECONDS)) code
     while ((SECONDS < deadline)); do
         if systemctl is-active --quiet sisyphos-edge; then
             code="$(curl -sk -o /dev/null -w '%{http_code}' --connect-timeout 2 --max-time 5 "$EDGE_URL" 2>/dev/null \
                     || true)"
-            if [[ -n $code && $code != 000 ]]; then return 0; fi
+            if [[ $code == 400 ]]; then return 0; fi  # nginx itself rejects a client without a certificate
         fi
         sleep "$PROBE_SLEEP"
     done
@@ -132,11 +132,14 @@ refresh_edge() {  # $1 = a copy of the edge unit that was installed before ("" i
     return 1
 }
 
-gateway_answers() {  # once: any HTTP answer from the app counts (a 401 is expected)
-    local code
-    code="$(curl -s -o /dev/null -w '%{http_code}' --connect-timeout 2 --max-time 5 \
-                --unix-socket "$SOCKET" http://localhost/api/v1/devices 2>/dev/null || true)"
-    [[ -n $code && $code != 000 ]]
+gateway_answers() {  # once: the app itself must answer /hello without a certificate header with 401 and its own code
+    local out code body
+    out="$(curl -s -w '\n%{http_code}' --connect-timeout 2 --max-time 5 \
+               --unix-socket "$SOCKET" http://localhost/api/v1/hello 2>/dev/null || true)"
+    code="${out##*$'\n'}"
+    body="${out%$'\n'*}"
+    # A listening but broken release (500, 502, 503, an HTML error page) must not pass, nor get a .good mark.
+    [[ $code == 401 && $body == *'"code":"unauthorized"'* ]]
 }
 
 probe_gateway() {  # gives up after PROBE_SECONDS
