@@ -2821,12 +2821,12 @@ Give a reviewer who did not write this the spec, this plan and `git diff main...
 
 ### Task 10: Install and check on the server (only after Kağan says so; needs sudo)
 
-- [ ] **Step 1: Make sure nothing is running**
+- [x] **Step 1: Make sure nothing is running**
 
 Run: `curl -s http://127.0.0.1:11345/running`
 Expected: `{"running":[]}`. The gateway and the panel restart during the install.
 
-- [ ] **Step 2: Merge and install the gateway release**
+- [x] **Step 2: Merge and install the gateway release**
 
 ````bash
 cd /mnt/2tb_ssd/sisyphos && git merge --no-ff doctor
@@ -2835,12 +2835,12 @@ sudo deploy/install-gateway.sh "$(git rev-parse HEAD)"
 
 Expected near the end: `the gateway answers`, then `the doctor answers; try: sisyphos-doctor`, and no list after `the doctor could not read:`. A listed source means the sandbox blocks it: read `journalctl -u 'sisyphos-doctor@*' -n 50`, correct the unit file with a test, and install again.
 
-- [ ] **Step 3: Check the sandbox as it is installed**
+- [x] **Step 3: Check the sandbox as it is installed**
 
 Run: `sudo deploy/check-doctor.sh; echo "exit $?"`
 Expected: eleven lines that start with `ok`, then `exit 0`
 
-- [ ] **Step 4: Install the panel**
+- [x] **Step 4: Install the panel**
 
 ````bash
 sudo deploy/install-panel.sh "$(git rev-parse HEAD)"
@@ -2849,7 +2849,7 @@ sleep 60; journalctl -u llama-swap-admin --since -50s --no-pager | grep -c '"GET
 
 Expected: the panel answers; the count is `0` or close to it (successful reads are no longer logged, refused ones are). `curl -s http://127.0.0.1:11435/v1/models` still lists the same models.
 
-- [ ] **Step 5: Ask the real questions**
+- [x] **Step 5: Ask the real questions**
 
 ````bash
 sisyphos-doctor
@@ -2861,7 +2861,7 @@ sisyphos-doctor sor --model qwen3.8-27b "Sunucuda sorun var mı?"
 
 Accept when: the report takes less than four seconds and lists containers; the slowness answer does not blame the model's own GPU load; the Wi-Fi answer names the driver's errors, if there are any since the last boot.
 
-- [ ] **Step 6: Record the results**
+- [x] **Step 6: Record the results**
 
 Write what was measured into the section "Results" of this plan, update the spec's status line and its "Henüz denenmedi" note, and commit. Ask before pushing.
 
@@ -2910,4 +2910,10 @@ The code was then broken in 31 ways, among them all those the reviewer had found
 
 Gateway suite 1069 passed, panel suite 80 passed.
 
-**Task 10:** (not done)
+**Task 10, installed 2026-12-22, 17:00** (merge `0855a04`):
+
+- The gateway answered, the edge refuses clients without a certificate, the database passed its check. The doctor answered on the first try as the user `sisyphos-doctor` and named nothing it could not read, so the container list works too.
+- `check-doctor.sh`: 11 of 11, among them "reach the internet: refused" and "start a system service: refused" with the service now present. The user `nobody` cannot reach the socket.
+- The report takes 1.7 s. The probe leaves no lines in the journal.
+- Panel: address settings kept, a foreign `Origin` gets 403, clients without one work as before. Of three polls, one page view, one refused request and one POST, the log kept the last three.
+- `muse-fast` answered four questions in 11 to 17 s (56 s with loading): slowness blamed on the two desktop processes and not on its own GPU load, Wi-Fi with the driver's 73 errors, the failed model start at 01:08 found, containers listed correctly. `qwen3.8-27b` took 126 s with loading and named both warnings.

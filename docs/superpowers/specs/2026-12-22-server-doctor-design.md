@@ -1,6 +1,6 @@
 # Sisyphos Doktor: sunucu teşhisi — tasarım
 
-> **Durum:** Revizyon 3, 2026-12-22. Araştırma ve ölçümlerle güncellendi. Kağan yaklaşımı ve D1 planını onayladı. D1'in kodu `doctor` dalında hazır, **kurulmadı**: `docs/superpowers/plans/2026-12-22-server-doctor-d1.md`.
+> **Durum:** Revizyon 3, 2026-12-22. Araştırma ve ölçümlerle güncellendi. Kağan yaklaşımı ve D1 planını onayladı. **D1 2026-12-22'de kuruldu.** Plan ve sonuçlar: `docs/superpowers/plans/2026-12-22-server-doctor-d1.md`.
 >
 > Üst belgeler: `2026-12-21-sisyphos-mobile-v1-design.md` (v1), `2026-12-22-p4-phone-tools-design.md` (P4). `/api/v1` yalnız geriye uyumlu büyür.
 
@@ -192,7 +192,7 @@ P4b telefon eşleşmesini bekler. D1–D3 ondan bağımsızdır.
 - **Yalıtım (kurulu haliyle, `deploy/check-doctor.sh`):** yazamaz, ev klasörünü ve anahtarları göremez, Docker'a ve dış ağa ulaşamaz, servis başlatamaz.
 - **Canlı:** §4'teki sorular iki modelle.
 
-**Denenen ve denenmeyen:** Kaynaklar korumalı alan ayarlarının altında Kağan'ın kullanıcısıyla okundu (kullanıcı servisi olarak). Servis kullanıcısı ve ağ filtresi yalnız kurulumda denenebilir; kurulumun son adımı okunamayanı adıyla yazar.
+**Kurulumda doğrulandı (2026-12-22):** bütün kaynaklar servis kullanıcısıyla okunuyor, `check-doctor.sh`'ın 11 denemesi de geçti.
 
 ## 11. Kararlar
 
