@@ -29,6 +29,7 @@ def settings(tmp_path):
     capabilities.write_text(CAPABILITIES)
     return Settings(state_dir=tmp_path / "state", capabilities_file=capabilities, model_disk=tmp_path,
                     doctor_socket=str(tmp_path / "doctor.sock"),  # never this machine's own doctor
+                    speech_socket=str(tmp_path / "speech.sock"),
                     busy_retry_seconds=0.01, busy_retry_limit=2, ws_recheck_seconds=0.2, auth_cache_seconds=0.0)
 
 

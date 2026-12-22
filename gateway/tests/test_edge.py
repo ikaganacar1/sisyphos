@@ -186,6 +186,9 @@ def test_body_limits(stack):
         fine_upload = phone.post("/api/v1/uploads",
                                  files={"file": ("b.txt", b"y" * (2 * 1024 * 1024), "text/plain")})
         assert fine_upload.status_code == 201
+        speech = "/api/v1/speech/transcriptions"  # two minutes of sound pass the edge (no speech service here: 503)
+        assert phone.post(speech, content=bytes(120 * 16_000 * 2)).json()["error"]["code"] == "speech_unavailable"
+        assert phone.post(speech, content=bytes(4 * 1024 * 1024 + 1)).json()["error"]["code"] == "too_large"
 
 
 def test_other_paths_and_old_tls_are_refused(stack):

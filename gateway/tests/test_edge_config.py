@@ -30,7 +30,7 @@ def test_every_proxied_location_writes_both_identity_headers():
     text = TEMPLATE.read_text()
     locations = re.findall(r"location [^{]+\{(.*?)\n        \}", text, re.S)
     proxied = [body for body in locations if "proxy_pass" in body]
-    assert len(proxied) == 3
+    assert len(proxied) == 4
     for body in proxied:
         assert "proxy_set_header X-Client-Verify $ssl_client_verify;" in body
         assert "proxy_set_header X-Client-Cert $ssl_client_escaped_cert;" in body

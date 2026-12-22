@@ -1,3 +1,5 @@
+from pathlib import Path
+
 from fastapi import APIRouter, Depends
 
 from .. import __version__
@@ -11,4 +13,5 @@ router = APIRouter()
 async def hello(state=Depends(app_state), device: dict = Depends(current_device)):
     return {"server": "sisyphos-gateway", "version": __version__, "protocol": 1,
             "device": device["name"], "server_time": utcnow(),
-            "latest_seq": state.store.event_bounds()[1]}
+            "latest_seq": state.store.event_bounds()[1],
+            "speech": Path(state.settings.speech_socket).is_socket()}  # without it the app shows no microphone

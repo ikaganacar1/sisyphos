@@ -9,6 +9,8 @@ SocketUser=sisyphos
 SocketGroup=sisyphos
 SocketMode=0600
 DirectoryMode=0755
+# The gateway offers speech while this file is there.
+RemoveOnStop=yes
 
 [Install]
 WantedBy=sockets.target
