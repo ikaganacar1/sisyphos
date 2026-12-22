@@ -5,6 +5,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.map
 import net.sisyphos.app.data.db.ConversationDao
 import net.sisyphos.app.data.db.ConversationEntity
+import net.sisyphos.app.data.db.HistoryDao
+import net.sisyphos.app.data.db.HistoryMarkEntity
+import net.sisyphos.app.data.db.JournalDao
+import net.sisyphos.app.data.db.JournalEntity
 import net.sisyphos.app.data.db.LocalStatus
 import net.sisyphos.app.data.db.MessageDao
 import net.sisyphos.app.data.db.MessageEntity
@@ -67,6 +71,11 @@ class FakeMessageDao : MessageDao {
         rows.value.values.filter { it.conversationId == conversationId && !LocalStatus.isLocalOnly(it.status) },
     ).firstOrNull()?.id
 
+    override suspend fun countIn(id: String) = rows.value.values.count { it.conversationId == id }
+    override suspend fun untrustedIn(id: String) = rows.value.values.count {
+        it.conversationId == id && (it.sourcesJson != "[]" || it.attachmentsJson != "[]" || it.web)
+    }
+
     override suspend fun upsert(message: MessageEntity) {
         rows.value = rows.value + (message.id to message)
     }
@@ -119,6 +128,94 @@ class FakeSyncDao : SyncDao {
     }
 }
 
+class FakeJournalDao : JournalDao {
+    val rows = MutableStateFlow<Map<String, JournalEntity>>(emptyMap())
+
+    override suspend fun insertIgnore(entry: JournalEntity): Long {
+        if (entry.proposalId in rows.value) return -1L
+        rows.value = rows.value + (entry.proposalId to entry)
+        return 1L
+    }
+
+    override suspend fun get(id: String) = rows.value[id]
+
+    override suspend fun move(
+        id: String, from: List<String>, to: String, decision: String?, reportStatus: String?,
+        resultJson: String?, now: Long,
+    ): Int {
+        val row = rows.value[id] ?: return 0
+        if (row.state !in from) return 0
+        rows.value = rows.value + (id to row.copy(state = to, decision = decision ?: row.decision,
+            reportStatus = reportStatus ?: row.reportStatus, resultJson = resultJson, updatedAt = now))
+        return 1
+    }
+
+    override suspend fun setDecision(id: String, decision: String, now: Long): Int {
+        val row = rows.value[id] ?: return 0
+        if (row.state != "received" || row.decision != null) return 0
+        rows.value = rows.value + (id to row.copy(decision = decision, updatedAt = now))
+        return 1
+    }
+
+    override suspend fun markReported(id: String, now: Long) {
+        val row = rows.value[id] ?: return
+        if (row.state !in setOf("reported", "denied", "uncertain", "expired")) return
+        rows.value = rows.value + (id to row.copy(reported = true, resultJson = null, updatedAt = now))
+    }
+
+    override suspend fun unfinished() = rows.value.values.filter {
+        it.state in setOf("received", "approved", "executing", "executed") ||
+            (it.state in setOf("denied", "uncertain") && !it.reported && it.reportStatus != null)
+    }.sortedBy { it.receivedAt }
+
+    override fun openCards(): Flow<List<JournalEntity>> = rows.map { m ->
+        m.values.filter { it.state == "received" && it.decision == "ask" }.sortedBy { it.receivedAt }
+    }
+
+    override suspend fun receivedSince(since: Long, exceptId: String) =
+        rows.value.values.count { it.receivedAt >= since && it.proposalId != exceptId }
+
+    override suspend fun sameCallInRun(runId: String, tool: String, argsJson: String, exceptId: String) =
+        rows.value.values.count {
+            it.runId == runId && it.tool == tool && it.argsJson == argsJson && it.proposalId != exceptId
+        }
+
+    override suspend fun okResultsOf(conversationId: String, tools: List<String>) = rows.value.values.count {
+        it.conversationId == conversationId && it.state in setOf("executed", "reported") &&
+            it.reportStatus == "ok" && it.tool in tools
+    }
+
+    override fun recent(limit: Int): Flow<List<JournalEntity>> =
+        rows.map { m -> m.values.sortedByDescending { it.receivedAt }.take(limit) }
+
+    override suspend fun deleteByConversation(conversationId: String) {
+        rows.value = rows.value.filterValues { it.conversationId != conversationId }
+    }
+
+    override suspend fun clearFinished() {
+        rows.value = rows.value.filterValues {
+            !(it.state in setOf("reported", "expired") ||
+                (it.state in setOf("denied", "uncertain") && (it.reported || it.reportStatus == null)))
+        }
+    }
+}
+
+class FakeHistoryDao : HistoryDao {
+    val ids = MutableStateFlow<Set<String>>(emptySet())
+    override suspend fun insert(mark: HistoryMarkEntity) {
+        ids.value = ids.value + mark.conversationId
+    }
+
+    override suspend fun isComplete(id: String) = id in ids.value
+    override suspend fun delete(id: String) {
+        ids.value = ids.value - id
+    }
+
+    override suspend fun clear() {
+        ids.value = emptySet()
+    }
+}
+
 /**
  * A transaction that rolls the fakes back when the block throws, so a test can prove that a failing event does
  * not advance `last_seq`.
@@ -132,6 +229,8 @@ class FakeTx(private val daos: Fakes) : TransactionRunner {
         val runs = daos.runs.rows.value
         val seq = daos.sync.value
         val resync = daos.sync.needsResync
+        val journal = daos.journal.rows.value
+        val marks = daos.history.ids.value
         try {
             return block()
         } catch (e: Throwable) {
@@ -140,6 +239,8 @@ class FakeTx(private val daos: Fakes) : TransactionRunner {
             daos.runs.rows.value = runs
             daos.sync.value = seq
             daos.sync.needsResync = resync
+            daos.journal.rows.value = journal
+            daos.history.ids.value = marks
             throw e
         }
     }
@@ -150,6 +251,8 @@ class Fakes {
     val messages = FakeMessageDao()
     val runs = FakeRunDao()
     val sync = FakeSyncDao()
+    val journal = FakeJournalDao()
+    val history = FakeHistoryDao()
     val tx = FakeTx(this)
 }
 

@@ -90,6 +90,16 @@ interface MessageDao {
     @Upsert
     suspend fun upsert(message: MessageEntity)
 
+    @Query("SELECT COUNT(*) FROM messages WHERE conversation_id = :id")
+    suspend fun countIn(id: String): Int
+
+    /** Messages that brought outside text into the conversation: web sources, attachments, a web send. */
+    @Query(
+        "SELECT COUNT(*) FROM messages WHERE conversation_id = :id " +
+            "AND (sources_json != '[]' OR attachments_json != '[]' OR web = 1)",
+    )
+    suspend fun untrustedIn(id: String): Int
+
     @Upsert
     suspend fun upsertAll(messages: List<MessageEntity>)
 
@@ -138,3 +148,95 @@ interface SyncDao {
     @Upsert
     suspend fun upsert(row: SyncEntity)
 }
+
+@Dao
+interface JournalDao {
+    /** -1 when the proposal is known already: a replay never creates a second row. */
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertIgnore(entry: JournalEntity): Long
+
+    @Query("SELECT * FROM tool_journal WHERE proposal_id = :id")
+    suspend fun get(id: String): JournalEntity?
+
+    /** Compare-and-set: changes the row only while its state is one of [from]. Returns the rows changed. */
+    @Query(
+        "UPDATE tool_journal SET state = :to, decision = COALESCE(:decision, decision), " +
+            "report_status = COALESCE(:reportStatus, report_status), result_json = :resultJson, updated_at = :now " +
+            "WHERE proposal_id = :id AND state IN (:from)",
+    )
+    suspend fun move(
+        id: String,
+        from: List<String>,
+        to: String,
+        decision: String?,
+        reportStatus: String?,
+        resultJson: String?,
+        now: Long,
+    ): Int
+
+    @Query(
+        "UPDATE tool_journal SET decision = :decision, updated_at = :now " +
+            "WHERE proposal_id = :id AND state = 'received' AND decision IS NULL",
+    )
+    suspend fun setDecision(id: String, decision: String, now: Long): Int
+
+    @Query(
+        "UPDATE tool_journal SET reported = 1, result_json = NULL, updated_at = :now " +
+            "WHERE proposal_id = :id AND state IN ('reported', 'denied', 'uncertain', 'expired')",
+    )
+    suspend fun markReported(id: String, now: Long)
+
+    @Query(
+        "SELECT * FROM tool_journal WHERE state IN ('received', 'approved', 'executing', 'executed') " +
+            "OR (state IN ('denied', 'uncertain') AND reported = 0 AND report_status IS NOT NULL) ORDER BY received_at",
+    )
+    suspend fun unfinished(): List<JournalEntity>
+
+    @Query("SELECT * FROM tool_journal WHERE state = 'received' AND decision = 'ask' ORDER BY received_at")
+    fun openCards(): Flow<List<JournalEntity>>
+
+    @Query("SELECT COUNT(*) FROM tool_journal WHERE received_at >= :since AND proposal_id != :exceptId")
+    suspend fun receivedSince(since: Long, exceptId: String): Int
+
+    @Query(
+        "SELECT COUNT(*) FROM tool_journal WHERE run_id = :runId AND tool = :tool AND args_json = :argsJson " +
+            "AND proposal_id != :exceptId",
+    )
+    suspend fun sameCallInRun(runId: String, tool: String, argsJson: String, exceptId: String): Int
+
+    @Query(
+        "SELECT COUNT(*) FROM tool_journal WHERE conversation_id = :conversationId " +
+            "AND state IN ('executed', 'reported') AND report_status = 'ok' AND tool IN (:tools)",
+    )
+    suspend fun okResultsOf(conversationId: String, tools: List<String>): Int
+
+    @Query("SELECT * FROM tool_journal ORDER BY received_at DESC LIMIT :limit")
+    fun recent(limit: Int): Flow<List<JournalEntity>>
+
+    @Query("DELETE FROM tool_journal WHERE conversation_id = :conversationId")
+    suspend fun deleteByConversation(conversationId: String)
+
+    /** "Geçmişi sil": only rows with nothing left to do. */
+    @Query(
+        "DELETE FROM tool_journal WHERE state IN ('reported', 'expired') " +
+            "OR (state IN ('denied', 'uncertain') AND (reported = 1 OR report_status IS NULL))",
+    )
+    suspend fun clearFinished()
+}
+
+@Dao
+interface HistoryDao {
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insert(mark: HistoryMarkEntity)
+
+    @Query("SELECT EXISTS(SELECT 1 FROM history_marks WHERE conversation_id = :id)")
+    suspend fun isComplete(id: String): Boolean
+
+    @Query("DELETE FROM history_marks WHERE conversation_id = :id")
+    suspend fun delete(id: String)
+
+    @Query("DELETE FROM history_marks")
+    suspend fun clear()
+}
+
+suspend fun HistoryDao.markComplete(id: String) = insert(HistoryMarkEntity(id))

@@ -13,12 +13,15 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import net.sisyphos.app.data.db.ConversationDao
 import net.sisyphos.app.data.db.ConversationEntity
+import net.sisyphos.app.data.db.HistoryDao
+import net.sisyphos.app.data.db.JournalDao
 import net.sisyphos.app.data.db.LocalStatus
 import net.sisyphos.app.data.db.MessageDao
 import net.sisyphos.app.data.db.MessageEntity
 import net.sisyphos.app.data.db.RunDao
 import net.sisyphos.app.data.db.RunEntity
 import net.sisyphos.app.data.db.TransactionRunner
+import net.sisyphos.app.data.db.markComplete
 import net.sisyphos.app.net.api.ApiException
 import net.sisyphos.app.net.api.MessageStatus
 import net.sisyphos.app.net.api.PostMessageRequest
@@ -49,6 +52,8 @@ class ConversationsRepository(
     private val conversations: ConversationDao,
     private val messages: MessageDao,
     private val runs: RunDao,
+    private val journal: JournalDao,
+    private val history: HistoryDao,
 ) {
     private val _nextCursor = MutableStateFlow<String?>(null)
     private val createdSeq = java.util.concurrent.atomic.AtomicLong()
@@ -127,6 +132,8 @@ class ConversationsRepository(
         for (id in ids) {
             messages.deleteByConversation(id)
             runs.deleteByConversation(id)
+            journal.deleteByConversation(id) // spec §11.8: Room too
+            history.delete(id)
         }
     }
 }
@@ -137,6 +144,7 @@ class ChatRepository(
     private val conversations: ConversationDao,
     private val messages: MessageDao,
     private val runs: RunDao,
+    private val history: HistoryDao,
     /** Waits between network retries of one send; tests pass zeros. */
     private val retryDelaysMs: List<Long> = listOf(1_000, 2_000, 4_000),
     private val pause: suspend (Long) -> Unit = { delay(it) },
@@ -171,6 +179,7 @@ class ChatRepository(
     private suspend fun store(conversationId: String, detail: net.sisyphos.app.net.api.ConversationDetail): Boolean {
         tx.run {
             conversations.upsert(detail.conversation.toEntity())
+            if (!detail.hasMore) history.markComplete(conversationId)
             messages.upsertAll(detail.messages.map { it.toEntity(conversationId, messages.get(it.id)) })
             // A run whose terminal event was missed (a sync.reset skipped it) must not stay "running" in the list.
             // Only the answer says how the run ended: the question carries the same run_id and is always "done"
@@ -203,6 +212,7 @@ class ChatRepository(
         model: String? = null,
         web: Boolean = false,
         attachments: List<String> = emptyList(),
+        tools: Boolean = false,
     ): String {
         val key = newKey()
         messages.upsert(
@@ -217,6 +227,7 @@ class ChatRepository(
                 createdAt = now(),
                 clientMsgId = key,
                 web = web,
+                tools = tools,
             ),
         )
         dispatch(key)
@@ -264,6 +275,7 @@ class ChatRepository(
             // The question remembers the choice; sources are the fallback for rows that lost it (REST reload).
             web = question.web || decodeSources(answer.sourcesJson).isNotEmpty(),
             attachments = decodeIds(question.attachmentsJson),
+            tools = question.tools,
         )
     }
 
@@ -283,7 +295,9 @@ class ChatRepository(
         try {
             val row = messages.get(pendingId) ?: return
             val key = row.clientMsgId ?: return
-            val request = PostMessageRequest(key, row.text, row.model, row.web, decodeIds(row.attachmentsJson))
+            val request = PostMessageRequest(
+                key, row.text, row.model, row.web, decodeIds(row.attachmentsJson), tools = if (row.tools) true else null,
+            )
             messages.upsert(row.copy(status = LocalStatus.SENDING, errorCode = null, errorMessage = null))
             val response = post(row, request) ?: return
             val early = commit(row, response)

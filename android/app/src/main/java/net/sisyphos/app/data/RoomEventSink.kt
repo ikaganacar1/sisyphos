@@ -24,6 +24,8 @@ import net.sisyphos.app.net.events.RunErrorData
 import net.sisyphos.app.net.events.RunSourcesData
 import net.sisyphos.app.net.events.RunStatusData
 import net.sisyphos.app.net.events.ServerEvent
+import net.sisyphos.app.tools.NoopToolEvents
+import net.sisyphos.app.tools.ToolEvents
 
 /** What the service layer does with alerts and finished answers (Task 7 implements it). */
 interface EventNotifier {
@@ -52,6 +54,7 @@ class RoomEventSink(
     private val alerts: AlertsState,
     private val notifier: EventNotifier,
     private val scope: CoroutineScope,
+    private val tools: ToolEvents = NoopToolEvents,
 ) : EventSink {
 
     override suspend fun lastSeq(): Long? = sync.lastSeq()
@@ -66,7 +69,7 @@ class RoomEventSink(
             if (envelope.seq <= (lastSeq() ?: -1L)) {
                 null
             } else {
-                applyEvent(event, resynced).also {
+                applyEvent(event, resynced, envelope.ts).also {
                     sync.upsert(SyncEntity(lastSeq = envelope.seq, needsResync = sync.get()?.needsResync ?: false))
                 }
             }
@@ -81,11 +84,15 @@ class RoomEventSink(
      */
     override suspend fun reset(latestSeq: Long) {
         resyncGeneration.incrementAndGet()
-        tx.run { sync.upsert(SyncEntity(lastSeq = latestSeq, needsResync = true)) }
+        tx.run {
+            sync.upsert(SyncEntity(lastSeq = latestSeq, needsResync = true))
+            tools.onSyncReset()
+        }
         background { resync() }
     }
 
     override suspend fun onConnected() {
+        tools.onConnected()
         if (sync.get()?.needsResync == true) background { resync() }
     }
 
@@ -122,7 +129,7 @@ class RoomEventSink(
     }
 
     /** Changes the rows and returns what has to happen after the commit, or null. */
-    private suspend fun applyEvent(event: ServerEvent, resynced: RunDto?): (suspend () -> Unit)? = when (event) {
+    private suspend fun applyEvent(event: ServerEvent, resynced: RunDto?, ts: String): (suspend () -> Unit)? = when (event) {
         is ServerEvent.RunStatus -> status(event.data).let { null }
         is ServerEvent.RunSources -> sources(event.data).let { null }
         is ServerEvent.RunDelta -> delta(event.data, resynced).let { null }
@@ -143,8 +150,17 @@ class RoomEventSink(
             notifier.onAlertResolved(event.data.alertId)
         }
         is ServerEvent.SyncReset -> null // handled in apply()
-        is ServerEvent.ToolProposal -> null // Task 9: the journal
-        is ServerEvent.ToolResolved -> null
+        is ServerEvent.ToolProposal -> {
+            val data = event.data
+            val conversationId = runs.get(data.runId)?.conversationId?.takeIf { it.isNotBlank() }
+                ?: messages.get(data.assistantMessageId)?.conversationId
+                ?: data.conversationId
+            if (tools.record(data, ts, conversationId)) suspend { tools.process(data.proposalId) } else null
+        }
+        is ServerEvent.ToolResolved -> {
+            tools.recordResolved(event.data)
+            suspend { tools.resolved(event.data.proposalId) }
+        }
         is ServerEvent.Unknown -> null // skipped, but last_seq still advances
     }
 

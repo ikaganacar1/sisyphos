@@ -179,10 +179,10 @@ class AppContainer(context: Context) {
     val modelsState = ModelsState()
     val alertsState = AlertsState()
     val conversations: ConversationsRepository by lazy {
-        ConversationsRepository(api, tx, db.conversations(), db.messages(), db.runs())
+        ConversationsRepository(api, tx, db.conversations(), db.messages(), db.runs(), db.journal(), db.history())
     }
     val chat: ChatRepository by lazy {
-        ChatRepository(api, tx, db.conversations(), db.messages(), db.runs(), scope = session.scope)
+        ChatRepository(api, tx, db.conversations(), db.messages(), db.runs(), db.history(), scope = session.scope)
     }
     val models: ModelsRepository by lazy { ModelsRepository(api, modelsState) }
     val monitor: MonitorRepository by lazy { MonitorRepository(api, alertsState) }

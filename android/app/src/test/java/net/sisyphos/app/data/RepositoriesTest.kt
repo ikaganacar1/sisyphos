@@ -37,11 +37,13 @@ class RepositoriesTest {
         val client = OkHttpClient.Builder().callTimeout(java.time.Duration.ofSeconds(5)).build()
         val api = SisyphosApi(client) { server.url("/") }
         chat = ChatRepository(
-            api, fakes.tx, fakes.conversations, fakes.messages, fakes.runs,
+            api, fakes.tx, fakes.conversations, fakes.messages, fakes.runs, fakes.history,
             retryDelaysMs = listOf(10, 20), pause = { pauses += it }, newKey = { keys.removeFirst() },
             now = { "2026-12-22T10:00:00Z" },
         )
-        convs = ConversationsRepository(api, fakes.tx, fakes.conversations, fakes.messages, fakes.runs)
+        convs = ConversationsRepository(
+            api, fakes.tx, fakes.conversations, fakes.messages, fakes.runs, fakes.journal, fakes.history,
+        )
     }
 
     @After
@@ -292,5 +294,77 @@ class RepositoriesTest {
         convs.delete("c1")
         assertNull(fakes.conversations.get("c1"))
         assertNull(fakes.messages.get("m"))
+    }
+
+    private fun journalRow(id: String, conversation: String) = net.sisyphos.app.data.db.JournalEntity(
+        proposalId = id, runId = "r", conversationId = conversation, assistantMessageId = "a", tool = "device.time",
+        argsJson = "{}", risk = "low", reason = "", forcedAsk = false, state = "received", receivedAt = 1,
+        deadlineAt = 2, updatedAt = 1,
+    )
+
+    @Test
+    fun aFirstPageWithoutMoreMarksTheHistoryComplete() = runTest {
+        server.enqueue(MockResponse().setBody("""{"conversation":{"id":"c1","title":"T"},"messages":[],"has_more":false}"""))
+        chat.refresh("c1")
+        assertTrue(fakes.history.isComplete("c1"))
+    }
+
+    @Test
+    fun aPageWithMoreDoesNotMarkTheHistoryComplete() = runTest {
+        server.enqueue(MockResponse().setBody("""{"conversation":{"id":"c1","title":"T"},"messages":[],"has_more":true}"""))
+        chat.refresh("c1")
+        assertEquals(false, fakes.history.isComplete("c1"))
+    }
+
+    @Test
+    fun reachingTheOldestPageMarksTheHistoryComplete() = runTest {
+        fakes.messages.upsert(
+            net.sisyphos.app.data.db.MessageEntity("m5", "c1", "user", "x", "done", null, createdAt = "2026-12-22T09:00:00Z"),
+        )
+        server.enqueue(MockResponse().setBody("""{"conversation":{"id":"c1","title":"T"},"messages":[],"has_more":true}"""))
+        chat.refresh("c1")
+        assertEquals(false, fakes.history.isComplete("c1"))
+        server.enqueue(MockResponse().setBody("""{"conversation":{"id":"c1","title":"T"},"messages":[],"has_more":false}"""))
+        chat.loadOlder("c1")
+        assertTrue(fakes.history.isComplete("c1"))
+    }
+
+    @Test
+    fun sendWithToolsKeepsTheFlagForTheRetry() = runTest {
+        server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST))
+        server.enqueue(accepted())
+        chat.send("c1", "saat kaç", model = "qwen", tools = true)
+        assertEquals("true", bodyOf(server.takeRequest())["tools"]!!.jsonPrimitive.content)
+        assertEquals("true", bodyOf(server.takeRequest())["tools"]!!.jsonPrimitive.content) // the resend
+    }
+
+    @Test
+    fun aSendWithoutToolsHasNoToolsKey() = runTest {
+        server.enqueue(accepted())
+        chat.send("c1", "merhaba")
+        assertTrue("tools" !in bodyOf(server.takeRequest()))
+    }
+
+    @Test
+    fun deleteRemovesJournalRowsAndTheMark() = runTest {
+        fakes.conversations.upsert(net.sisyphos.app.data.db.ConversationEntity("c1", "T", null, "t", "u"))
+        fakes.journal.insertIgnore(journalRow("p1", "c1"))
+        fakes.journal.insertIgnore(journalRow("p2", "other"))
+        fakes.history.insert(net.sisyphos.app.data.db.HistoryMarkEntity("c1"))
+        server.enqueue(MockResponse().setResponseCode(204))
+        convs.delete("c1")
+        assertEquals(setOf("p2"), fakes.journal.rows.value.keys)
+        assertEquals(false, fakes.history.isComplete("c1"))
+    }
+
+    @Test
+    fun purgeRemovesJournalRowsAndTheMark() = runTest {
+        fakes.conversations.upsert(net.sisyphos.app.data.db.ConversationEntity("gone", "T", null, "t", "2026-12-22"))
+        fakes.journal.insertIgnore(journalRow("p1", "gone"))
+        fakes.history.insert(net.sisyphos.app.data.db.HistoryMarkEntity("gone"))
+        server.enqueue(MockResponse().setBody("""{"items":[]}"""))
+        convs.refresh()
+        assertTrue(fakes.journal.rows.value.isEmpty())
+        assertEquals(false, fakes.history.isComplete("gone"))
     }
 }

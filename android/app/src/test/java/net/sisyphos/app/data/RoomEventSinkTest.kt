@@ -4,6 +4,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
+import net.sisyphos.app.data.db.JournalEntity
 import net.sisyphos.app.data.db.MessageEntity
 import net.sisyphos.app.data.db.RunEntity
 import net.sisyphos.app.net.api.AlertLevel
@@ -12,6 +13,9 @@ import net.sisyphos.app.net.api.ModelState
 import net.sisyphos.app.net.api.RunDto
 import net.sisyphos.app.net.events.EventEnvelope
 import net.sisyphos.app.net.events.RunErrorData
+import net.sisyphos.app.net.events.ToolProposalData
+import net.sisyphos.app.net.events.ToolResolvedData
+import net.sisyphos.app.tools.ToolEvents
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -30,6 +34,39 @@ class RoomEventSinkTest {
     private val raised = mutableListOf<ActiveAlert>()
     private val resolved = mutableListOf<String>()
     private lateinit var sink: RoomEventSink
+    private val toolCalls = mutableListOf<String>()
+    private var failRecord = false
+
+    /** Records into the fake journal like the coordinator does; can fail after writing, to prove the rollback. */
+    private val toolEvents = object : ToolEvents {
+        override suspend fun record(data: ToolProposalData, eventTs: String, conversationId: String): Boolean {
+            val row = JournalEntity(
+                proposalId = data.proposalId, runId = data.runId, conversationId = conversationId,
+                assistantMessageId = data.assistantMessageId, tool = data.tool, argsJson = "{}", risk = "low",
+                reason = "", forcedAsk = false, state = "received", receivedAt = 1, deadlineAt = 2, updatedAt = 1,
+            )
+            val fresh = fakes.journal.insertIgnore(row) != -1L
+            if (failRecord) error("boom")
+            return fresh
+        }
+
+        override suspend fun recordResolved(data: ToolResolvedData) {
+            toolCalls += "recorded:${data.proposalId}:${data.status}"
+        }
+
+        override suspend fun onSyncReset() = fakes.history.clear()
+        override fun process(proposalId: String) {
+            toolCalls += "process:$proposalId"
+        }
+
+        override fun resolved(proposalId: String) {
+            toolCalls += "resolved:$proposalId"
+        }
+
+        override fun onConnected() {
+            toolCalls += "connected"
+        }
+    }
 
     private val notifier = object : EventNotifier {
         override fun onAlert(alert: ActiveAlert) {
@@ -50,6 +87,7 @@ class RoomEventSinkTest {
         val scope = TestScope(UnconfinedTestDispatcher())
         sink = RoomEventSink(
             fakes.tx, fakes.messages, fakes.runs, fakes.sync, refresher, models, alerts, notifier, scope,
+            toolEvents,
         )
     }
 
@@ -369,5 +407,56 @@ class RoomEventSinkTest {
     fun toolEventsAdvanceLastSeq() = runTest {
         feed(2, "tool.proposal", """{"proposal_id":"P1","run_id":"R1","tool":"device.status","args":{}}""")
         assertEquals(2L, sink.lastSeq())
+    }
+
+    private val proposal =
+        """{"proposal_id":"P1","run_id":"r1","assistant_message_id":"a1","tool":"device.time","args":{},""" +
+            """"expires_at":"2026-12-22T10:00:30Z"}"""
+
+    @Test
+    fun aToolProposalIsRecordedInTheSameTransactionAsLastSeq() = runTest {
+        seedAnswer()
+        feedDelta(1, 0, "x")
+        failRecord = true
+        try {
+            feed(2, "tool.proposal", proposal)
+            org.junit.Assert.fail("expected the failure to propagate")
+        } catch (_: IllegalStateException) {
+        }
+        assertEquals(1L, sink.lastSeq())
+        assertTrue(fakes.journal.rows.value.isEmpty())
+        assertTrue(toolCalls.isEmpty())
+    }
+
+    @Test
+    fun aRecordedProposalIsProcessedAfterTheCommit() = runTest {
+        seedAnswer()
+        feed(1, "tool.proposal", proposal)
+        assertEquals("c1", fakes.journal.get("P1")!!.conversationId)
+        assertEquals(listOf("process:P1"), toolCalls)
+    }
+
+    @Test
+    fun aReplayedProposalIsNotProcessedAgain() = runTest {
+        seedAnswer()
+        feed(1, "tool.proposal", proposal)
+        feed(1, "tool.proposal", proposal) // same seq
+        feed(2, "tool.proposal", proposal) // a new seq for a known proposal: the journal says "known"
+        assertEquals(listOf("process:P1"), toolCalls)
+        assertEquals(1, fakes.journal.rows.value.size)
+    }
+
+    @Test
+    fun toolResolvedIsRecorded() = runTest {
+        feed(1, "tool.resolved", """{"proposal_id":"P1","run_id":"r1","status":"timeout"}""")
+        assertEquals(listOf("recorded:P1:timeout", "resolved:P1"), toolCalls)
+    }
+
+    @Test
+    fun syncResetForgetsHistoryMarks() = runTest {
+        fakes.history.insert(net.sisyphos.app.data.db.HistoryMarkEntity("c1"))
+        feed(5, "sync.reset", """{"latest_seq":40}""")
+        assertFalse(fakes.history.isComplete("c1"))
+        assertEquals(40L, sink.lastSeq())
     }
 }
