@@ -396,7 +396,8 @@ class Store:
                    model: str, web: bool, tools: bool = False, device_id: str | None = None) -> dict:
         run = {"id": new_id(), "conversation_id": conversation_id, "user_message_id": user_message_id,
                "assistant_message_id": assistant_message_id, "model": model, "web": bool(web),
-               "tools": bool(tools), "device_id": device_id, "state": "queued", "stage": "queued", "error_code": None, "error_message": None,
+               "tools": bool(tools), "device_id": device_id, "state": "queued", "stage": "queued",
+               "error_code": None, "error_message": None,
                "usage": None, "finish_reason": None, "created_at": utcnow(), "finished_at": None}
         self._exec(
             "INSERT INTO runs (id, conversation_id, user_message_id, assistant_message_id, model, web, state, "
