@@ -100,12 +100,13 @@ class MessageIn(BaseModel):
     model: str | None = Field(None, min_length=1, max_length=128)
     web: bool = False
     attachments: list[str] = Field(default_factory=list, max_length=8)
+    tools: bool = False
 
 
 @router.post("/conversations/{conversation_id}/messages", status_code=202)
 async def post_message(conversation_id: str, body: MessageIn, state=Depends(app_state),
                        device: dict = Depends(current_device)):
-    fingerprint = request_hash(conversation_id, body.text, body.model, body.web, body.attachments)
+    fingerprint = request_hash(conversation_id, body.text, body.model, body.web, body.attachments, body.tools)
     # Before any other check, so a replay works even after the conversation was deleted.
     replayed = state.runs.replay(conversation_id, device, body.client_msg_id, fingerprint, body.text)
     if replayed:
@@ -115,4 +116,5 @@ async def post_message(conversation_id: str, body: MessageIn, state=Depends(app_
         raise ApiError(422, "empty_message", "Mesaj boş olamaz.")
     return await state.runs.submit(
         conversation=conversation, device=device, client_msg_id=body.client_msg_id, text=body.text,
-        model=body.model, web=body.web, attachment_ids=body.attachments)
+        model=body.model, web=body.web, attachment_ids=body.attachments,
+        tools=body.tools)
