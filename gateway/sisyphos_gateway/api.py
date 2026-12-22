@@ -33,6 +33,7 @@ UPLOADS_PATH = "/api/v1/uploads"
 MULTIPART_OVERHEAD = 64 * 1024
 HOUSEKEEPING_SECONDS = 3600
 UPLOAD_GRACE = timedelta(hours=24)
+DELETED_GRACE = timedelta(hours=24)  # after this, a deleted conversation's text and run events go too
 HTTP_ERRORS = {404: ("not_found", "Bulunamadı."), 405: ("method_not_allowed", "Bu işlem desteklenmiyor.")}
 
 
@@ -45,11 +46,17 @@ def purge_stale_uploads(store: Store) -> int:
     return len(stale)
 
 
+def purge_deleted_conversations(store: Store) -> int:
+    """Remove the text of conversations deleted more than DELETED_GRACE ago (spec §5.1 DELETE)."""
+    return store.purge_deleted_conversations(iso(datetime.now(timezone.utc) - DELETED_GRACE))
+
+
 async def housekeeping(store: Store, bus: EventBus, interval: float = HOUSEKEEPING_SECONDS) -> None:
     while True:
         try:
             bus.prune()
             purge_stale_uploads(store)
+            purge_deleted_conversations(store)
         except Exception:
             LOG.exception("housekeeping iteration failed")
         await asyncio.sleep(interval)

@@ -436,3 +436,54 @@ def test_rolled_back_proposal_leaves_no_trace(store):
 def test_events_after_has_no_default_view(store):
     with pytest.raises(TypeError):
         store.events_after(0)
+
+
+def seed_conversation(store, label):
+    conversation = store.create_conversation(title=f"başlık {label}")
+    user = store.add_message(conversation["id"], "user", f"gizli soru {label}", device_id="d1",
+                             client_msg_id=f"cid-{label}-0001", request_hash="h")
+    answer = store.add_message(conversation["id"], "assistant", f"gizli cevap {label}")
+    store.update_message(answer["id"], sources=[{"n": 1, "title": "t", "url": "https://a.example"}])
+    run = store.create_run(conversation_id=conversation["id"], user_message_id=user["id"],
+                           assistant_message_id=answer["id"], model="m", web=True)
+    ids = {"run_id": run["id"], "assistant_message_id": answer["id"]}
+    for kind in ("run.status", "run.delta", "run.done"):
+        store.append_event(kind, {**ids, "text": f"gizli {label}"})
+    store.append_event("conversation.updated", {"conversation_id": conversation["id"]})
+    return conversation, user, answer, run
+
+
+def event_types(store):
+    return [e["type"] for e in store.events_after(0, device_id=ALL_DEVICES)]
+
+
+def test_purge_deleted_conversations_blanks_text_and_drops_run_events_after_the_grace(store):
+    gone, user, answer, run = seed_conversation(store, "gone")
+    fresh, fresh_user, fresh_answer, _ = seed_conversation(store, "fresh")
+    live, live_user, live_answer, _ = seed_conversation(store, "live")
+    store.delete_conversation(gone["id"])
+    store.delete_conversation(fresh["id"])
+    store._exec("UPDATE conversations SET deleted_at = '2026-12-20T00:00:00.000Z' WHERE id = ?", (gone["id"],))
+    assert store.purge_deleted_conversations("2026-12-21T00:00:00.000Z") == 1
+    assert store.purge_deleted_conversations("2026-12-21T00:00:00.000Z") == 0  # nothing left to do
+    for message in (user, answer):
+        row = store.get_message(message["id"])
+        assert row["text"] == "" and row["sources"] == []
+    kept = store.get_message(user["id"])  # the row stays: a replayed client_msg_id still finds its ids
+    assert kept["client_msg_id"] == "cid-gone-0001" and kept["request_hash"] == "h"
+    assert store.run_for_user_message(user["id"])["id"] == run["id"]
+    assert store._one("SELECT COUNT(*) AS n FROM events WHERE json_extract(data, '$.run_id') = ?",
+                      (run["id"],))["n"] == 0
+    # a conversation deleted less than the grace ago, and a live one, are untouched
+    for message, text in ((fresh_user, "gizli soru fresh"), (live_user, "gizli soru live"),
+                          (fresh_answer, "gizli cevap fresh"), (live_answer, "gizli cevap live")):
+        assert store.get_message(message["id"])["text"] == text
+    assert store.get_message(fresh_answer["id"])["sources"] and store.get_message(live_answer["id"])["sources"]
+    assert event_types(store).count("run.delta") == 2 and event_types(store).count("conversation.updated") == 3
+
+
+def test_purge_never_touches_a_conversation_that_is_not_deleted(store):
+    live, user, answer, _ = seed_conversation(store, "live")
+    assert store.purge_deleted_conversations("9999-01-01T00:00:00.000Z") == 0
+    assert store.get_message(user["id"])["text"] == "gizli soru live"
+    assert event_types(store).count("run.done") == 1
