@@ -522,6 +522,8 @@ class ChatViewModel(
                 val id = conversationId.value ?: try {
                     backend.create(model).also { created ->
                         conversationId.value = created
+                        // The conversation names its model now; a pick made before it existed must not outlive it.
+                        chosenModel.compareAndSet(model, null)
                         if (resumed) backend.markOpen(created)
                         viewModelScope.launch {
                             saved[SAVED_ID] = created

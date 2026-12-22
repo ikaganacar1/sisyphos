@@ -899,6 +899,19 @@ class ChatViewModelTest {
     }
 
     @Test
+    fun aModelPickedBeforeTheFirstMessageDoesNotHideALaterChangeMadeElsewhere() {
+        val vm = vm(null)
+        vm.selectModel("qwen")
+        vm.setDraft("selam")
+        vm.send()
+        assertEquals("qwen", vm.state.value.model)
+        // the conversation's model is changed from another device
+        backend.conversations.value = backend.conversations.value +
+            ("new-c" to ConversationEntity("new-c", "", "muse-big", "t", "t"))
+        assertEquals("muse-big", vm.state.value.model)
+    }
+
+    @Test
     fun thePickedModelIsUsedAtOnceAndTheSavedOneTakesOver() {
         val vm = vm()
         backend.modelGate = kotlinx.coroutines.CompletableDeferred()
