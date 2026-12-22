@@ -132,3 +132,31 @@ def test_message_views_do_not_expose_the_flags(client, device, ctx):
     for message in detail["messages"]:
         assert set(message) == {"id", "role", "text", "model", "status", "sources", "attachments", "created_at",
                                 "text_length", "run_id", "error"}
+
+
+def test_request_hash_with_external_differs_and_false_is_the_old_value():
+    assert request_hash(CONVERSATION, "x", None, False, [], external=False) == request_hash(
+        CONVERSATION, "x", None, False, [])
+    external = request_hash(CONVERSATION, "x", None, False, [], external=True)
+    assert external != request_hash(CONVERSATION, "x", None, False, [])
+    assert external != request_hash(CONVERSATION, "x", None, False, [], tools=True)
+    assert external != request_hash(CONVERSATION, "x", None, False, [], tools=True, external=True)
+
+
+def test_an_external_message_is_tainted_and_its_answer_inherits_it(client, device, ctx):
+    conversation = new_conversation(client, device["headers"])
+    plain, _ = finish(client, device, conversation["id"], 1)
+    assert flags(ctx, plain) == (False, False, False)
+    external, _ = finish(client, device, conversation["id"], 2, external=True)
+    assert flags(ctx, external) == (True, True, False)
+    later, _ = finish(client, device, conversation["id"], 3)  # the tainted history makes the next run tainted
+    assert flags(ctx, later) == (False, True, False)
+
+
+def test_external_false_replays_a_request_without_the_key_and_true_does_not(client, device):
+    conversation = new_conversation(client, device["headers"])
+    first, _ = finish(client, device, conversation["id"], 1)
+    again = send(client, device["headers"], conversation["id"], client_msg_id="taint-0001", external=False)
+    assert again.status_code == 202 and again.json()["run_id"] == first["run_id"]
+    conflict = send(client, device["headers"], conversation["id"], client_msg_id="taint-0001", external=True)
+    assert conflict.status_code == 409 and conflict.json()["error"]["code"] == "idempotency_conflict"

@@ -318,6 +318,27 @@ class Store:
                             (utcnow(), conversation_id))
         return cursor.rowcount == 1
 
+    def purge_deleted_conversations(self, deleted_before: str) -> int:
+        """Of conversations deleted before the cutoff, blank the title and the text and sources of their messages, and
+        drop their run.* events. The rows stay, so a replayed client_msg_id still finds its ids. Returns how many
+        conversations had anything left to remove; a conversation that is not deleted is never touched.
+
+        A blank title marks a conversation as done. The event log has no index on run ids, so it is scanned once for
+        all of them, and not at all when nothing is due (it runs on the event loop, every hour)."""
+        with self.transaction():
+            due = [row["id"] for row in self._all(
+                "SELECT id FROM conversations WHERE deleted_at IS NOT NULL AND deleted_at < ? AND title != ''",
+                (deleted_before,))]
+            if not due:
+                return 0
+            ids = (json.dumps(due),)
+            self._exec("UPDATE messages SET text = '', sources = '[]' "
+                       "WHERE conversation_id IN (SELECT value FROM json_each(?))", ids)
+            self._exec("DELETE FROM events WHERE type LIKE 'run.%' AND json_extract(data, '$.run_id') IN "
+                       "(SELECT id FROM runs WHERE conversation_id IN (SELECT value FROM json_each(?)))", ids)
+            self._exec("UPDATE conversations SET title = '' WHERE id IN (SELECT value FROM json_each(?))", ids)
+            return len(due)
+
     # Messages
 
     @staticmethod

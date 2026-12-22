@@ -15,18 +15,19 @@ from .device_tools import DeviceTools
 from .errors import ApiError
 from .gate import ModelGate
 from .ids import new_id
-from .prompt import Attachment, build_messages, fit_sources, source_budget
+from .prompt import MAX_IMAGES, Attachment, build_messages, fit_sources, source_budget
 from .store import DEFAULT_TITLE, TERMINAL_RUN_STATES, iso, utcnow
 from .toolcalls import ToolCallAssembler, assistant_echo
-from .toolrun import (LIMIT_EMPTY, NO_TOOL_MODEL, NO_TOOLS_OFFERED, RUNNING_DETAIL, WAITING_DETAIL, Outcome,
-                      ToolBroker, ToolSession, model_content, proposal_view, reason_from, strip_tool_markup,
-                      tool_message, with_final_rule)
+from .toolrun import (LIMIT_EMPTY, NO_TOOL_MODEL, NO_TOOLS_OFFERED, QUEUED_DETAIL, RUNNING_DETAIL, WAITING_DETAIL,
+                      Outcome, ToolBroker, ToolSession, model_content, proposal_view, reason_from,
+                      strip_tool_markup, tool_message, with_final_rule)
 from .tools import REGISTRY, bound_result, clean_result, summarize
 from .upstream import UpstreamError
 
 LOG = logging.getLogger(__name__)
 FLUSH_SECONDS = 0.1
 HISTORY_LIMIT = 200
+IMAGE_TURNS = 4  # photos of the last answered turns keep going to the model, older ones are not sent
 TITLE_CHARS = 60
 RESTARTED = ("gateway_restarted", "Gateway yeniden başladığı için cevap yarıda kaldı.")
 CANCELLED = ("cancelled", "İptal edildi.")
@@ -40,15 +41,18 @@ def title_from(text: str) -> str:
 
 
 def request_hash(conversation_id: str, text: str, model: str | None, web: bool, attachments: list[str],
-                 tools: bool = False) -> str:
+                 tools: bool = False, external: bool = False) -> str:
     """Fingerprint of everything a send request asks for; a replay must match it exactly.
 
-    `tools` enters only when true, so the fingerprint of a request without tools never changed (plan P4a T14).
+    `tools` and `external` enter only when true, so the fingerprint of a request without them never changed
+    (plan P4a T14).
     """
     fields = {"conversation_id": conversation_id, "text": text, "model": model, "web": bool(web),
               "attachments": list(attachments)}
     if tools:
         fields["tools"] = True
+    if external:
+        fields["external"] = True
     canonical = json.dumps(fields, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return hashlib.sha256(canonical.encode()).hexdigest()
 
@@ -91,17 +95,19 @@ class RunManager:
 
     async def submit(self, *, conversation: dict, device: dict, client_msg_id: str, text: str,
                      model: str | None, web: bool, attachment_ids: list[str],
-                     tools: bool = False) -> dict:
+                     tools: bool = False, external: bool = False) -> dict:
         """Create the turn. Returns {run_id, user_message_id, assistant_message_id}."""
-        fingerprint = request_hash(conversation["id"], text, model, web, attachment_ids, tools)
+        fingerprint = request_hash(conversation["id"], text, model, web, attachment_ids, tools, external)
         replayed = self.replay(conversation["id"], device, client_msg_id, fingerprint, text)
         if replayed:
             return replayed
         if model is not None and not await self._catalog.exists(model):
             raise ApiError(404, "model_not_found", "Model bulunamadı.")
         uploads = [self._owned_upload(upload_id, device) for upload_id in attachment_ids]
-        chosen, switched = self._catalog.choose(model or conversation["model"],
-                                                any(u["kind"] == "image" for u in uploads))
+        seen = answered_turns(self._store.list_messages(conversation["id"], limit=HISTORY_LIMIT))
+        chosen, switched = self._catalog.choose(
+            model or conversation["model"],
+            any(u["kind"] == "image" for u in uploads), bool(self._image_turns(seen)))
         title = title_from(text) if conversation["title"] == DEFAULT_TITLE else None
         try:
             with self._store.transaction():
@@ -110,7 +116,7 @@ class RunManager:
                 user = self._store.add_message(conversation["id"], "user", text, model=chosen,
                                                attachments=[u["id"] for u in uploads], device_id=device["id"],
                                                client_msg_id=client_msg_id, request_hash=fingerprint,
-                                               tainted=bool(uploads))
+                                               tainted=bool(uploads) or external)
                 assistant = self._store.add_message(conversation["id"], "assistant", "", model=chosen,
                                                     status="pending")
                 run = self._store.create_run(conversation_id=conversation["id"], user_message_id=user["id"],
@@ -244,6 +250,8 @@ class RunManager:
                 while info["tool_calls"]:
                     # waiting_tool: the gate is free for other runs while the phone answers (§11.6)
                     messages = messages + await self._tool_turn(run, session, info, progress)
+                    if not self.gate.free_for(run["model"]):  # the phone is no longer "waiting": say what is
+                        self._status(run, "queued", QUEUED_DETAIL)
                     async with self.gate.slot(run["model"]):
                         watcher = await self._prepare_model(run, load, progress)
                         info = await self._generate(run, messages, progress, watcher, session)
@@ -333,12 +341,53 @@ class RunManager:
         searchable = [m for m in history if not m["sensitive_origin"]]  # phone data never reaches SearXNG (§11.4)
         sources = await self._gather_sources(run, user, searchable) if run["web"] else []
         attachments = [self._attachment(upload_id) for upload_id in user["attachments"]]
+        remembered = self._remembered(history, run["model"])
         if sources:
-            sources = fit_sources(sources, source_budget(user["text"], attachments))
-        messages = build_messages(history, user["text"], attachments, sources, tools=session is not None)
+            documents = [f for m in remembered for f in m.get("files", ()) if f.kind != "image"]
+            sources = fit_sources(sources, source_budget(user["text"], attachments, history_documents=documents))
+        messages = build_messages(remembered, user["text"], attachments, sources, tools=session is not None)
         if sources:  # only what the model sees, and only once the prompt could be built
             self._publish_sources(run, sources)
         return messages
+
+    def _image_turns(self, history: list[dict]) -> list[dict]:
+        """The user messages among the last IMAGE_TURNS answered turns of `history` that carry an image."""
+        recent = [m for m in history[-2 * IMAGE_TURNS:] if m["role"] == "user"]
+        return [m for m in recent if any((self._store.get_upload(i) or {}).get("kind") == "image"
+                                         for i in m["attachments"])]
+
+    def _remembered(self, history: list[dict], model: str) -> list[dict]:
+        """History for build_messages: each user turn also carries the attachments it had (G1). Photos only from the
+        last IMAGE_TURNS turns, newest first up to MAX_IMAGES, and only for a model that can see: the run's model was
+        chosen at submit, and the history may have changed since."""
+        photos = {m["id"] for m in self._image_turns(history)} if self._catalog.supports_vision(model) else set()
+        room = MAX_IMAGES
+        files = {}
+        for message in reversed(history):
+            if message["role"] != "user" or not message["attachments"]:
+                continue
+            files[message["id"]] = self._history_files(message["attachments"], message["id"] in photos, room)
+            room -= sum(1 for f in files[message["id"]] if f.kind == "image")
+        return [{**m, "files": files[m["id"]]} if m["id"] in files else m for m in history]
+
+    def _history_files(self, upload_ids: list[str], photos: bool, room: int) -> list[Attachment]:
+        """The attachments of one earlier turn. One whose row or file is gone is skipped, it never fails the run."""
+        found = []
+        for upload_id in upload_ids:
+            upload = self._store.get_upload(upload_id)
+            if upload is None:
+                continue
+            if upload["kind"] != "image":
+                found.append(Attachment(kind=upload["kind"], name=upload["meta"].get("name", "dosya"),
+                                        text=upload["text"]))
+            elif photos and room > 0:
+                try:
+                    image = Path(upload["path"]).read_bytes()
+                except OSError:
+                    continue
+                found.append(Attachment(kind="image", name=upload["meta"].get("name", "dosya"), image=image))
+                room -= 1
+        return found
 
     @staticmethod
     def _marks(progress: dict) -> dict:
@@ -584,17 +633,25 @@ class RunManager:
         """Settle a pending proposal once (T8): the row and its tool.resolved in one transaction. False when it was
         settled already, or scrubbed together with its conversation."""
         with self._store.transaction():
-            if not self._store.resolve_proposal(proposal["id"], status=status, resolved_by=by,
-                                                summary=summary or status):
-                return False
-            event = self._store.append_event("tool.resolved", {"proposal_id": proposal["id"],
-                                                               "run_id": proposal["run_id"], "status": status},
-                                             device_id=proposal["device_id"])
+            event = self._settle_row(proposal, status, by, summary)
+        if event is None:
+            return False
         self._bus.deliver(event)
         return True
 
+    def _settle_row(self, proposal: dict, status: str, by: str = "gateway", summary: str | None = None) -> dict | None:
+        """The transactional part of _settle: the logged tool.resolved, to be delivered once the caller's transaction
+        has committed, or None when the proposal was not pending."""
+        if not self._store.resolve_proposal(proposal["id"], status=status, resolved_by=by,
+                                            summary=summary or status):
+            return None
+        return self._store.append_event("tool.resolved", {"proposal_id": proposal["id"], "run_id": proposal["run_id"],
+                                                          "status": status}, device_id=proposal["device_id"])
+
     def accept_tool_result(self, proposal: dict, status: str, result) -> None:
-        """POST /runs/{id}/tool-results (T9): the first answer wins and a repeat of it is accepted again."""
+        """POST /runs/{id}/tool-results (T9): the first answer wins and a repeat of it is accepted again.
+
+        The event is delivered and the waiting run woken only after the transaction has committed."""
         spec = REGISTRY.get(proposal["tool"])
         value = bound_result(clean_result(result)) if result is not None else None
         summary = summarize(status, value, sensitive=bool(spec and spec.sensitive))
@@ -602,10 +659,14 @@ class RunManager:
             current = self._store.get_proposal(proposal["id"])
             expired = current is not None and current["status"] == "pending" and current["expires_at"] <= utcnow()
             if expired:
-                self._settle(proposal, "timeout")  # the timer is late: settle it here, once
-            elif self._settle(proposal, status, by="device", summary=summary):
-                self._broker.resolve(proposal["id"], Outcome(status, value))  # raw value: memory only (T11)
-                return
+                event = self._settle_row(proposal, "timeout")  # the timer is late: settle it here, once
+            else:
+                event = self._settle_row(proposal, status, by="device", summary=summary)
+        if event is not None:
+            self._bus.deliver(event)
+        if not expired and event is not None:
+            self._broker.resolve(proposal["id"], Outcome(status, value))  # raw value: memory only (T11)
+            return
         if expired:
             self._broker.resolve(proposal["id"], Outcome("timeout"))
         elif current is not None and current["resolved_by"] == "device":

@@ -272,3 +272,31 @@ def test_replay_skips_other_devices_tail_without_a_reset(client, device, ctx):
         published = client.portal.call(ctx.bus.publish, "test.ping", {})
         first = ws.receive_json()
         assert first["type"] == "test.ping" and first["seq"] == published["seq"]
+
+
+def test_deleting_a_conversation_tells_every_device(client, device, ctx):
+    from tests.tool_helpers import second_device
+    other_id, other_headers = second_device(ctx)
+    conversation = new_conversation(client, device["headers"])
+    with client.websocket_connect(URL, headers=other_headers) as ws:
+        ws.send_json(hello(ctx.store.event_bounds()[1]))
+        assert client.delete(f"/api/v1/conversations/{conversation['id']}", headers=device["headers"]).status_code == 204
+        event = ws.receive_json()
+    assert (event["type"], event["data"]) == ("conversation.deleted", {"conversation_id": conversation["id"]})
+    assert "device_id" not in event
+
+
+def test_a_failed_delete_publishes_nothing(client, device, ctx):
+    before = ctx.store.event_bounds()[1]
+    assert client.delete("/api/v1/conversations/NOPE", headers=device["headers"]).status_code == 404
+    assert ctx.store.event_bounds()[1] == before
+
+
+def test_the_event_is_published_after_the_commit(client, device, ctx, monkeypatch):
+    conversation = new_conversation(client, device["headers"])
+    depths = []
+    deliver = ctx.bus.deliver
+    monkeypatch.setattr(ctx.bus, "deliver", lambda event: (
+        depths.append(ctx.store._depth) if event["type"] == "conversation.deleted" else None, deliver(event))[1])
+    client.delete(f"/api/v1/conversations/{conversation['id']}", headers=device["headers"])
+    assert depths == [0]

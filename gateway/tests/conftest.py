@@ -1,7 +1,13 @@
+import stat
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
 import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+from sisyphos_gateway import reader
 from sisyphos_gateway.api import create_app
 from sisyphos_gateway.config import Settings
 from sisyphos_gateway.store import Store
@@ -54,3 +60,29 @@ def store(tmp_path):
     value = Store(tmp_path / "db.sqlite")
     yield value
     value.close()
+
+
+GATEWAY_DIR = Path(__file__).resolve().parents[1]
+
+
+@pytest.fixture(scope="session")
+def worktree_extractor(tmp_path_factory) -> str:
+    """A launcher for the extractor child that runs THIS checkout's code.
+
+    The child is started as `python -I -m sisyphos_gateway.extract ...`; `-I` ignores PYTHONPATH and the working
+    directory, so it would import whatever copy of the package the virtualenv has installed (an editable install of
+    some other checkout). The launcher drops `-I -m <module>` and starts the same interpreter, still isolated, with this
+    checkout's directory first on the path.
+    """
+    launcher = tmp_path_factory.mktemp("extractor") / "python"
+    launcher.write_text(
+        "#!/bin/sh\nshift 3\n"
+        f"exec {sys.executable} -I -c 'import sys; sys.path.insert(0, \"{GATEWAY_DIR}\"); "
+        "from sisyphos_gateway import extract; sys.exit(extract.main(sys.argv[1:]))' \"$@\"\n")
+    launcher.chmod(launcher.stat().st_mode | stat.S_IXUSR)
+    return str(launcher)
+
+
+@pytest.fixture(autouse=True)
+def extractor_child_is_this_checkout(monkeypatch, worktree_extractor):
+    monkeypatch.setattr(reader, "sys", SimpleNamespace(executable=worktree_extractor))

@@ -174,7 +174,7 @@ Her alt aşama: plan → Astra incelemesi → Sonnet uygulaması → inceleme �
 
 Bu bölüm yukarıdakilerle çelişirse bu bölüm geçerlidir.
 
-**11.1 Kalıcı kirlenme (KRİTİK).** Kirlenme yalnız run'a değil **mesaja** yazılır (`messages.tainted`). Kirlenmiş bir mesaj bağlama girerse yeni run da kirlenir. Kirlenmiş run'ın cevabı işareti miras alır. Kaynaklar: web kaynakları, ekler (görsel ve dosya adları dahil), dışarıdan metin döndüren her araç sonucu (`notifications.recent`, `sms.recent`, `files.*`, `contacts.search`, `calendar.list_events` açıklamaları). Android geçmişi kendi başına doğrulayamadığı durumda `ask` uygular.
+**11.1 Kalıcı kirlenme (KRİTİK).** Kirlenme yalnız run'a değil **mesaja** yazılır (`messages.tainted`). Kirlenmiş bir mesaj bağlama girerse yeni run da kirlenir. Kirlenmiş run'ın cevabı işareti miras alır. Kaynaklar: web kaynakları, ekler (görsel ve dosya adları dahil), başka bir uygulamadan paylaşılan ya da yapıştırılan kullanıcı metni (telefon mesajı `external: true` ile gönderir), dışarıdan metin döndüren her araç sonucu (`notifications.recent`, `sms.recent`, `files.*`, `contacts.search`, `calendar.list_events` açıklamaları). Android geçmişi kendi başına doğrulayamadığı durumda `ask` uygular.
 
 **11.2 Politika önceliği (KRİTİK).** `forced_ask` yalnız `auto → ask` yükseltmesi yapar, `deny`'ı hiçbir zaman açmaz. Karar tablosu, yukarıdan aşağı ilk eşleşen:
 

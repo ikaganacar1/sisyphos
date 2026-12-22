@@ -148,3 +148,135 @@ def test_text_truncation_flag():
 def test_octet_stream_with_unknown_extension_is_rejected():
     with pytest.raises(ApiError):
         process(b"hello", "application/octet-stream", "x.bin")
+
+
+# PDFs are read by the sandboxed child (G4)
+
+import asyncio
+import io as _io
+import sys
+import threading
+import time
+from types import SimpleNamespace
+
+from sisyphos_gateway import extract as extract_module
+from sisyphos_gateway import reader, uploads
+
+
+def test_a_pdf_is_read_in_a_child_process_not_in_the_gateway(monkeypatch):
+    started = []
+    real = asyncio.create_subprocess_exec
+
+    async def spy(*args, **kwargs):
+        started.append(args[1:])
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(reader.asyncio, "create_subprocess_exec", spy)
+    processed = process(text_pdf("Merhaba PDF"), "application/pdf", "r.pdf")
+    assert "Merhaba PDF" in processed.text
+    assert len(started) == 1 and started[0][-2:] == (extract_module.KIND_UPLOAD_PDF, "")
+
+
+def test_the_childs_pdf_results_keep_the_upload_semantics():
+    scanned = process(blank_pdf(2), "application/pdf", "scan.pdf")
+    assert (scanned.text, scanned.meta) == ("", {"name": "scan.pdf", "pages": 2, "no_text": True, "truncated": False})
+    long_text = process(text_pdf("a" * 45_000), "application/pdf", "long.pdf")
+    assert len(long_text.text) == 40_000 and long_text.meta["truncated"] is True
+    many = process(blank_pdf(305), "application/pdf", "many.pdf")
+    assert many.meta["pages"] == 305 and many.meta["truncated"] is True
+
+
+def test_the_original_pdf_bytes_are_what_is_stored():
+    data = text_pdf("Merhaba")
+    assert process(data, "application/pdf", "r.pdf").content == data
+
+
+def test_an_unreadable_pdf_is_invalid_pdf():
+    with pytest.raises(ApiError) as error:
+        process(b"%PDF-1.4\nthis is not a pdf at all", "application/pdf", "x.pdf")
+    assert (error.value.status, error.value.code, error.value.message) == (415, "invalid_pdf", "PDF okunamadı.")
+
+
+def test_a_pdf_that_cannot_be_read_in_time_is_killed_and_reported(monkeypatch):
+    monkeypatch.setenv("SISYPHOS_EXTRACT_SELFTEST", "1")
+    monkeypatch.setattr(uploads, "PDF_KIND", "selftest-sleep")  # a child that never answers
+    monkeypatch.setattr(uploads, "PDF_TIMEOUT_SECONDS", 1.0)
+    started = time.monotonic()
+    with pytest.raises(ApiError) as error:
+        process(text_pdf("x"), "application/pdf", "x.pdf")
+    assert time.monotonic() - started < 8
+    assert (error.value.status, error.value.code) == (415, "invalid_pdf")
+    assert error.value.message == "PDF çok karmaşık olduğu için okunamadı."
+
+
+class FakePage:
+    def __init__(self, text, clock=None, cost=0.0):
+        self._text, self._clock, self._cost = text, clock, cost
+
+    def extract_text(self):
+        if self._clock is not None:
+            self._clock.now += self._cost
+        return self._text
+
+
+class Clock:
+    now = 0.0
+
+    def __call__(self):
+        return self.now
+
+
+def test_the_soft_limit_stops_between_pages_and_marks_truncated():
+    clock = Clock()
+    reader_ = SimpleNamespace(pages=[FakePage(f"sayfa {n}", clock, cost=6.0) for n in range(10)])
+    result = extract_module.read_upload_pdf(reader_, clock)
+    assert result["pages"] == 10 and result["truncated"] is True and result["no_text"] is False
+    assert result["text"] == "sayfa 0\n\nsayfa 1\n\nsayfa 2"  # 6 s a page: the 15 s deadline passes after page 3
+    fast = extract_module.read_upload_pdf(SimpleNamespace(pages=[FakePage("a"), FakePage("b")]), clock)
+    assert fast == {"title": None, "published": None, "pages": 2, "text": "a\n\nb", "truncated": False,
+                    "no_text": False}
+
+
+def test_the_child_gets_a_longer_cpu_limit_for_uploads_only():
+    assert extract_module.cpu_limit(extract_module.KIND_UPLOAD_PDF) == 22
+    for kind in ("pdf", "html", "text", "selftest-sleep"):
+        assert extract_module.cpu_limit(kind) == 10
+    calls = []
+    import resource
+    monkeypatched = pytest.MonkeyPatch()
+    try:
+        monkeypatched.setattr(resource, "setrlimit", lambda which, value: calls.append((which, value)))
+        monkeypatched.setattr(extract_module, "install_seccomp", lambda: True)
+        monkeypatched.setattr(extract_module, "disable_network", lambda: None)
+        monkeypatched.setattr(sys, "stdin", SimpleNamespace(buffer=_io.BytesIO(b"not a pdf")))
+        extract_module.main([extract_module.KIND_UPLOAD_PDF, ""])
+    finally:
+        monkeypatched.undo()
+    assert (resource.RLIMIT_CPU, (22, 22)) in calls
+
+
+def test_pdf_children_run_at_most_two_at_once_and_may_return_a_big_result(monkeypatch):
+    running = peak = 0
+    lock = threading.Lock()
+    seen = []
+
+    async def fake_extract(kind, url, body, slots=None, **limits):
+        nonlocal running, peak
+        seen.append(limits)
+        with lock:
+            running += 1
+            peak = max(peak, running)
+        await asyncio.sleep(0.15)
+        with lock:
+            running -= 1
+        return {"title": None, "published": None, "pages": 1, "text": "x", "truncated": False, "no_text": False}
+
+    monkeypatch.setattr(reader, "extract", fake_extract)
+    threads = [threading.Thread(target=process, args=(text_pdf("a"), "application/pdf", "r.pdf")) for _ in range(6)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert peak == uploads.PDF_SLOTS == 2
+    assert all(item["max_output"] >= 40_000 * 12 for item in seen)  # 40,000 characters, each at most a surrogate pair
+    assert all(item["timeout"] == uploads.PDF_TIMEOUT_SECONDS for item in seen)
