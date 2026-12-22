@@ -248,8 +248,11 @@ class Change(BaseModel):
     payload: dict
 
 
-@app.put("/api/config", dependencies=[Depends(mutation)])
-def save_config(change: Change):
+RELOAD_WAIT = 10.0
+
+
+def apply_change(change):
+    """Write the change under the config lock. Returns the new view and whether the file changed."""
     try:
         with (CONFIG.parent / ".admin.lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
@@ -258,13 +261,84 @@ def save_config(change: Change):
                 raise HTTPException(409, "Yapılandırma değişti. Sayfayı yenileyip tekrar deneyin.")
             new = (change.payload["text"] if change.action == "raw" else
                    mutate_config(old, change.action, change.payload))
+            # Render before writing: a file the panel cannot show must never be saved.
+            view = describe(new)
             if new != old:
                 atomic_save(CONFIG, old, new)
-            return describe(new)
+            return view, new != old
     except (YAMLError, ValueError, TypeError, KeyError) as exc:
         raise HTTPException(422, str(exc)) from exc
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise HTTPException(503, str(exc)) from exc
+
+
+async def watch_reload(client):
+    """llama-swap ends its event stream when it starts a reload, so keep one open across the save."""
+    try:
+        async with asyncio.timeout(2):
+            return await client.send(client.build_request("GET", "/api/events"), stream=True)
+    except (TimeoutError, httpx.HTTPError):
+        return None
+
+
+async def reload_visible(client, watch):
+    try:
+        async with asyncio.timeout(RELOAD_WAIT):
+            try:
+                async for _ in watch.aiter_raw():
+                    pass
+            except httpx.HTTPError:
+                pass  # The connection was cut by the reload.
+            while True:
+                try:
+                    if (await client.get("/running", timeout=2)).is_success:
+                        return True
+                except httpx.HTTPError:
+                    pass
+                await asyncio.sleep(0.2)
+    except TimeoutError:
+        return False
+
+
+@app.put("/api/config", dependencies=[Depends(mutation)])
+async def save_config(request: Request, change: Change):
+    client = request.app.state.events
+    watch = await watch_reload(client)
+    try:
+        view, changed = await asyncio.to_thread(apply_change, change)
+        reloaded = await reload_visible(client, watch) if changed and watch else None
+    finally:
+        if watch:
+            await watch.aclose()
+    return {**view, "reloaded": reloaded}
+
+
+@app.get("/api/config/impact")
+async def reload_impact(request: Request):
+    """What a configuration reload would stop: loaded models and running requests."""
+    loaded = inflight = 0
+    seen = set()
+    try:
+        async with asyncio.timeout(2):
+            async with request.app.state.events.stream("GET", "/api/events", timeout=None) as response:
+                response.raise_for_status()
+                async for line in response.aiter_lines():
+                    if not line.startswith("data:"):
+                        continue
+                    envelope = json.loads(line[5:])
+                    data = json.loads(envelope["data"])
+                    if envelope["type"] == "modelStatus":
+                        loaded = sum(1 for row in data if row.get("state") not in (None, "stopped"))
+                    elif envelope["type"] == "inflight":
+                        inflight = len(data.get("requests") or [])
+                    else:
+                        continue
+                    seen.add(envelope["type"])
+                    if len(seen) == 2:
+                        break
+    except (TimeoutError, httpx.HTTPError, ValueError, KeyError, TypeError):
+        pass
+    return {"loaded": loaded, "inflight": inflight, "known": len(seen) == 2}
 
 
 @app.get("/api/paths")

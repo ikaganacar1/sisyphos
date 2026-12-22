@@ -60,9 +60,8 @@ class Fake:
         self.requests = []
         self.running = []
         self.inflight = []
-        self.events_hold = 0.0
-        self.close_events_on = None
         self.events_opened = threading.Event()
+        self.reloads = True
         self.reload_delay = 0.0
         self.activity = []
 
@@ -82,22 +81,28 @@ async def activity(request: Request):
     return {"data": fake.activity}
 
 
+def config_signature():
+    info = Path(os.environ["LLAMA_SWAP_CONFIG"]).stat()
+    return info.st_ino, info.st_mtime_ns
+
+
 @upstream.get("/api/events")
 async def events():
     async def stream():
         states = [{"id": row["model"], "state": row["state"]} for row in fake.running]
-        for kind, data in (("modelStatus", states),
-                           ("inflight", {"operation": "snapshot", **({"requests": fake.inflight} if fake.inflight else {})})):
+        snapshot = {"operation": "snapshot", **({"requests": fake.inflight} if fake.inflight else {})}
+        for kind, data in (("modelStatus", states), ("inflight", snapshot)):
             yield ("event:message\ndata:" + json.dumps({"type": kind, "data": json.dumps(data)}) + "\n\n").encode()
         fake.events_opened.set()
         # Like llama-swap, the stream ends when a configuration reload starts.
+        opened = config_signature()
         deadline = time.monotonic() + 30
-        while time.monotonic() < deadline and not fake.close_events_on_ready():
+        while time.monotonic() < deadline:
             await asyncio.sleep(0.02)
+            if fake.reloads and config_signature() != opened:
+                await asyncio.sleep(fake.reload_delay)
+                return
     return StreamingResponse(stream(), media_type="text/event-stream")
-
-
-Fake.close_events_on_ready = lambda self: self.close_events_on is not None and self.close_events_on.is_set()
 
 
 @upstream.api_route("/{path:path}", methods=["GET", "POST", "PUT", "HEAD", "OPTIONS"])
