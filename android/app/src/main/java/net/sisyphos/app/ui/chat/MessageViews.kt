@@ -34,10 +34,12 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.automirrored.outlined.VolumeUp
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.InsertDriveFile
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.StopCircle
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -230,6 +232,7 @@ fun AssistantBlock(
     onDeny: (String) -> Unit,
     places: BlockPlaces = remember { BlockPlaces() },
     onShowHealth: (HealthDto) -> Unit = {},
+    aloud: ReadAloud? = null,
 ) {
     val text = item.message.text
     val live = item.live
@@ -282,7 +285,9 @@ fun AssistantBlock(
             )
         }
         if (live == null && text.isNotBlank()) item.health?.let { HealthFooter(it) }
-        if (live == null && text.isNotBlank()) AnswerActions(text)
+        if (live == null && text.isNotBlank()) AnswerActions(text, item.message.id, aloud)
+        // An answer to a spoken question is read while it is written: it can be silenced from the first word.
+        else if (aloud?.reading == item.message.id) Row(Modifier.offset(x = (-12).dp)) { ReadButton(item.message.id, aloud) }
         if (item.sources.isNotEmpty()) SourceCards(item.sources, onOpenUrl, onShowSources)
     }
 }
@@ -316,9 +321,24 @@ internal val LiteralHtmlAnnotator = markdownAnnotator { content, child ->
     }
 }
 
-/** Copy and share, quiet under a finished answer. The text goes out as it was written, without the source links. */
+/** Reading aloud, as the answers see it: which one is being read, and the two taps. */
+class ReadAloud(val reading: String?, val read: (String) -> Unit, val stop: () -> Unit)
+
 @Composable
-private fun AnswerActions(text: String) {
+private fun ReadButton(messageId: String, aloud: ReadAloud) {
+    val reading = aloud.reading == messageId
+    IconButton(onClick = { if (reading) aloud.stop() else aloud.read(messageId) }) {
+        Icon(
+            if (reading) Icons.Outlined.StopCircle else Icons.AutoMirrored.Outlined.VolumeUp,
+            stringResource(if (reading) R.string.chat_read_stop else R.string.chat_read),
+            Modifier.size(if (reading) 22.dp else 20.dp), if (reading) MaterialTheme.colorScheme.primary else MaterialTheme.stone.muted,
+        )
+    }
+}
+
+/** Copy, share and read aloud, quiet under a finished answer. The text goes out as it was written, without the source links. */
+@Composable
+private fun AnswerActions(text: String, messageId: String, aloud: ReadAloud?) {
     val context = LocalContext.current
     Row(Modifier.offset(x = (-12).dp)) {
         CopyButton(text, stringResource(R.string.chat_copy))
@@ -326,6 +346,7 @@ private fun AnswerActions(text: String) {
             val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text)
             runCatching { context.startActivity(Intent.createChooser(send, null)) }
         }) { Icon(Icons.Outlined.Share, stringResource(R.string.chat_share), Modifier.size(19.dp), MaterialTheme.stone.muted) }
+        aloud?.let { ReadButton(messageId, it) }
     }
 }
 

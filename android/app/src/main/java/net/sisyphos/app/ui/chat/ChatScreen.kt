@@ -137,6 +137,7 @@ import net.sisyphos.app.ui.theme.stone
 fun ChatScreen(
     viewModel: ChatViewModel,
     connection: ConnectionState,
+    voice: VoiceViewModel? = null,
     onBack: () -> Unit,
 ) {
     val state by viewModel.state.collectAsState()
@@ -152,6 +153,7 @@ fun ChatScreen(
             when (it) {
                 // Never wait for a snackbar here: leaving (after a delete) must not be held up by an earlier message.
                 ChatEvent.Left -> onBack()
+                is ChatEvent.SpokenAnswer -> voice?.readAnswer(it.messageId)
                 is ChatEvent.Error -> {
                     snackbar.currentSnackbarData?.dismiss()
                     scope.launch { snackbar.showSnackbar(errors(it.error)) }
@@ -170,6 +172,7 @@ fun ChatScreen(
     }
     val connected = connection is ConnectionState.Connected
     LaunchedEffect(connected) { if (connected) viewModel.onConnected() }
+    val sound = voice?.let { rememberSound(it, connected, viewModel::appendSpoken) { text -> scope.launch { snackbar.showSnackbar(text) } } }
     val openUrl: (String) -> Unit = { url ->
         if (!openWebUrl(context, url)) scope.launch { snackbar.showSnackbar(linkError) }
     }
@@ -217,6 +220,7 @@ fun ChatScreen(
                 onWeb = viewModel::toggleWeb,
                 onServer = viewModel::toggleServer,
                 onShowHealth = { health = it },
+                aloud = sound?.aloud,
             )
             News(snackbar, Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp))
         }
@@ -230,6 +234,7 @@ fun ChatScreen(
             onToggleServer = viewModel::toggleServer,
             onAttach = { picker.launch(arrayOf("image/*", "application/pdf", "text/*")) },
             onRemoveAttachment = viewModel::removeAttachment,
+            mic = sound?.mic,
         )
     }
     }
@@ -396,6 +401,7 @@ private fun MessageList(
     onWeb: () -> Unit,
     onServer: () -> Unit,
     onShowHealth: (HealthDto) -> Unit,
+    aloud: ReadAloud?,
 ) {
     val labels = StageLabels(
         stringResource(R.string.stage_queued),
@@ -529,7 +535,7 @@ private fun MessageList(
                     is ChatItem.Assistant ->
                         AssistantBlock(
                             item, labels, onRetry, onOpenUrl, onShowSources, onAllow, onDeny, places.getOrPut(item.key) { BlockPlaces() },
-                            onShowHealth,
+                            onShowHealth, aloud,
                         )
                 }
             }

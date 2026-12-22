@@ -133,6 +133,23 @@
     <string name="chat_attach">Dosya ekle</string>
     <string name="chat_attach_remove">Eki kaldır</string>
     <string name="chat_web">Web</string>
+    <string name="chat_mic">Konuşarak yaz</string>
+    <string name="chat_read">Sesli oku</string>
+    <string name="chat_read_stop">Okumayı durdur</string>
+    <string name="mic_listening">Dinliyorum</string>
+    <string name="mic_writing">Yazıya çevriliyor</string>
+    <string name="mic_failed">Kayıt yazıya çevrilemedi.</string>
+    <string name="mic_finish">Bitir ve yazıya çevir</string>
+    <string name="mic_cancel">Kaydı sil</string>
+    <string name="voice_nothing_heard">Konuşma duyulmadı.</string>
+    <string name="voice_no_microphone">Mikrofon açılamadı.</string>
+    <string name="voice_no_permission">Mikrofon izni verilmedi. İzin, telefonun uygulama ayarlarından açılır.</string>
+    <string name="voice_cannot_read">Cevap sesli okunamadı.</string>
+    <string name="settings_voice">Ses</string>
+    <string name="settings_voice_ahenk" translatable="false">Ahenk</string>
+    <string name="settings_voice_antalia" translatable="false">Antalia</string>
+    <string name="settings_read_spoken">Sesle sorulanı sesli yanıtla</string>
+    <string name="settings_read_spoken_desc">Konuşarak sorulan sorunun cevabı kendiliğinden okunur.</string>
     <string name="chat_send">Gönder</string>
     <string name="chat_stop">Durdur</string>
     <string name="chat_empty_title">Ne sormak istersiniz?</string>

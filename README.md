@@ -91,6 +91,17 @@ Aynı rapor panelin **Sağlık** sayfasındadır. Sayfa açılınca ve "Yenile" 
 
 Doktor kendiliğinden de haber verir: gateway saatte bir raporu okur, ciddi ve bir dakika sonra da süren bulguları (disk arızası, çöken servis, alınamayan yedek gibi) telefona uyarı olarak gönderir. Meşgul süreç gibi rahatsızlıklar yalnız raporda kalır.
 
+## Ses
+
+```bash
+sudo deploy/install-speech.sh $(git rev-parse HEAD)
+sudo journalctl -u sisyphos-speech -n 50
+```
+
+Telefonda yazma alanındaki mikrofonla konuşulur; söylenen, gönderilmeden önce yazma alanına gelir. Cevapların altındaki "Sesli oku" cevabı okur, sesle sorulan sorunun cevabı kendiliğinden okunur. Ses `sisyphos-speech` servisinde, yalnız işlemcide ve yerel modellerle işlenir: tanıma Balbal v2, okuma Ahenk Cep ya da Antalia-2 Mini (telefonun ayarlarından seçilir). Ses ve metin diske ya da günlüğe yazılmaz.
+
+Servis geçitten ayrı kurulur ve ayrı bozulur: yokken telefon mikrofonu göstermez, sohbet sürer. İlk istekte başlar, 15 dakika boş kalınca kapanıp belleği geri verir. Ağı ve yazma hakkı yoktur, soketini yalnız geçit açabilir. Kurucu modelleri `speech/files.lock` dosyasındaki SHA-256 özetleriyle indirir; yeni sürüm bir cümleyi okuyup geri yazamazsa öncekini geri koyar. Paketler değişince `deploy/make-lock.sh speech`. Modellerin ağırlıkları kendi lisanslarındadır (`files.lock` başında yazar) ve depoda değildir; Balbal'ınki ticari olmayan kullanıma açıktır.
+
 ## Yedek
 
 ```bash

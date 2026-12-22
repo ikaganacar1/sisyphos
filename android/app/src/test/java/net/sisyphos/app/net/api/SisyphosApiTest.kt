@@ -26,7 +26,7 @@ class SisyphosApiTest {
     @Before
     fun setUp() {
         server = MockWebServer().apply { start() }
-        api = SisyphosApi(OkHttpClient(), { server.url("/") })
+        api = SisyphosApi(OkHttpClient()) { server.url("/") }
     }
 
     @After
@@ -292,7 +292,7 @@ class SisyphosApiTest {
         val second = MockWebServer().apply { start() }
         try {
             var current = server.url("/")
-            val switching = SisyphosApi(OkHttpClient(), { current })
+            val switching = SisyphosApi(OkHttpClient()) { current }
             reply(200, """{"latest_seq":1}""")
             second.enqueue(MockResponse().setBody("""{"latest_seq":2}"""))
             assertEquals(1L, switching.hello().latestSeq)
@@ -314,7 +314,7 @@ class SisyphosApiTest {
     fun cancellingTheCoroutineCancelsTheCall() = runBlocking {
         server.enqueue(MockResponse().setBody("""{"latest_seq":1}""").setHeadersDelay(2, TimeUnit.SECONDS))
         val client = OkHttpClient()
-        val job = async(start = CoroutineStart.UNDISPATCHED) { SisyphosApi(client, { server.url("/") }).hello() }
+        val job = async(start = CoroutineStart.UNDISPATCHED) { SisyphosApi(client) { server.url("/") }.hello() }
         taken()
         assertEquals(1, client.dispatcher.runningCallsCount())
         job.cancel()
@@ -397,5 +397,40 @@ class SisyphosApiTest {
         val models = api.models()
         assertTrue(models.items[0].capabilities.tools)
         assertFalse(models.items[1].capabilities.tools)
+    }
+
+    @Test
+    fun soundGoesOutAsItIsAndComesBackAsText() = runBlocking {
+        reply(200, """{"text":"Merhaba."}""")
+        assertEquals("Merhaba.", api.transcribe(byteArrayOf(1, 0, 2, 0)))
+        val request = taken()
+        assertEquals("POST /api/v1/speech/transcriptions", "${request.method} ${request.path}")
+        assertEquals(listOf<Byte>(1, 0, 2, 0), request.body.readByteArray().toList())
+    }
+
+    @Test
+    fun anAnswerIsReadPieceByPiece() = runBlocking {
+        server.enqueue(MockResponse().setHeader("Content-Type", "audio/ogg").setBody("OggS"))
+        reply(202)
+        server.enqueue(MockResponse().setResponseCode(204))
+        assertEquals("OggS", (api.speech("m1", 0, "ahenk") as Speech.Sound).bytes.decodeToString())
+        assertEquals("/api/v1/messages/m1/speech/0?voice=ahenk", taken().path)
+        assertEquals(Speech.Later, api.speech("m1", 1, "ahenk"))
+        assertEquals(Speech.End, api.speech("m1", 2, "ahenk"))
+        reply(503, """{"error":{"code":"speech_unavailable","message":"Ses servisi çalışmıyor."}}""")
+        try {
+            api.speech("m1", 0, "ahenk")
+            fail("expected an ApiException")
+        } catch (e: ApiException) {
+            assertEquals("speech_unavailable", e.code)
+        }
+    }
+
+    @Test
+    fun onlyTheVoiceWaitsLong() = runBlocking {
+        val quick = OkHttpClient.Builder().readTimeout(200, TimeUnit.MILLISECONDS).build()
+        val both = SisyphosApi(quick, patient = OkHttpClient()) { server.url("/") }
+        server.enqueue(MockResponse().setHeadersDelay(500, TimeUnit.MILLISECONDS).setResponseCode(204))
+        assertEquals(Speech.End, both.speech("m1", 0, "ahenk"))
     }
 }

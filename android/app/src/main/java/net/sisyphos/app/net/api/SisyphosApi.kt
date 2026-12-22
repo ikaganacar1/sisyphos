@@ -24,8 +24,12 @@ import okhttp3.Response
  * suspend (the app waits there for the stored endpoints to be loaded). Response bodies are read on
  * [Dispatchers.IO], whatever dispatcher the caller resumes on (often Main, via a view model).
  */
-class SisyphosApi(private val client: Call.Factory, private val base: suspend () -> HttpUrl) :
-    ToolResultApi {
+class SisyphosApi(
+    private val client: Call.Factory,
+    /** For answers the server may take a while with (the voice); the usual client gives up after 10 seconds. */
+    private val patient: Call.Factory = client,
+    private val base: suspend () -> HttpUrl,
+) : ToolResultApi {
 
     suspend fun hello(): Hello = get(listOf("hello"), Hello.serializer())
 
@@ -86,6 +90,27 @@ class SisyphosApi(private val client: Call.Factory, private val base: suspend ()
     /** Measured while we wait, about two seconds. */
     suspend fun serverHealth(): HealthDto = get(listOf("server", "health"), HealthDto.serializer())
 
+    /** What was said in 16 kHz mono 16-bit PCM; empty when nobody spoke. */
+    suspend fun transcribe(pcm: ByteArray): String {
+        val body = pcm.toRequestBody("application/octet-stream".toMediaTypeOrNull())
+        return decode(execute(request("POST", listOf("speech", "transcriptions"), body), patient), Transcription.serializer()).text
+    }
+
+    /** Piece [piece] of an answer as sound; an answer that is still being written can be read already. */
+    suspend fun speech(messageId: String, piece: Int, voice: String): Speech {
+        val path = listOf("messages", messageId, "speech", piece.toString())
+        val response = execute(request("GET", path, null, listOf("voice" to voice)), patient)
+        return withContext(Dispatchers.IO) {
+            response.use {
+                when (it.code) {
+                    202 -> Speech.Later
+                    204 -> Speech.End
+                    else -> Speech.Sound(it.body?.bytes() ?: ByteArray(0))
+                }
+            }
+        }
+    }
+
     // ---- plumbing ----
 
     private suspend fun <T> get(
@@ -136,8 +161,8 @@ class SisyphosApi(private val client: Call.Factory, private val base: suspend ()
     private suspend fun Response.closeOnIo() = withContext(Dispatchers.IO) { close() }
 
     /** Runs the call; a non-2xx answer becomes an [ApiException]. The caller closes the returned response. */
-    private suspend fun execute(request: Request): Response {
-        val response = client.newCall(request).await()
+    private suspend fun execute(request: Request, by: Call.Factory = client): Response {
+        val response = by.newCall(request).await()
         if (response.isSuccessful) return response
         withContext(Dispatchers.IO) {
             response.use { throw ApiException.fromBody(it.code, runCatching { it.body?.string() }.getOrNull()) }

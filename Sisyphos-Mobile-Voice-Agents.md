@@ -111,6 +111,8 @@ Telefon
 
 ## 4. Türkçe STT ve TTS kararı
 
+> **22 Aralık 2026:** Bas-konuş adımı kuruldu. Aşağıdaki aday tablosu ve §13'teki öneri tarihsel; yeni ölçümler ve seçilen modeller [ses tasarımında](docs/superpowers/specs/2026-12-22-voice-design.md) (tanıma: Balbal v2, okuma: Ahenk Cep).
+
 ### 4.1 Komutu yazıya çevirme
 
 | Aday | Nerede çalışır? | Sisyphos için değerlendirme |

@@ -31,6 +31,16 @@ class Settings(private val store: DataStore<Preferences>) {
     /** "system", "light" or "dark"; null until the owner chooses (then the system decides). */
     val theme: Flow<String?> = store.data.map { it[THEME] }
 
+    /** The voice that reads answers aloud: "ahenk" or "antalia". */
+    val voice: Flow<String> = store.data.map { it[VOICE] ?: "ahenk" }
+
+    /** An answer to a question that was asked aloud is read aloud. */
+    val readSpokenAnswers: Flow<Boolean> = store.data.map { it[READ_SPOKEN] ?: true }
+
+    suspend fun setVoice(value: String) = put(VOICE, value)
+    suspend fun setReadSpokenAnswers(value: Boolean) {
+        store.edit { it[READ_SPOKEN] = value }
+    }
     suspend fun setTheme(value: String) = put(THEME, value)
     suspend fun setLastEndpoint(value: String?) = put(LAST_ENDPOINT, value)
     suspend fun setKeepConnected(value: Boolean) {
@@ -83,6 +93,8 @@ class Settings(private val store: DataStore<Preferences>) {
         val PUBLIC_ENDPOINT = stringPreferencesKey("public_endpoint")
         val LAN_ENDPOINT = stringPreferencesKey("lan_endpoint")
         val THEME = stringPreferencesKey("theme")
+        val VOICE = stringPreferencesKey("voice")
+        val READ_SPOKEN = booleanPreferencesKey("read_spoken_answers")
         val NOTIFY_ASKED = booleanPreferencesKey("notify_permission_asked")
     }
 }

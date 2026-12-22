@@ -187,6 +187,9 @@ data class ChatUiState(
 enum class ChatError { CREATE, SEND, RETRY_UNAVAILABLE, UPLOAD, UPLOAD_LIMIT, MODEL, CANCEL, RENAME, DELETE }
 
 sealed interface ChatEvent {
+    /** The answer to a question that was asked aloud has begun. */
+    data class SpokenAnswer(val messageId: String) : ChatEvent
+
     data class Error(val error: ChatError) : ChatEvent
 
     /** The owner deleted the conversation; leave the screen. */
@@ -237,6 +240,12 @@ class ChatViewModel(
     @Volatile private var cleared = false
     private var deletingSelf = false
     private var retrying = false
+
+    /** Part of the draft was spoken. */
+    @Volatile private var askedAloud = false
+
+    /** The answers that were there when a spoken question went out: the next other one is its answer. */
+    @Volatile private var answersBefore: Set<String>? = null
     private val events = Channel<ChatEvent>(Channel.BUFFERED)
 
     /** One-shot results for a snackbar or navigation. */
@@ -315,6 +324,15 @@ class ChatViewModel(
         viewModelScope.launch { restoreDraft() }
         viewModelScope.launch { runCatching { backend.refreshModels() } }
         viewModelScope.launch { watchForDeletion() }
+        viewModelScope.launch {
+            messages.collect { list ->
+                val newest = list.lastOrNull { it.role == "assistant" }?.id ?: return@collect
+                val before = answersBefore ?: return@collect
+                if (newest in before) return@collect
+                answersBefore = null
+                events.trySend(ChatEvent.SpokenAnswer(newest))
+            }
+        }
         viewModelScope.launch {
             backend.deletions.collect { if (it.id == conversationId.value) conversationGone(it.movedText) }
         }
@@ -545,10 +563,18 @@ class ChatViewModel(
      * even when the text got shorter.
      */
     fun setDraft(text: String, pasted: Boolean = false) {
+        if (text.isEmpty()) askedAloud = false
         draft.update {
             val marked = pasted || insertedChars(it.text, text) >= PASTE_CHARS
             it.copy(text = text, external = text.isNotEmpty() && (it.external || marked))
         }
+        schedulePersist()
+    }
+
+    /** What was said joins the draft; sending it stays the owner's tap. */
+    fun appendSpoken(text: String) {
+        askedAloud = true
+        replaceDraft { if (it.isBlank()) text else it.trimEnd() + " " + text }
         schedulePersist()
     }
 
@@ -602,6 +628,8 @@ class ChatViewModel(
         val stored = flushDraft()
         // Cleared before the (slow) create, otherwise a second tap would create a second conversation.
         sending = true
+        if (askedAloud) answersBefore = state.value.items.filterIsInstance<ChatItem.Assistant>().mapTo(HashSet()) { it.key }
+        askedAloud = false
         replaceDraft { "" }
         attachments.value = emptyList()
         // The session's scope, not the screen's: leaving the screen must neither lose the message nor stop it.
@@ -651,6 +679,8 @@ class ChatViewModel(
      * text is stored elsewhere.
      */
     private suspend fun giveBack(text: String, external: Boolean, files: List<AttachmentUi>, typedIn: String = draftKey()) {
+        if (answersBefore != null) askedAloud = true
+        answersBefore = null
         if (cleared || detached) {
             val since = draft.value
             val all = listOf(text, since.text).filter { it.isNotBlank() }.joinToString(SEPARATOR)

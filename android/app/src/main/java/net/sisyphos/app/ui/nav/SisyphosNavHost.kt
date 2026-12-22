@@ -36,6 +36,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
 import androidx.navigation.NavDestination.Companion.hierarchy
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.lifecycle.Lifecycle
@@ -63,6 +65,7 @@ import net.sisyphos.app.ui.chat.AttachmentPreparer
 import net.sisyphos.app.ui.chat.ChatScreen
 import net.sisyphos.app.ui.chat.ChatViewModel
 import net.sisyphos.app.ui.chat.RepositoryChatBackend
+import net.sisyphos.app.ui.chat.VoiceViewModel
 import net.sisyphos.app.ui.conversations.ConversationsScreen
 import net.sisyphos.app.ui.conversations.ConversationsViewModel
 import net.sisyphos.app.ui.conversations.RepositoryConversationsBackend
@@ -197,7 +200,8 @@ fun SisyphosNavHost(container: AppContainer, debugQr: String?) {
             // The entry is reused when a notification opens another chat (launchSingleTop), and with it everything
             // rememberSaveable holds: keyed by the conversation, one chat's draft and dialogs can never show in another.
             key(id, shareSerial) {
-                ChatScreen(vm, connection, rememberBack(nav, entry))
+                val voice: VoiceViewModel = viewModel(key = "voice", factory = viewModelFactory { initializer { VoiceViewModel(container.voice) } })
+                ChatScreen(vm, connection, voice, rememberBack(nav, entry))
             }
         }
     }

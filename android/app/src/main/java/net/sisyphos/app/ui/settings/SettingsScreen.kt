@@ -151,6 +151,9 @@ fun SettingsTab(container: AppContainer, onOpenTools: () -> Unit) {
 
     val expiry by container.certificateExpiry.collectAsState()
     val theme by container.settings.theme.collectAsState(null)
+    val speech by container.voice.available.collectAsState()
+    val voice by container.settings.voice.collectAsState(null)
+    val readSpoken by container.settings.readSpokenAnswers.collectAsState(true)
     val scope = rememberCoroutineScope()
     SettingsContent(
         ui = ui,
@@ -161,6 +164,10 @@ fun SettingsTab(container: AppContainer, onOpenTools: () -> Unit) {
         appVersion = version,
         theme = ThemeChoice.parse(theme),
         onTheme = { scope.launch { container.settings.setTheme(it.key) } },
+        voice = voice.takeIf { speech },
+        onVoice = { scope.launch { container.settings.setVoice(it) } },
+        readSpoken = readSpoken,
+        onReadSpoken = { scope.launch { container.settings.setReadSpokenAnswers(it) } },
         onKeepConnected = vm::onKeepConnected,
         onAlerts = vm::onAlertNotifications,
         onAnswers = vm::onAnswerNotifications,
@@ -187,6 +194,11 @@ internal fun SettingsContent(
     appVersion: String,
     theme: ThemeChoice,
     onTheme: (ThemeChoice) -> Unit,
+    /** Null while the server has no voice. */
+    voice: String?,
+    onVoice: (String) -> Unit,
+    readSpoken: Boolean,
+    onReadSpoken: (Boolean) -> Unit,
     onKeepConnected: (Boolean) -> Unit,
     onAlerts: (Boolean) -> Unit,
     onAnswers: (Boolean) -> Unit,
@@ -217,6 +229,27 @@ internal fun SettingsContent(
                     ),
                     theme, onTheme,
                 )
+            }
+
+            if (voice != null) Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column {
+                    GroupTitle(stringResource(R.string.settings_voice))
+                    Choices(
+                        listOf(
+                            "ahenk" to stringResource(R.string.settings_voice_ahenk),
+                            "antalia" to stringResource(R.string.settings_voice_antalia),
+                        ),
+                        voice, onVoice,
+                    )
+                }
+                Group {
+                    row {
+                        SwitchRow(
+                            stringResource(R.string.settings_read_spoken), stringResource(R.string.settings_read_spoken_desc),
+                            readSpoken, onReadSpoken,
+                        )
+                    }
+                }
             }
 
             Group(title = stringResource(R.string.settings_link)) {

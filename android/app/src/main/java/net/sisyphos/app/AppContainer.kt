@@ -58,6 +58,9 @@ import net.sisyphos.app.service.AppToolNotifier
 import net.sisyphos.app.service.ConnectivityWatcher
 import net.sisyphos.app.service.ForegroundTracker
 import net.sisyphos.app.tools.AndroidDeviceProbe
+import net.sisyphos.app.ui.chat.VoiceBackend
+import net.sisyphos.app.voice.Microphone
+import net.sisyphos.app.voice.PhoneSpeaker
 import net.sisyphos.app.tools.LocalTaint
 import net.sisyphos.app.tools.ProposalCoordinator
 import net.sisyphos.app.tools.ToolAnnouncer
@@ -231,7 +234,24 @@ class AppContainer(context: Context, val keyProvider: KeyProvider = AndroidKeySt
     }
 
     val api: SisyphosApi by lazy {
-        SisyphosApi(Call.Factory { http().newCall(it) }, { selectorReady.await(); selector.current() })
+        SisyphosApi(
+            Call.Factory { http().newCall(it) },
+            patient = Call.Factory { http().newBuilder().readTimeout(90, TimeUnit.SECONDS).build().newCall(it) },
+        ) {
+            selectorReady.await()
+            selector.current()
+        }
+    }
+
+    // ---- voice ----
+
+    private val speechAvailable = MutableStateFlow(false)
+    val voice: VoiceBackend by lazy {
+        VoiceBackend(
+            available = speechAvailable, ask = { DebugSeed.active || api.hello().speech }, transcribe = api::transcribe,
+            speech = api::speech, voice = settings.voice, readsAnswers = settings.readSpokenAnswers,
+            microphone = Microphone, player = PhoneSpeaker(appContext),
+        )
     }
 
     // ---- data ----
@@ -310,7 +330,7 @@ class AppContainer(context: Context, val keyProvider: KeyProvider = AndroidKeySt
             selector = selector,
             sink = sink,
             latestSeq = { endpoint ->
-                SisyphosApi(Call.Factory { http().newCall(it) }, { endpoint.url }).hello().latestSeq
+                SisyphosApi(Call.Factory { http().newCall(it) }) { endpoint.url }.hello().latestSeq
             },
             appVersion = version,
             scope = session.scope,
@@ -379,6 +399,7 @@ class AppContainer(context: Context, val keyProvider: KeyProvider = AndroidKeySt
         events.acknowledgePairing()
         selector.clear()
         modelsState.clear()
+        speechAvailable.value = false
         alertsState.replaceAll(emptyList())
         notifier.onAlertsSnapshot(emptySet()) // an alert of the old server must not stay on the lock screen
     }

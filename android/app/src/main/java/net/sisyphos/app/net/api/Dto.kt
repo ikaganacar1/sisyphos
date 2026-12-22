@@ -80,7 +80,21 @@ data class Hello(
     val device: String = "",
     @SerialName("server_time") val serverTime: String = "",
     @SerialName("latest_seq") val latestSeq: Long = 0,
+    /** The server can write down what is said and read answers aloud. */
+    val speech: Boolean = false,
 )
+
+@Serializable
+data class Transcription(val text: String = "")
+
+/** One piece of an answer that is read aloud. */
+sealed interface Speech {
+    class Sound(val bytes: ByteArray) : Speech
+
+    /** That sentence is not written yet: ask for the same piece again. */
+    data object Later : Speech
+    data object End : Speech
+}
 
 @Serializable
 data class ConversationDto(

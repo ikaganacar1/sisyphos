@@ -438,7 +438,7 @@ class RepositoriesTest {
 
     @Test
     fun aMonitorSnapshotTellsTheNotifierWhichAlertsAreOpen() = runTest {
-        val api = SisyphosApi(OkHttpClient(), { server.url("/") })
+        val api = SisyphosApi(OkHttpClient()) { server.url("/") }
         val told = mutableListOf<Set<String>>()
         server.enqueue(
             MockResponse().setBody(
@@ -461,7 +461,7 @@ class RepositoriesTest {
 
     @Test
     fun aSnapshotBeforeTheFirstSamplingCancelsNothingAndKeepsTheAlerts() = runTest {
-        val api = SisyphosApi(OkHttpClient(), { server.url("/") })
+        val api = SisyphosApi(OkHttpClient()) { server.url("/") }
         val told = mutableListOf<Set<String>>()
         val state = AlertsState()
         server.enqueue(MockResponse().setBody("""{"alerts":[{"alert_id":"a1","level":"warning","title":"t","body":"b"}],"sampled_at":"2026-12-22T10:00:00Z"}"""))

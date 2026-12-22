@@ -39,6 +39,7 @@ import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.Language
+import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -73,6 +74,7 @@ import net.sisyphos.app.ui.components.sinks
 import net.sisyphos.app.ui.stone.ClimbingStone
 import net.sisyphos.app.ui.theme.Motion
 import net.sisyphos.app.ui.theme.stone
+import net.sisyphos.app.voice.DictationState
 
 /** An edit this soon after the clipboard was read is the paste. */
 private const val PASTE_WINDOW_NS = 1_500_000_000L
@@ -89,6 +91,8 @@ fun Composer(
     onToggleServer: () -> Unit,
     onAttach: () -> Unit,
     onRemoveAttachment: (Long) -> Unit,
+    /** Null while the server has no voice: then there is no microphone. */
+    mic: MicControls? = null,
 ) {
     // The field keeps its own text so typing never waits for the ViewModel. A draft the ViewModel replaced
     // (cleared on send, restored after a failed send, text shared from another app) bumps draftVersion.
@@ -118,6 +122,7 @@ fun Composer(
             .background(MaterialTheme.colorScheme.surfaceContainer, RoundedCornerShape(28.dp))
             .animateContentSize(Motion.settle()),
     ) {
+        if (mic != null && mic.state != DictationState.Off) return@Column MicPanel(mic)
         if (state.attachments.isNotEmpty()) {
             LazyRow(contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(state.attachments, key = { it.localId }) {
@@ -161,6 +166,13 @@ fun Composer(
                 if (state.toolsAvailable) Toggle(stringResource(R.string.composer_tools), Icons.Outlined.Build, state.tools, onToggleTools)
             }
             val haptics = LocalHapticFeedback.current
+            if (mic != null) IconButton(
+                onClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.ContextClick)
+                    mic.start()
+                },
+                modifier = Modifier.size(48.dp),
+            ) { Icon(Icons.Outlined.Mic, stringResource(R.string.chat_mic), Modifier.size(24.dp), MaterialTheme.colorScheme.onSurfaceVariant) }
             val stop = state.activeRunId != null
             SendButton(
                 stop = stop,

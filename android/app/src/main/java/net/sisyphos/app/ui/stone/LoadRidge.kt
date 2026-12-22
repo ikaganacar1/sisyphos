@@ -57,7 +57,7 @@ internal fun ridgeSlopes(points: List<Offset>): List<Float> {
     }
 }
 
-private fun DrawScope.ridgePath(points: List<Offset>, close: Boolean): Path = Path().apply {
+internal fun DrawScope.ridgePath(points: List<Offset>, close: Boolean): Path = Path().apply {
     val slopes = ridgeSlopes(points)
     // Nothing is known before the first sample: the mountain starts at the ground there.
     val foot = Offset(points.first().x - 26.dp.toPx(), size.height)
