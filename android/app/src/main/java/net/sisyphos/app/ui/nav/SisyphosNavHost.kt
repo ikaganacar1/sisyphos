@@ -94,13 +94,14 @@ fun SisyphosNavHost(container: AppContainer, debugQr: String?) {
         val current = nav.currentBackStackEntry?.arguments?.getString("id")
         if (route != Routes.CHAT || current != id) nav.navigate(Routes.chat(id)) { launchSingleTop = true }
     }
-    val share by container.pendingShare.collectAsState()
+    val share by container.shares.pending.collectAsState()
     LaunchedEffect(share) {
         // "Paylaş" from another app: a new conversation that holds the file or text; the user sends it.
-        if (share == null) return@LaunchedEffect
+        val pending = share ?: return@LaunchedEffect
         val route = nav.currentDestination?.route
         if (route == Routes.PAIRING || route == Routes.REPAIR || route == null) return@LaunchedEffect
-        nav.navigate(Routes.chat(null)) // a fresh chat every time: an older new chat may already hold a message
+        // A fresh chat every time (an older new chat may already hold a message), and only it takes this share.
+        nav.navigate(Routes.chat(null, pending.serial))
     }
     val paired by container.paired.collectAsState()
     LaunchedEffect(paired) {
@@ -150,9 +151,13 @@ fun SisyphosNavHost(container: AppContainer, debugQr: String?) {
         }
         composable(
             Routes.CHAT,
-            arguments = listOf(navArgument("id") { type = NavType.StringType }),
+            arguments = listOf(
+                navArgument("id") { type = NavType.StringType },
+                navArgument("share") { type = NavType.LongType; defaultValue = Routes.NO_SHARE },
+            ),
         ) { entry ->
             val id = entry.arguments?.getString("id")?.takeIf { it != Routes.NEW_CHAT }
+            val shareSerial = entry.arguments?.getLong("share") ?: Routes.NO_SHARE
             val context = LocalContext.current
             val backend = remember(container) {
                 RepositoryChatBackend(
@@ -165,10 +170,10 @@ fun SisyphosNavHost(container: AppContainer, debugQr: String?) {
                 key = "chat-${id ?: "new"}",
                 factory = ChatViewModel.Factory(backend, id, preparer::prepare),
             )
-            if (id == null) {
-                val sharedNow by container.pendingShare.collectAsState()
+            if (id == null && shareSerial != Routes.NO_SHARE) {
+                val sharedNow by container.shares.pending.collectAsState()
                 LaunchedEffect(sharedNow) {
-                    when (val taken = if (sharedNow != null) container.consumeShare() else null) {
+                    when (val taken = if (sharedNow != null) container.shares.take(shareSerial) else null) {
                         is SharedContent.Text -> vm.appendDraft(taken.text)
                         is SharedContent.File -> vm.attachPrepared(taken.file)
                         null -> Unit

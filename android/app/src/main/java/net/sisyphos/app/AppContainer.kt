@@ -16,7 +16,6 @@ import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
-import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.launch
@@ -124,15 +123,12 @@ class AppContainer(context: Context) {
         _pendingConversationId.value = null
     }
 
-    /** Something another app shared; the new-chat screen takes it with [consumeShare] (never sent by itself). */
-    private val _pendingShare = MutableStateFlow<SharedContent?>(null)
-    val pendingShare: StateFlow<SharedContent?> = _pendingShare.asStateFlow()
+    /** Something another app shared; the new-chat screen opened for it takes it (never sent by itself). */
+    val shares = ShareInbox()
 
     fun offerShare(content: SharedContent) {
-        _pendingShare.value = content
+        shares.offer(content)
     }
-
-    fun consumeShare(): SharedContent? = _pendingShare.getAndUpdate { null }
 
     // ---- network ----
 
