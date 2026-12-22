@@ -1,6 +1,6 @@
 # Sisyphos AI sunucusu
 
-Tek kullanıcılı, kendi sunucunuzda çalışan bir yapay zekâ sunucusu. Altı parçadan oluşur:
+Tek kullanıcılı, kendi sunucunuzda çalışan bir yapay zekâ sunucusu. Yedi parçadan oluşur:
 
 | Parça | Ne yapar | Nerede çalışır | Kod |
 |---|---|---|---|
@@ -9,6 +9,7 @@ Tek kullanıcılı, kendi sunucunuzda çalışan bir yapay zekâ sunucusu. Altı
 | Gateway | Android uygulamasının API'si: sohbet, web araması, dosya, telefon araçları | unix soketi, doğrudan erişilmez | `gateway/` |
 | Edge | Gateway'in önündeki nginx; geçerli sertifikası olmayan istemciyi kabul etmez (mTLS) | `:25565` | `deploy/edge/`, `deploy/systemd/` |
 | SearXNG | Gateway'in web araması için kullandığı arama motoru (Docker konteyneri) | `127.0.0.1:8890` | `deploy/install-searxng.sh` |
+| Doktor | Sunucunun sağlık raporu ve yerel modelle teşhis; yalnızca okur | unix soketi, `sisyphos-doctor` komutu | `gateway/sisyphos_gateway/doctor/` |
 | Android uygulaması | Telefondaki istemci | telefon | `android/` ([android/README.md](android/README.md)) |
 
 Tasarım belgeleri: [mobil v1 tasarımı](docs/superpowers/specs/2026-12-21-sisyphos-mobile-v1-design.md), [P4 telefon araçları tasarımı](docs/superpowers/specs/2026-12-22-p4-phone-tools-design.md). Uygulama planları `docs/superpowers/plans/` altındadır. Uzun vadeli kararlar [Sisyphos-Deep-Research.md](Sisyphos-Deep-Research.md) ve [Sisyphos-Mobile-Voice-Agents.md](Sisyphos-Mobile-Voice-Agents.md) dosyalarında.
@@ -24,6 +25,7 @@ Bu depo herkese açıktır. Gerçek IP adresleri, anahtarlar, sertifikalar, `dep
 | Gateway | `/opt/sisyphos-gateway/releases/<commit>`, `current` bağlantısı, `rollback/`; ayarlar `/etc/sisyphos/` (`host.env`, `capabilities.yaml`, `pki/`); veritabanı `/var/lib/sisyphos-gateway/gateway.sqlite` | `sisyphos-gateway.service`, soket `/run/sisyphos-gateway/gateway.sock` |
 | Edge | `/etc/sisyphos/edge/nginx.conf`; günlükler `/var/log/sisyphos-edge/` (döndürme ayarı `/etc/logrotate.d/sisyphos-edge`) | `sisyphos-edge.service` |
 | SearXNG | `/etc/sisyphos/searxng/settings.yml` | Docker konteyneri `sisyphos-searxng` |
+| Doktor | Gateway sürümünün içinde; komut `/usr/local/bin/sisyphos-doctor` | `sisyphos-doctor.socket` (soru başına bir `sisyphos-doctor@.service`), `sisyphos-doctor-probe.timer` |
 
 ## Kurulum, güncelleme, geri alma
 
@@ -69,6 +71,19 @@ sudo sisyphos-pair revoke telefon         # açık bağlantı en geç 30 saniyed
 ```
 
 Eşleştirme akışı (QR'ı okutma, anahtar özetini terminalde onaylama) [android/README.md](android/README.md) dosyasında anlatılır. `sisyphos-pair` komutu, gateway kurulurken `/usr/local/sbin/` altına bağlanır. Sunucu sertifikasını yenilemek için `sudo sisyphos-pair renew-server` çalıştırın, ardından `sudo systemctl reload sisyphos-edge`.
+
+## Sunucu doktoru
+
+```bash
+sisyphos-doctor                                   # sağlık raporu, modelsiz, 2 saniye kadar
+sisyphos-doctor --json
+sisyphos-doctor sor "Wi-Fi neden çalışmıyor?"     # rapor, sonra yerel modelin cevabı
+sisyphos-doctor sor                               # devam soruları sorulabilen konuşma
+```
+
+Sorunları sabit kurallar bulur, model yalnızca açıklar. Model üç salt okunur araç çağırabilir (`server.check`, `server.service`, `server.logs`) ve komut yazamaz. Doktor kendi kullanıcısıyla, yazma, dış ağ ve Docker erişimi olmadan çalışır; konteyner listesini 5 dakikada bir root olarak çalışan, girdi almayan küçük bir görev dosyaya yazar. Komutu yalnızca deponun sahibi olan kullanıcı çalıştırabilir.
+
+`install-gateway.sh` doktoru da kurar ve kurulan sürümle birlikte değiştirir. Doktor çalışmazsa betik bunu yazar, gateway etkilenmez. Doktoru olmayan bir sürüme dönülürse kapatılır. Korumalı alanı kurulu haliyle denemek için: `sudo deploy/check-doctor.sh`.
 
 ## Testler
 
