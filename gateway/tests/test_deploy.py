@@ -814,6 +814,7 @@ def test_the_ci_workflow_is_read_only_and_pins_every_action_to_a_commit():
         assert re.fullmatch(r"[\w./-]+@[0-9a-f]{40}", action), action
     text = path.read_text()
     assert "--require-hashes" in text and 'python-version: "3.12"' in text
+    assert "java-version: \"21\"" in text  # Robolectric's SDK 36 images need Java 21; the project builds with it
     assert "testDebugUnitTest assembleDebug" in text and "cache: pip" in text
 
 
