@@ -2,6 +2,7 @@ package net.sisyphos.app.tools
 
 import java.io.IOException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
@@ -795,6 +796,46 @@ class ProposalCoordinatorTest {
         coordinator().receive(proposal("P2", tool = "device.time"))
         advanceUntilIdle()
         assertEquals(listOf("P1"), notifier.shown)
+    }
+
+    /** The gateway settles the proposal (tool.resolved) at the very moment the phone is about to show its card. */
+    private fun resolvedDuring(onSetDecision: Boolean, onOpenCards: Boolean) =
+        object : net.sisyphos.app.data.db.JournalDao by daos.journal {
+            private suspend fun resolve() {
+                daos.journal.move("P1", listOf("received"), "expired", null, null, null, now)
+            }
+
+            override suspend fun setDecision(id: String, decision: String, now: Long): Int {
+                if (onSetDecision) resolve()
+                return daos.journal.setDecision(id, decision, now)
+            }
+
+            override fun openCards() = kotlinx.coroutines.flow.flow {
+                val rows = daos.journal.openCards().first()
+                if (onOpenCards) resolve()
+                emit(rows)
+            }
+        }
+
+    @Test
+    fun noNotificationForAProposalThatWasResolvedBeforeItsDecisionWasStored() = runTest {
+        settings = settings + ("device.status" to ToolSetting(true, Policy.ASK))
+        coordinator(resolvedDuring(onSetDecision = true, onOpenCards = false)).receive(proposal("P1"))
+        advanceUntilIdle()
+        assertEquals(JournalState.EXPIRED.wire, row().state)
+        assertTrue(notifier.shown.isEmpty())
+    }
+
+    @Test
+    fun noNotificationOnBackgroundForACardResolvedWhileTheListWasRead() = runTest {
+        settings = settings + ("device.status" to ToolSetting(true, Policy.ASK))
+        showing = true
+        val c = coordinator(resolvedDuring(onSetDecision = false, onOpenCards = true))
+        c.receive(proposal("P1"))
+        advanceUntilIdle()
+        c.onBackground()
+        advanceUntilIdle()
+        assertTrue(notifier.shown.isEmpty())
     }
 
     @Test
