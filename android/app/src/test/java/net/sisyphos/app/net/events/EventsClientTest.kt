@@ -103,7 +103,30 @@ class EventsClientTest {
         selector: EndpointSelector = selectorFor(server),
         latest: suspend (Endpoint) -> Long = { 0 },
         tools: suspend () -> JsonArray = { JsonArray(emptyList()) },
-    ) = EventsClient(http, selector, sink, latest, "0.1.0", scope, backoff, tools = tools)
+        network: NetworkWatcher? = null,
+        cooldownMs: Long = 5_000,
+    ) = EventsClient(
+        http, selector, sink, latest, "0.1.0", scope, backoff, tools = tools, network = network,
+        networkWakeCooldownMs = cooldownMs,
+    )
+
+    private class FakeWatcher : NetworkWatcher {
+        var registered = 0
+        var unregistered = 0
+        var callback: (() -> Unit)? = null
+        override fun register(onAvailable: () -> Unit) {
+            registered++
+            callback = onAvailable
+        }
+
+        override fun unregister() {
+            unregistered++
+            callback = null
+        }
+    }
+
+    /** A port nothing listens on, so that connection attempts are refused until a server takes it over. */
+    private fun refusing(): MockWebServer = server().also { it.shutdown() }
 
     private fun <T> eventually(timeoutMs: Long = 5000, block: () -> T?): T = runBlocking {
         withTimeout(timeoutMs) {
@@ -404,5 +427,62 @@ class EventsClientTest {
         val hello = Json.parseToJsonElement(second.hellos.poll(5, TimeUnit.SECONDS)!!).jsonObject
         assertEquals(offer, hello["data"]!!.jsonObject["tools"])
         eventually { (client.state.value as? ConnectionState.Connected) }
+    }
+
+    private val slow = Backoff(baseMs = 60_000, maxMs = 60_000, jitter = 0.0)
+
+    @Test
+    fun startWakesASleepingLoopAndTheBackoffStartsOver() {
+        val dead = refusing()
+        val sink = FakeSink(last = 0)
+        val selector = selectorFor(dead)
+        val client = client(dead, sink, backoff = slow, selector = selector)
+        client.start()
+        eventually { (client.state.value as? ConnectionState.Offline) }
+        // the same address now has a server; without a wake-up the loop would sleep for a minute
+        val live = MockWebServer().also { servers += it }
+        live.start(dead.port)
+        live.enqueue(MockResponse().withWebSocketUpgrade(Script { _, _ -> }))
+        client.start()
+        eventually(3000) { client.state.value.takeIf { it is ConnectionState.Connected } }
+    }
+
+    @Test
+    fun aNetworkCallbackWakesTheLoopOnlyWhileItRuns() {
+        val dead = refusing()
+        val watcher = FakeWatcher()
+        val client = client(dead, FakeSink(last = 0), backoff = slow, network = watcher)
+        assertEquals(0, watcher.registered)
+        client.start()
+        assertEquals(1, watcher.registered)
+        eventually { (client.state.value as? ConnectionState.Offline) }
+        val live = MockWebServer().also { servers += it }
+        live.start(dead.port)
+        live.enqueue(MockResponse().withWebSocketUpgrade(Script { _, _ -> }))
+        watcher.callback!!.invoke()
+        eventually(3000) { client.state.value.takeIf { it is ConnectionState.Connected } }
+        client.stop()
+        assertEquals(1, watcher.unregistered)
+    }
+
+    @Test
+    fun aFlappingNetworkWakesTheLoopOncePerCooldown() {
+        val dead = refusing()
+        val watcher = FakeWatcher()
+        val attempts = java.util.concurrent.atomic.AtomicInteger()
+        val sink = FakeSink(last = 0)
+        val selector = selectorFor(dead)
+        val client = EventsClient(
+            http, selector, sink, { 0 }, "0.1.0", scope, slow, network = watcher, networkWakeCooldownMs = 60_000,
+            beforeConnect = { attempts.incrementAndGet() },
+        )
+        client.start()
+        eventually { attempts.get().takeIf { it == 1 } }
+        eventually { (client.state.value as? ConnectionState.Offline) }
+        val callback = watcher.callback!!
+        repeat(10) { callback(); Thread.sleep(30) }
+        eventually { attempts.get().takeIf { it >= 2 } }
+        Thread.sleep(300)
+        assertEquals(2, attempts.get()) // one wake-up got through, nine were absorbed by the cooldown
     }
 }

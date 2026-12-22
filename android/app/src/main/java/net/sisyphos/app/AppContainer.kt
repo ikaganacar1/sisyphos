@@ -45,6 +45,7 @@ import net.sisyphos.app.pairing.QrPayload
 import net.sisyphos.app.service.AndroidNotificationPoster
 import net.sisyphos.app.service.AppNotifier
 import net.sisyphos.app.service.AppToolNotifier
+import net.sisyphos.app.service.ConnectivityWatcher
 import net.sisyphos.app.service.ForegroundTracker
 import net.sisyphos.app.tools.AndroidDeviceProbe
 import net.sisyphos.app.tools.LocalTaint
@@ -257,6 +258,7 @@ class AppContainer(context: Context, val keyProvider: KeyProvider = AndroidKeySt
             beforeConnect = { selectorReady.await() },
             certificateExpired = { chainStore.isDeviceExpired() },
             tools = { ToolAnnouncer.announcement(toolRegistry, toolSettings.snapshot(), permitted) },
+            network = ConnectivityWatcher(appContext),
         )
     }
 

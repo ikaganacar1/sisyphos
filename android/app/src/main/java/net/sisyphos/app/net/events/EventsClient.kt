@@ -4,12 +4,12 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.IOException
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.JsonArray
@@ -31,6 +31,15 @@ sealed interface ConnectionState {
 
     /** The server rejected this device (4401, 4403 or a revoked REST call); the owner must pair again. */
     data object NeedsPairing : ConnectionState
+}
+
+/**
+ * Tells the client that a network became available. Registered only while the client runs ([EventsClient.start]
+ * to [EventsClient.stop]); the Android implementation is [net.sisyphos.app.service.ConnectivityWatcher].
+ */
+interface NetworkWatcher {
+    fun register(onAvailable: () -> Unit)
+    fun unregister()
 }
 
 /**
@@ -60,6 +69,10 @@ class EventsClient(
     private val certificateExpired: () -> Boolean = { false },
     /** The tools this phone offers, announced in `hello.tools` (plan P4a T3). Empty: the P3 frame. */
     private val tools: suspend () -> JsonArray = { JsonArray(emptyList()) },
+    /** Wakes a sleeping reconnect loop when a network comes up; null: only [start] wakes it. */
+    private val network: NetworkWatcher? = null,
+    /** A network callback wakes the loop at most this often, so a flapping network cannot cause a reconnect storm. */
+    private val networkWakeCooldownMs: Long = 5_000,
 ) {
     private val _expired = MutableStateFlow(false)
 
@@ -78,6 +91,15 @@ class EventsClient(
     @Volatile
     private var lastSeen: Long? = null
 
+    /** Wakes the backoff sleep of [loop]; conflated, and only ever sent while the loop sleeps. */
+    private val wake = Channel<Unit>(Channel.CONFLATED)
+
+    @Volatile
+    private var sleeping = false
+
+    @Volatile
+    private var lastNetworkWake = Long.MIN_VALUE / 2
+
     @Volatile
     private var sessionSignals: Channel<Signal>? = null
 
@@ -86,13 +108,34 @@ class EventsClient(
         sessionSignals?.trySend(Signal.Restart)
     }
 
-    /** Starts the connection loop; does nothing when it already runs or the device must pair again. */
+    /**
+     * Starts the connection loop; when it already runs and sleeps before the next attempt, it is woken with a
+     * fresh backoff. Does nothing when the device must pair again.
+     */
     @Synchronized
     fun start() {
-        if (needsPairing || job?.isActive == true) return
+        if (needsPairing) return
+        if (job?.isActive == true) {
+            retryNow()
+            return
+        }
         backoff.reset()
         set(ConnectionState.Connecting)
         job = scope.launch { loop() }
+        network?.register(::onNetworkAvailable)
+    }
+
+    /** Ends the sleep before the next attempt, if the loop is in it; the backoff starts over. */
+    fun retryNow(): Boolean {
+        if (!sleeping) return false
+        wake.trySend(Unit)
+        return true
+    }
+
+    private fun onNetworkAvailable() {
+        val now = clock()
+        if (now - lastNetworkWake < networkWakeCooldownMs) return
+        if (retryNow()) lastNetworkWake = now
     }
 
     /** Closes the connection and stops reconnecting. A pending [ConnectionState.NeedsPairing] is kept. */
@@ -100,6 +143,7 @@ class EventsClient(
     fun stop() {
         job?.cancel()
         job = null
+        network?.unregister()
         set(ConnectionState.Offline(lastSeen))
     }
 
@@ -110,6 +154,7 @@ class EventsClient(
         _state.value = ConnectionState.NeedsPairing
         job?.cancel()
         job = null
+        network?.unregister()
     }
 
     /** Called after a new pairing (or an unpairing): the next [start] connects again. */
@@ -117,6 +162,7 @@ class EventsClient(
     fun acknowledgePairing() {
         job?.cancel()
         job = null
+        network?.unregister()
         needsPairing = false
         lastSeen = null
         _expired.value = false
@@ -147,9 +193,21 @@ class EventsClient(
                 Outcome.Now -> set(ConnectionState.Connecting)
                 Outcome.Retry -> {
                     set(ConnectionState.Offline(lastSeen))
-                    delay(backoff.next())
+                    sleepBeforeRetry()
                 }
             }
+        }
+    }
+
+    /** The backoff sleep; a wake-up ([retryNow]) cuts it short and starts the backoff over. */
+    private suspend fun sleepBeforeRetry() {
+        val delayMs = backoff.next()
+        wake.tryReceive() // a stale wake-up from before this sleep must not end it
+        sleeping = true
+        try {
+            if (withTimeoutOrNull(delayMs) { wake.receive() } != null) backoff.reset()
+        } finally {
+            sleeping = false
         }
     }
 
