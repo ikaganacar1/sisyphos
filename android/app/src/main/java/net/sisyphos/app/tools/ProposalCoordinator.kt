@@ -1,0 +1,292 @@
+package net.sisyphos.app.tools
+
+import java.io.IOException
+import java.time.Duration
+import java.time.Instant
+import java.time.format.DateTimeParseException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.SerializationException
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import net.sisyphos.app.data.db.HistoryDao
+import net.sisyphos.app.data.db.JournalDao
+import net.sisyphos.app.data.db.JournalEntity
+import net.sisyphos.app.net.api.ApiException
+import net.sisyphos.app.net.api.ApiJson
+import net.sisyphos.app.net.api.ToolResultApi
+import net.sisyphos.app.net.api.ToolResultRequest
+import net.sisyphos.app.net.events.ToolProposalData
+import net.sisyphos.app.net.events.ToolResolvedData
+
+/**
+ * From a `tool.proposal` to its report (spec §7, §11.2, §11.3; plan P4a T18–T22). Every journal change is a
+ * compare-and-set and one mutex serialises the work, so a replayed proposal, a second socket or a restart can never
+ * run a tool twice.
+ */
+class ProposalCoordinator(
+    private val journal: JournalDao,
+    private val history: HistoryDao,
+    private val registry: ToolRegistry,
+    private val settings: suspend () -> Map<String, ToolSetting>,
+    private val permitted: (ToolSpec) -> Boolean,
+    private val taint: suspend (conversationId: String) -> Boolean,
+    private val api: ToolResultApi,
+    private val notifier: ToolNotifier,
+    /** True while this conversation is on screen: then the card is enough and no notification is posted. */
+    private val isShowing: (conversationId: String) -> Boolean,
+    private val scope: CoroutineScope,
+    private val io: CoroutineDispatcher = Dispatchers.IO,
+    private val clock: () -> Long = System::currentTimeMillis,
+    private val executeTimeoutMs: Long = EXECUTE_TIMEOUT_MS,
+) : ToolEvents {
+    private val mutex = Mutex()
+
+    override suspend fun record(data: ToolProposalData, eventTs: String, conversationId: String): Boolean {
+        val now = clock()
+        val entry = JournalEntity(
+            proposalId = data.proposalId, runId = data.runId, conversationId = conversationId,
+            assistantMessageId = data.assistantMessageId, tool = data.tool, argsJson = data.args.toString(),
+            risk = registry.get(data.tool)?.risk?.wire ?: "", reason = data.reason.take(REASON_CHARS),
+            forcedAsk = data.forcedAsk, state = JournalState.RECEIVED.wire, receivedAt = now,
+            deadlineAt = now + windowMs(eventTs, data.expiresAt), updatedAt = now,
+        )
+        return journal.insertIgnore(entry) != -1L
+    }
+
+    override suspend fun recordResolved(data: ToolResolvedData) {
+        val now = clock()
+        when (data.status) {
+            // The gateway gave up: what has not run yet never will, and an unreported result is not wanted any more.
+            "timeout", "unavailable", "cancelled" -> journal.moveTo(data.proposalId, JournalState.EXPIRED, now)
+            // A device answer can only be ours: the report arrived even if its HTTP answer was lost.
+            else -> {
+                journal.moveTo(data.proposalId, JournalState.REPORTED, now)
+                journal.markReported(data.proposalId, now)
+            }
+        }
+    }
+
+    override suspend fun onSyncReset() = history.clear()
+
+    override fun process(proposalId: String) {
+        scope.launch { mutex.withLock { step(proposalId) } }
+    }
+
+    override fun resolved(proposalId: String) = notifier.cancel(proposalId)
+
+    override fun onConnected() = resume()
+
+    /** At start and on every connect: finish what a restart, a lost answer or an offline phone left open. */
+    fun resume() {
+        scope.launch {
+            for (row in journal.unfinished()) mutex.withLock { step(row.proposalId) }
+        }
+    }
+
+    /** "İzin ver" on a card. */
+    fun approve(proposalId: String) {
+        scope.launch {
+            mutex.withLock {
+                notifier.cancel(proposalId)
+                val row = journal.get(proposalId) ?: return@withLock
+                if (row.decision != DECISION_ASK || expireIfLate(row)) return@withLock
+                if (journal.moveTo(proposalId, JournalState.APPROVED, clock())) execute(proposalId)
+            }
+        }
+    }
+
+    /** "Reddet" on a card. */
+    fun deny(proposalId: String) {
+        scope.launch {
+            mutex.withLock {
+                notifier.cancel(proposalId)
+                val row = journal.get(proposalId) ?: return@withLock
+                if (row.decision != DECISION_ASK) return@withLock
+                if (journal.moveTo(proposalId, JournalState.DENIED, clock(), reportStatus = PolicyEngine.DENIED)) {
+                    report(proposalId)
+                }
+            }
+        }
+    }
+
+    /** The app left the screen: every card still open gets its notification now (T23). */
+    fun onBackground() {
+        scope.launch {
+            mutex.withLock {
+                for (row in journal.openCards().first()) {
+                    if (!expireIfLate(row)) notifier.show(row.proposalId, row.conversationId)
+                }
+            }
+        }
+    }
+
+    private suspend fun step(id: String) {
+        val row = journal.get(id) ?: return
+        when (JournalState.parse(row.state)) {
+            JournalState.RECEIVED -> if (!expireIfLate(row) && row.decision == null) decide(row)
+            JournalState.APPROVED -> if (!expireIfLate(row)) execute(id)
+            JournalState.EXECUTING -> recoverExecuting(row)
+            JournalState.EXECUTED -> report(id)
+            JournalState.DENIED, JournalState.UNCERTAIN -> if (!row.reported && row.reportStatus != null) report(id)
+            JournalState.REPORTED, JournalState.EXPIRED -> Unit
+        }
+    }
+
+    private suspend fun expireIfLate(row: JournalEntity): Boolean {
+        if (clock() <= row.deadlineAt) return false
+        journal.moveTo(row.proposalId, JournalState.EXPIRED, clock())
+        notifier.cancel(row.proposalId)
+        return true
+    }
+
+    private suspend fun decide(row: JournalEntity) {
+        val spec = registry.get(row.tool)
+        val decision = PolicyEngine.decide(
+            spec = spec,
+            setting = settings()[row.tool],
+            hasPermissions = spec != null && permitted(spec),
+            tainted = row.forcedAsk || taint(row.conversationId),
+        )
+        if (decision is Decision.Deny) {
+            val moved = journal.moveTo(row.proposalId, JournalState.DENIED, clock(), decision = DECISION_DENY,
+                                       reportStatus = decision.status)
+            if (moved) report(row.proposalId)
+            return
+        }
+        val refusal = refusal(row, spec!!)
+        if (refusal != null) {
+            val moved = journal.moveTo(row.proposalId, JournalState.DENIED, clock(), decision = DECISION_DENY,
+                                       reportStatus = FAILED, resultJson = failure(refusal).toString())
+            if (moved) report(row.proposalId)
+            return
+        }
+        if (decision == Decision.Auto) {
+            if (journal.moveTo(row.proposalId, JournalState.APPROVED, clock(), decision = DECISION_AUTO)) {
+                execute(row.proposalId)
+            }
+        } else {
+            journal.setDecision(row.proposalId, DECISION_ASK, clock()) // the card shows it; the owner moves it on
+            if (!isShowing(row.conversationId)) notifier.show(row.proposalId, row.conversationId)
+        }
+    }
+
+    /** The checks after the decision (T18): arguments, the loop breaker, the hourly quota. */
+    private suspend fun refusal(row: JournalEntity, spec: ToolSpec): String? {
+        val args = parseArgs(row.argsJson) ?: return "invalid_arguments"
+        return when {
+            !ArgsValidator.valid(spec, args) -> "invalid_arguments"
+            journal.sameCallInRun(row.runId, row.tool, row.argsJson, row.proposalId) > 0 -> "duplicate"
+            journal.receivedSince(clock() - HOUR_MS, row.proposalId) >= HOURLY_LIMIT -> "rate_limited"
+            else -> null
+        }
+    }
+
+    private suspend fun execute(id: String) {
+        val row = journal.get(id) ?: return
+        val spec = registry.get(row.tool) ?: return
+        if (spec.risk == Risk.CRITICAL && !stillPending(row)) { // §11.3: ask the gateway right before acting
+            journal.moveTo(id, JournalState.EXPIRED, clock())
+            return
+        }
+        // EXECUTING is on disk before the tool runs: a crash in between can never run it twice unnoticed (§11.3).
+        if (!journal.moveTo(id, JournalState.EXECUTING, clock())) return
+        runTool(row, spec)
+    }
+
+    private suspend fun runTool(row: JournalEntity, spec: ToolSpec) {
+        val (status, result) = try {
+            val args = parseArgs(row.argsJson) ?: JsonObject(emptyMap())
+            val value = withContext(io) { withTimeoutOrNull(executeTimeoutMs) { spec.executor.execute(args) } }
+            if (value == null) FAILED to failure("timeout") else OK to ResultBounds.bound(value)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: SecurityException) {
+            PolicyEngine.UNSUPPORTED to failure("permission")
+        } catch (e: Exception) {
+            FAILED to failure("executor") // never the exception text: it could carry personal data
+        }
+        val moved = journal.moveTo(row.proposalId, JournalState.EXECUTED, clock(), reportStatus = status,
+                                   resultJson = result.toString())
+        if (moved) report(row.proposalId)
+    }
+
+    private suspend fun recoverExecuting(row: JournalEntity) {
+        val spec = registry.get(row.tool)
+        if (spec != null && spec.risk != Risk.CRITICAL) return runTool(row, spec) // read-only: harmless again
+        // A critical action may have happened: never again. The owner and the model hear "uncertain" (§11.3).
+        val moved = journal.moveTo(row.proposalId, JournalState.UNCERTAIN, clock(), reportStatus = FAILED,
+                                   resultJson = failure("uncertain").toString())
+        if (moved) report(row.proposalId)
+    }
+
+    private suspend fun stillPending(row: JournalEntity): Boolean = try {
+        api.run(row.runId).pendingProposals.any { it.proposalId == row.proposalId }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        false
+    }
+
+    private suspend fun report(id: String) {
+        val row = journal.get(id) ?: return
+        val status = row.reportStatus ?: return
+        if (row.reported) return
+        val result = row.resultJson?.let { ApiJson.parseToJsonElement(it) }
+        try {
+            api.postToolResult(row.runId, ToolResultRequest(row.proposalId, status, result))
+            val now = clock()
+            journal.moveTo(id, JournalState.REPORTED, now)
+            journal.markReported(id, now)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: ApiException) {
+            if (e.code in GONE) {
+                val now = clock()
+                journal.moveTo(id, JournalState.EXPIRED, now)
+                journal.markReported(id, now)
+            } // any other API error: resume() tries again
+        } catch (e: IOException) {
+            // offline: resume() tries again on the next connect
+        }
+    }
+
+    companion object {
+        const val REASON_CHARS = 300
+        const val HOURLY_LIMIT = 30
+        const val HOUR_MS = 3_600_000L
+        const val EXECUTE_TIMEOUT_MS = 10_000L
+        const val MAX_WINDOW_MS = 180_000L
+        const val DEFAULT_WINDOW_MS = 30_000L
+        const val DECISION_AUTO = "auto"
+        const val DECISION_ASK = "ask"
+        const val DECISION_DENY = "deny"
+        const val OK = "ok"
+        const val FAILED = "failed"
+        private val GONE = setOf("proposal_expired", "run_not_found", "proposal_not_found")
+
+        /** How long the phone may act: the server's own `expires_at − ts`, so no clock skew matters (T21). */
+        fun windowMs(eventTs: String, expiresAt: String): Long = try {
+            Duration.between(Instant.parse(eventTs), Instant.parse(expiresAt)).toMillis().coerceIn(0, MAX_WINDOW_MS)
+        } catch (e: DateTimeParseException) {
+            DEFAULT_WINDOW_MS
+        }
+
+        fun failure(code: String): JsonObject = buildJsonObject { put("error", code) }
+
+        fun parseArgs(json: String): JsonObject? = try {
+            ApiJson.parseToJsonElement(json) as? JsonObject
+        } catch (e: SerializationException) {
+            null
+        }
+    }
+}

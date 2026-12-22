@@ -6,10 +6,19 @@ import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.withTransaction
 
-/** Room schema v2 (A11; v2 added `sync.needs_resync`). The server is the source of truth, so a schema change may drop the cache. */
+/**
+ * Room schema v3 (A11; v2 added `sync.needs_resync`, v3 the tool journal and history marks). The server is the source
+ * of truth, so a schema change may drop the cache.
+ *
+ * P4b gate: before a critical tool ships, tool_journal needs a real migration. A destructive bump forgets `executing`
+ * rows, and with them the knowledge that a critical action may already have happened.
+ */
 @Database(
-    entities = [ConversationEntity::class, MessageEntity::class, RunEntity::class, SyncEntity::class],
-    version = 2,
+    entities = [
+        ConversationEntity::class, MessageEntity::class, RunEntity::class, SyncEntity::class,
+        JournalEntity::class, HistoryMarkEntity::class,
+    ],
+    version = 3,
     exportSchema = false,
 )
 abstract class SisyphosDb : RoomDatabase() {
@@ -17,6 +26,8 @@ abstract class SisyphosDb : RoomDatabase() {
     abstract fun messages(): MessageDao
     abstract fun runs(): RunDao
     abstract fun sync(): SyncDao
+    abstract fun journal(): JournalDao
+    abstract fun history(): HistoryDao
 
     companion object {
         fun open(context: Context): SisyphosDb =
