@@ -6,6 +6,8 @@ from collections.abc import AsyncIterator, Callable
 
 import httpx
 
+from .toolcalls import ToolCallAssembler
+
 LOG = logging.getLogger(__name__)
 
 # One vocabulary for REST: loading | ready | unloading | unloaded | unknown (`model.state` events add failed).
@@ -108,13 +110,15 @@ class Upstream:
             raise fail("model_action_failed", response.text, response.status_code)
 
     async def chat_stream(self, payload: dict, info: dict,
-                          on_open: Callable[[], None] | None = None) -> AsyncIterator[str]:
+                          on_open: Callable[[], None] | None = None,
+                          tool_calls: ToolCallAssembler | None = None) -> AsyncIterator[str]:
         """Yield the answer's content pieces of a streamed chat completion.
 
         Fills `info` with `usage` (may stay None), `finish_reason` and `reasoning` (whether thinking
         text was seen). Raises UpstreamError("stream_interrupted") if the stream ends without
         `[DONE]` or a finish_reason, or sends a `data:` line that is not JSON. `on_open` is called once,
-        right after the status check passes and before any chunk is parsed.
+        right after the status check passes and before any chunk is parsed. With `tool_calls`, the deltas of
+        streamed tool calls go to that assembler; without it they are ignored as before.
         """
         body = {**payload, "stream": True, "stream_options": {"include_usage": True}}
         info.update(usage=None, finish_reason=None, reasoning=False)
@@ -158,6 +162,8 @@ class Upstream:
                         if choice.get("finish_reason"):
                             info["finish_reason"] = choice["finish_reason"]
                             finished = True
+                        if tool_calls is not None and delta.get("tool_calls"):
+                            tool_calls.add(choice.get("index", 0), delta["tool_calls"])
                         if delta.get("content"):
                             yield delta["content"]
         except httpx.TimeoutException as exc:

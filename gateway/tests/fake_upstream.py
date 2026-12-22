@@ -36,6 +36,7 @@ class FakeUpstream:
         self.loading_items: list[dict] = []
         self.requests: list[dict] = []
         self.raw_requests: list[bytes] = []
+        self.turns: list[list[dict]] = []  # scripted streams, one per chat request
         self.actions: list[tuple[str, str]] = []
         self.app = self._build()
 
@@ -96,6 +97,16 @@ class FakeUpstream:
             if self.fail_with:
                 status, message = self.fail_with
                 return JSONResponse({"error": {"message": message}}, status)
+
+            if self.turns:
+                script = self.turns.pop(0)
+
+                async def scripted():
+                    for chunk in script:
+                        yield sse(chunk)
+                    yield "data: [DONE]\n\n"
+
+                return StreamingResponse(scripted(), media_type="text/event-stream")
 
             async def stream():
                 for piece in self.reasoning:
