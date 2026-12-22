@@ -1,0 +1,19 @@
+[Unit]
+Description=Sisyphos doctor: read-only diagnosis, one short process per question
+
+[Socket]
+ListenStream=/run/sisyphos-doctor/doctor.sock
+# The owner of the checkout; the installer fills it in. The group is for the gateway and the panel, later.
+SocketUser=@OWNER@
+SocketGroup=sisyphos-doctor
+SocketMode=0660
+DirectoryMode=0755
+Accept=yes
+MaxConnections=4
+# Only the owner and the group can connect. The default trigger limit would stop the socket for good after a burst.
+TriggerLimitIntervalSec=0
+PollLimitIntervalSec=2s
+PollLimitBurst=20
+
+[Install]
+WantedBy=sockets.target

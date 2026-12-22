@@ -42,6 +42,8 @@ LOGROTATE_FILE=/etc/logrotate.d/sisyphos-edge
 SOCKET=/run/sisyphos-gateway/gateway.sock
 EDGE_URL=https://127.0.0.1:25565/  # a client without a certificate gets HTTP 400 from a live edge
 PAIR_LINK=/usr/local/sbin/sisyphos-pair
+DOCTOR_LINK=/usr/local/bin/sisyphos-doctor
+DOCTOR_UNITS=(sisyphos-doctor.socket sisyphos-doctor@.service sisyphos-doctor-probe.service sisyphos-doctor-probe.timer)
 PROBE_SECONDS=30  # how long a started gateway has to answer on its socket
 PROBE_SLEEP=1
 SRC=""
@@ -271,6 +273,45 @@ as_service() { runuser -u sisyphos -- "$@"; }  # the service user owns the datab
 reconcile_devices() { as_service /usr/bin/python3 -I -c "$RECONCILE_PY" "$1" "$2"; }
 list_devices_of() { as_service /usr/bin/python3 -I -c "$LIST_PY" "$1"; }
 
+doctor_off() {  # the current release has no doctor: nothing of a newer one may stay reachable
+    local name
+    [[ -e $UNIT_DIR/sisyphos-doctor.socket ]] || return 0
+    systemctl disable --now sisyphos-doctor.socket sisyphos-doctor-probe.timer || true
+    for name in "${DOCTOR_UNITS[@]}"; do rm -f "$UNIT_DIR/$name"; done
+    rm -f "$DOCTOR_LINK"
+    systemctl daemon-reload
+    note "This release has no doctor; the installed one is switched off."
+}
+
+doctor_unknown() {  # $1 = the owner: what the doctor could not read, one per line; fails when it does not answer
+    runuser -u "$1" -- "$PREFIX/current/bin/sisyphos-doctor" --json | /usr/bin/python3 -I -c '
+import json, sys
+for item in json.load(sys.stdin)["unknown"]:
+    print("  %s: %s" % (item["check"], item["reason"]))'
+}
+
+# The doctor follows the current release, after an install and after a rollback, from the unit files in that release.
+# It never decides over the gateway: a doctor that does not work is reported and everything else stays.
+doctor_follows() {
+    local units="$PREFIX/current/doctor-units" name owner unknown
+    if [[ ! -d $units ]]; then doctor_off; return 0; fi
+    step "Doctor (read-only diagnosis)"
+    for name in "${DOCTOR_UNITS[@]}"; do install -m 0644 "$units/$name" "$UNIT_DIR/$name" || return 1; done
+    ln -sfn "$PREFIX/current/bin/sisyphos-doctor" "$DOCTOR_LINK" || return 1
+    systemctl daemon-reload || return 1
+    systemctl enable --now sisyphos-doctor-probe.timer || return 1
+    systemctl start sisyphos-doctor-probe.service || say "install-gateway: the container list could not be written"
+    systemctl enable sisyphos-doctor.socket || return 1
+    systemctl restart sisyphos-doctor.socket || return 1
+    owner="$(sed -n 's/^SocketUser=//p' "$units/sisyphos-doctor.socket")"
+    if ! unknown="$(doctor_unknown "$owner")"; then
+        say "install-gateway: the doctor does not answer; look at: journalctl -u 'sisyphos-doctor@*' -n 50 --no-pager"
+        return 1
+    fi
+    note "the doctor answers; try: sisyphos-doctor"
+    if [[ -n $unknown ]]; then say "install-gateway: the doctor could not read:"; say "$unknown"; fi
+}
+
 release_is_good() {  # $1 = release link (releases/<sha>): see the header for how the two rules combine
     if [[ -f $PREFIX/$1/.good ]]; then return 0; fi
     if [[ $2 == true ]] && gateway_answers; then touch "$PREFIX/$1/.good"; return 0; fi
@@ -279,7 +320,7 @@ release_is_good() {  # $1 = release link (releases/<sha>): see the header for ho
 
 switch_release() {  # $1 = sha; the release, PKI and staged configuration are ready
     local sha="$1" name previous running=false switching=false edge_changed=false edge_prev="" edge_ok=true
-    local keep="" older=""
+    local keep="" older="" doctor_ok=true
     previous="$(readlink "$PREFIX/current" 2>/dev/null || true)"
     if [[ -n $previous && $previous != "releases/$sha" ]]; then switching=true; fi
     if gateway_wanted; then running=true; fi
@@ -327,11 +368,14 @@ switch_release() {  # $1 = sha; the release, PKI and staged configuration are re
         note "back; messages written after this upgrade are lost)."
         if [[ -n $keep ]]; then note "That bundle returns to $keep, the last release known to have worked."; fi
     fi
+    doctor_follows || doctor_ok=false
     [[ $edge_ok == true ]] || die "the release is installed, but the edge needs attention (see above)"
+    [[ $doctor_ok == true ]] || die "the release is installed and the gateway is not affected, but the doctor needs attention (see above)"
 }
 
 rollback_release() {
     local release file name running=false answer saved staged reconcile_status edge_changed=false edge_prev="" edge_ok=true
+    local doctor_ok=true
     [[ -f $PREFIX/rollback/release ]] || die "there is no rollback bundle in $PREFIX/rollback; nothing to roll back to"
     release="$(<"$PREFIX/rollback/release")"
     [[ $release =~ ^releases/[0-9a-f]{40}$ && -f $PREFIX/$release/.complete ]] \
@@ -415,7 +459,9 @@ rollback_release() {
     else
         note "The gateway was not running and stays stopped."
     fi
+    doctor_follows || doctor_ok=false
     [[ $edge_ok == true ]] || die "rolled back, but the edge needs attention (see above)"
+    [[ $doctor_ok == true ]] || die "rolled back, but the doctor needs attention (see above)"
 }
 
 main() {
@@ -432,6 +478,7 @@ main() {
     local sha="$1"
     OWNER="$(stat -c %U "$REPO")"
     [[ $OWNER != root ]] || die "$REPO belongs to root; run the developer's checkout"
+    [[ $OWNER =~ ^[a-z_][a-z0-9_-]*$ ]] || die "unexpected user name: $OWNER"  # it goes into a unit file
     exec 9>"$LOCK"
     flock -n 9 || die "another install is running"
 
@@ -454,6 +501,9 @@ main() {
     if ! id sisyphos >/dev/null 2>&1; then
         useradd --system --user-group --home-dir "$STATE" --no-create-home --shell /usr/sbin/nologin sisyphos
     fi
+    if ! id sisyphos-doctor >/dev/null 2>&1; then  # reads the journal and nothing else that is private
+        useradd --system --user-group --home-dir /nonexistent --no-create-home --shell /usr/sbin/nologin sisyphos-doctor
+    fi
     install -d -m 0755 "$ETC" "$ETC/edge" "$PREFIX" "$PREFIX/releases" /run/sisyphos-edge /var/log/sisyphos-edge
     install -d -m 0700 -o sisyphos -g sisyphos "$STATE"
 
@@ -474,6 +524,12 @@ main() {
         printf '%s' "$sample" | "$target/bin/python" -I -m sisyphos_gateway.extract text http://example.invalid/ \
             | "$target/bin/python" -I -c 'import json, sys; assert "text" in json.loads(sys.stdin.read())' \
             || die "extractor smoke test failed"
+        "$target/bin/python" -I -c "import sisyphos_gateway.doctor.serve, sisyphos_gateway.doctor.cli, sisyphos_gateway.doctor.probe"
+        install -d -m 0755 "$target/doctor-units"
+        local name
+        for name in "${DOCTOR_UNITS[@]}"; do
+            sed "s/@OWNER@/$OWNER/" "$SRC/deploy/systemd/$name" > "$target/doctor-units/$name"
+        done
         touch "$target/.complete"
     fi
 
