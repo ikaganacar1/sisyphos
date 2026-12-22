@@ -6,13 +6,6 @@ import pytest
 from sisyphos_gateway.store import DEFAULT_TITLE, SCHEMA_VERSION, Store
 
 
-@pytest.fixture
-def store(tmp_path):
-    value = Store(tmp_path / "db.sqlite")
-    yield value
-    value.close()
-
-
 def test_device_lookup_and_revoke(store):
     store.add_device("pixel", "ab" * 32, "01")
     assert store.device_by_fingerprint("ab" * 32)["name"] == "pixel"

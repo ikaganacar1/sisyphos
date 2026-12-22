@@ -13,6 +13,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from .auth import DeviceAuth
 from .config import Settings
+from .device_tools import DeviceTools
 from .errors import ApiError
 from .events import EventBus
 from .models import ModelCatalog, load_capabilities
@@ -125,7 +126,8 @@ def create_app(settings: Settings, *, upstream_transport=None, search=None, back
                               runs_active=lambda: runs.active_count)
             app.state.ctx = AppState(settings=settings, store=store, bus=bus,
                                      auth=DeviceAuth(store, settings.auth_cache_seconds), upstream=upstream,
-                                     catalog=catalog, runs=runs, monitor=monitor)
+                                     catalog=catalog, runs=runs, monitor=monitor,
+                                     device_tools=DeviceTools())
             runs.recover()
             if background:
                 tasks = [asyncio.create_task(monitor.run()), asyncio.create_task(housekeeping(store, bus))]

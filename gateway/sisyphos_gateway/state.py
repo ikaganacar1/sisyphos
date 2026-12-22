@@ -11,4 +11,5 @@ class AppState:
     catalog: object
     runs: object
     monitor: object
+    device_tools: object
     background: set = field(default_factory=set)  # strong refs for fire-and-forget tasks

@@ -4,6 +4,7 @@ from fastapi.testclient import TestClient
 
 from sisyphos_gateway.api import create_app
 from sisyphos_gateway.config import Settings
+from sisyphos_gateway.store import Store
 from tests.certs import auth_headers, make_cert
 from tests.fake_upstream import FakeUpstream
 
@@ -46,3 +47,10 @@ def device(ctx):
     cert = make_cert("test-phone")
     ctx.store.add_device("test-phone", cert["sha256"], cert["serial"])
     return {"cert": cert, "headers": auth_headers(cert)}
+
+
+@pytest.fixture
+def store(tmp_path):
+    value = Store(tmp_path / "db.sqlite")
+    yield value
+    value.close()
