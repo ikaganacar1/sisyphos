@@ -108,6 +108,7 @@ http {
 
         location /api/v1/ {
             limit_req zone=api burst=40 nodelay;
+            proxy_read_timeout 120s;  # an approved repair answers when it is done
             proxy_pass http://gateway;
             proxy_http_version 1.1;
             proxy_set_header X-Client-Verify $ssl_client_verify;

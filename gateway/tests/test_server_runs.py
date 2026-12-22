@@ -255,7 +255,8 @@ def test_a_deleted_conversation_loses_its_findings(client, ctx, device, fake, do
 
 def test_the_report_alone(client, device, doctor):
     response = client.get("/api/v1/server/health", headers=device["headers"])
-    assert response.status_code == 200 and response.json() == SHOWN
+    alone = {**SHOWN, "findings": [{**finding, "repair": None} for finding in SHOWN["findings"]]}
+    assert response.status_code == 200 and response.json() == alone
     assert client.get("/api/v1/server/health").status_code == 401
 
 

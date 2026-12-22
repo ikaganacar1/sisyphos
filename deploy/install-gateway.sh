@@ -46,6 +46,8 @@ DOCTOR_LINK=/usr/local/bin/sisyphos-doctor
 DOCTOR_UNITS=(sisyphos-doctor.socket sisyphos-doctor@.service sisyphos-doctor-probe.service sisyphos-doctor-probe.timer)
 BACKUP_LINK=/usr/local/sbin/sisyphos-backup
 BACKUP_UNITS=(sisyphos-backup.service sisyphos-backup.timer)
+REPAIR_UNITS=(sisyphos-repair-engine.service sisyphos-repair-speech.service sisyphos-repair-search.service sisyphos-repair-backup.service)
+REPAIR_RULE=/etc/polkit-1/rules.d/50-sisyphos-repair.rules
 BACKUP_DIR=/mnt/2tb_ssd/sisyphos-backup  # on another disk than the system; the unit and the command name it too
 PROBE_SECONDS=30  # how long a started gateway has to answer on its socket
 PROBE_SLEEP=1
@@ -315,6 +317,23 @@ doctor_follows() {
     if [[ -n $unknown ]]; then say "install-gateway: the doctor could not read:"; say "$unknown"; fi
 }
 
+# The repairs the phone may approve: units with a fixed command, and the rule that lets the gateway start exactly these.
+# They follow the current release. The rule goes first when they go and comes last when they come.
+repairs_follow() {
+    local units="$PREFIX/current/repair-units" name
+    if [[ ! -d $units ]]; then
+        [[ -e $REPAIR_RULE ]] || return 0
+        rm -f "$REPAIR_RULE" || return 1
+        for name in "${REPAIR_UNITS[@]}"; do rm -f "$UNIT_DIR/$name"; done
+        systemctl daemon-reload
+        note "This release has no approved repairs; the installed ones are removed."
+        return 0
+    fi
+    for name in "${REPAIR_UNITS[@]}"; do install -m 0644 "$units/$name" "$UNIT_DIR/$name" || return 1; done
+    systemctl daemon-reload || return 1
+    install -m 0644 "$units/${REPAIR_RULE##*/}" "$REPAIR_RULE" || return 1
+}
+
 backup_off() {  # the current release has no backup command; what was backed up stays
     local name
     [[ -e $UNIT_DIR/sisyphos-backup.timer ]] || return 0
@@ -350,7 +369,7 @@ release_is_good() {  # $1 = release link (releases/<sha>): see the header for ho
 
 switch_release() {  # $1 = sha; the release, PKI and staged configuration are ready
     local sha="$1" name previous running=false switching=false edge_changed=false edge_prev="" edge_ok=true
-    local keep="" older="" doctor_ok=true backup_ok=true
+    local keep="" older="" doctor_ok=true backup_ok=true repairs_ok=true
     previous="$(readlink "$PREFIX/current" 2>/dev/null || true)"
     if [[ -n $previous && $previous != "releases/$sha" ]]; then switching=true; fi
     if gateway_wanted; then running=true; fi
@@ -385,6 +404,7 @@ switch_release() {  # $1 = sha; the release, PKI and staged configuration are re
     systemctl daemon-reload
     if [[ $running == true ]]; then systemctl restart sisyphos-gateway; STOPPED=false; fi
     refresh_edge "$edge_prev" "$edge_changed" || edge_ok=false
+    repairs_follow || repairs_ok=false
     backup_follows || backup_ok=false  # before the doctor: it reads the backup's record
     doctor_follows || doctor_ok=false  # before the probe: a dead gateway is when the doctor is needed
     note ""
@@ -403,11 +423,12 @@ switch_release() {  # $1 = sha; the release, PKI and staged configuration are re
     [[ $edge_ok == true ]] || die "the release is installed, but the edge needs attention (see above)"
     [[ $doctor_ok == true ]] || die "the release is installed and the gateway is not affected, but the doctor needs attention (see above)"
     [[ $backup_ok == true ]] || die "the release is installed and the gateway is not affected, but the nightly backup needs attention (see above)"
+    [[ $repairs_ok == true ]] || die "the release is installed and the gateway is not affected, but the approved repairs could not be set up (see above)"
 }
 
 rollback_release() {
     local release file name running=false answer saved staged reconcile_status edge_changed=false edge_prev="" edge_ok=true
-    local doctor_ok=true backup_ok=true
+    local doctor_ok=true backup_ok=true repairs_ok=true
     [[ -f $PREFIX/rollback/release ]] || die "there is no rollback bundle in $PREFIX/rollback; nothing to roll back to"
     release="$(<"$PREFIX/rollback/release")"
     [[ $release =~ ^releases/[0-9a-f]{40}$ && -f $PREFIX/$release/.complete ]] \
@@ -483,6 +504,7 @@ rollback_release() {
     systemctl daemon-reload
     if [[ $running == true ]]; then systemctl restart sisyphos-gateway; STOPPED=false; fi
     refresh_edge "$edge_prev" "$edge_changed" || edge_ok=false
+    repairs_follow || repairs_ok=false
     backup_follows || backup_ok=false  # before the doctor: it reads the backup's record
     doctor_follows || doctor_ok=false  # before the probe: a dead gateway is when the doctor is needed
     note ""
@@ -496,6 +518,7 @@ rollback_release() {
     [[ $edge_ok == true ]] || die "rolled back, but the edge needs attention (see above)"
     [[ $doctor_ok == true ]] || die "rolled back, but the doctor needs attention (see above)"
     [[ $backup_ok == true ]] || die "rolled back, but the nightly backup needs attention (see above)"
+    [[ $repairs_ok == true ]] || die "rolled back, but the approved repairs could not be set up (see above)"
 }
 
 main() {
@@ -574,6 +597,9 @@ main() {
         for name in "${BACKUP_UNITS[@]}"; do
             sed "s|@OWNER_HOME@|$home|" "$SRC/deploy/systemd/$name" > "$target/backup-units/$name"
         done
+        install -d -m 0755 "$target/repair-units"
+        for name in "${REPAIR_UNITS[@]}"; do install -m 0644 "$SRC/deploy/systemd/$name" "$target/repair-units/"; done
+        install -m 0644 "$SRC/deploy/polkit/${REPAIR_RULE##*/}" "$target/repair-units/"
         touch "$target/.complete"
     fi
 

@@ -433,7 +433,7 @@ SHA_NEW = "b" * 40
 GATEWAY_FAKES = r'''
 T="$FAKE_T"; mkdir -p "$T"
 PREFIX="$T/opt"; ETC="$T/etc"; STATE="$T/state"; UNIT_DIR="$T/units"; LOGROTATE_FILE="$T/logrotate/sisyphos-edge"
-PAIR_LINK="$T/pair"; BACKUP_DIR="$T/disk/backup"; BACKUP_LINK="$T/backup-link"; SOCKET="$T/gateway.sock"; SRC="$T/src"; PROBE_SECONDS=1; PROBE_SLEEP=0
+PAIR_LINK="$T/pair"; BACKUP_DIR="$T/disk/backup"; BACKUP_LINK="$T/backup-link"; REPAIR_RULE="$T/polkit/50-sisyphos-repair.rules"; SOCKET="$T/gateway.sock"; SRC="$T/src"; PROBE_SECONDS=1; PROBE_SLEEP=0
 sleep() { :; }
 as_service() { "$@"; }  # the real one is `runuser -u sisyphos --`, which needs root
 [[ -n ${REAL_RECONCILE:-} ]] || { reconcile_devices() { return 0; }; list_devices_of() { echo "(stub)"; }; }

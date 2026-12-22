@@ -28,6 +28,7 @@ import net.sisyphos.app.data.db.append
 import net.sisyphos.app.data.db.markComplete
 import net.sisyphos.app.net.api.ApiException
 import net.sisyphos.app.net.api.HealthDto
+import net.sisyphos.app.net.api.RepairResponse
 import net.sisyphos.app.net.api.MessageStatus
 import net.sisyphos.app.net.api.PostMessageRequest
 import net.sisyphos.app.net.api.PostMessageResponse
@@ -595,6 +596,7 @@ class MonitorRepository(
 ) {
     /** The doctor's report, measured now. */
     suspend fun health(): HealthDto = api.serverHealth()
+    suspend fun repair(finding: String): RepairResponse = api.repair(finding)
 
     /** Reads the snapshot, seeds the open alerts, and returns it for the server screen. */
     suspend fun refresh() = api.monitorSnapshot().also {

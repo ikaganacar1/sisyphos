@@ -90,6 +90,10 @@ class SisyphosApi(
     /** Measured while we wait, about two seconds. */
     suspend fun serverHealth(): HealthDto = get(listOf("server", "health"), HealthDto.serializer())
 
+    /** The owner said yes to the repair of this finding. Answers when it is done and the doctor has looked again. */
+    suspend fun repair(finding: String): RepairResponse =
+        decode(execute(request("POST", listOf("server", "repairs"), json(RepairRequest(finding))), patient), RepairResponse.serializer())
+
     /** What was said in 16 kHz mono 16-bit PCM; empty when nobody spoke. */
     suspend fun transcribe(pcm: ByteArray): String {
         val body = pcm.toRequestBody("application/octet-stream".toMediaTypeOrNull())
@@ -143,6 +147,7 @@ class SisyphosApi(
         is CreateConversationRequest -> ApiJson.encodeToString(CreateConversationRequest.serializer(), value)
         is PatchConversationRequest -> ApiJson.encodeToString(PatchConversationRequest.serializer(), value)
         is PostMessageRequest -> ApiJson.encodeToString(PostMessageRequest.serializer(), value)
+        is RepairRequest -> ApiJson.encodeToString(RepairRequest.serializer(), value)
         is ToolResultRequest -> ApiJson.encodeToString(ToolResultRequest.serializer(), value)
         else -> error("unsupported request type ${value::class}")
     }.toRequestBody(JSON_TYPE)

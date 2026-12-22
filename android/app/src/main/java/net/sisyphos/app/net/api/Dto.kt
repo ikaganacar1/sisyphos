@@ -134,9 +134,20 @@ data class FindingDto(
     val title: String = "",
     val evidence: String = "",
     val advice: String = "",
+    /** What the server can do about it once the owner says yes; null when there is nothing to do from here. */
+    val repair: RepairDto? = null,
 ) {
     val level: FindingLevel get() = FindingLevel.parse(severity)
 }
+
+@Serializable
+data class RepairDto(val title: String = "", val effect: String = "")
+
+@Serializable
+data class RepairRequest(val finding: String)
+
+@Serializable
+data class RepairResponse(val result: String = "", val health: HealthDto = HealthDto())
 
 enum class FindingLevel(val wire: String) {
     CRITICAL("critical"), WARNING("warning"), INFO("info");

@@ -1,0 +1,10 @@
+// The gateway may start the approved repairs (doctor D4) and nothing else: these units have fixed commands and no input.
+polkit.addRule(function(action, subject) {
+    if (subject.user === "sisyphos" &&
+        action.id === "org.freedesktop.systemd1.manage-units" &&
+        action.lookup("verb") === "start" &&
+        ["sisyphos-repair-engine.service", "sisyphos-repair-speech.service", "sisyphos-repair-search.service",
+         "sisyphos-repair-backup.service"].indexOf(action.lookup("unit")) >= 0) {
+        return polkit.Result.YES;
+    }
+});

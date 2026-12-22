@@ -31,6 +31,8 @@ import net.sisyphos.app.net.api.ModelDto
 import net.sisyphos.app.net.api.ModelLoading
 import net.sisyphos.app.net.api.ModelsResponse
 import net.sisyphos.app.net.api.MonitorSnapshot
+import net.sisyphos.app.net.api.RepairDto
+import net.sisyphos.app.net.api.RepairResponse
 import net.sisyphos.app.net.api.RunningModel
 import net.sisyphos.app.net.api.SourceDto
 import net.sisyphos.app.net.api.UnseenDto
@@ -99,6 +101,9 @@ object DebugSeed {
                 "Bağlantıyı kapatıp aç; düzelmezse sunucuyu yeniden başlat."),
             FindingDto("f2", "warning", "plasmashell sürekli işlemci kullanıyor", "Şu an 1 çekirdek, 18 gündür ortalama 0,5.",
                 "Programı kapatıp yeniden aç; masaüstünün parçasıysa oturumu kapatıp aç."),
+            FindingDto("f4", "warning", "Yedek alınamadı", "Yedek diski bağlı değil. Son sağlam yedek 2 gün önce.",
+                "Yedek diskinin bağlı olduğuna bak, sonra yeniden dene.",
+                RepairDto("Şimdi yedek al", "Yeni bir yedek alınır; eskilerden hangilerinin kalacağı her geceki gibi belirlenir.")),
             FindingDto("f3", "info", "Yeniden başlatma bekliyor", "2026-12-09 tarihinden beri.", "Uygun bir zamanda yeniden başlat."),
         ),
         unknown = listOf(UnseenDto("disk sağlığı", "süre yetmedi")),
@@ -109,6 +114,12 @@ object DebugSeed {
     suspend fun health(): HealthDto? = if (!active) null else {
         delay(1_600)
         report.copy(checks = emptyList())
+    }
+
+    /** The sample repair works: the finding is gone afterwards. */
+    suspend fun repair(finding: String): RepairResponse? = if (!active) null else {
+        delay(2_500)
+        RepairResponse("fixed", report.copy(checks = emptyList(), findings = report.findings.filterNot { it.id == finding }))
     }
 
     fun openId(intent: Intent?): String? = intent?.getStringExtra("open")

@@ -22,6 +22,7 @@ from .monitor import Monitor
 from .routes import (conversations, events as event_routes, hello, models as model_routes,
                      monitor as monitor_routes, runs as run_routes, speech as speech_routes,
                      uploads as upload_routes)
+from .repair import Repairs
 from .runs import RunManager
 from .reader import Reader
 from .search import NullSearch, WebSearch
@@ -137,7 +138,7 @@ def create_app(settings: Settings, *, upstream_transport=None, search=None, back
             app.state.ctx = AppState(settings=settings, store=store, bus=bus,
                                      auth=DeviceAuth(store, settings.auth_cache_seconds), upstream=upstream,
                                      catalog=catalog, runs=runs, monitor=monitor,
-                                     device_tools=device_tools)
+                                     device_tools=device_tools, repairs=Repairs())
             runs.recover()
             if background:
                 watch = DoctorWatch(store=store, bus=bus, settings=settings)

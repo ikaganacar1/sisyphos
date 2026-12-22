@@ -93,6 +93,10 @@ Aynı rapor panelin **Sağlık** sayfasındadır. Sayfa açılınca ve "Yenile" 
 
 Doktor kendiliğinden de haber verir: gateway saatte bir raporu okur, ciddi ve bir dakika sonra da süren bulguları (disk arızası, çöken servis, alınamayan yedek gibi) telefona uyarı olarak gönderir. Meşgul süreç gibi rahatsızlıklar yalnız raporda kalır.
 
+### Onarımlar
+
+Çaresi bilinen bir bulgunun yanında telefonun **Sunucu** ekranında "Onar" düğmesi durur; ne yapılacağını söyler ve onay ister. Onaydan sonra gateway doktora yeniden sorar, bulgu duruyorsa onarımı çalıştırır ve sonucu gösterir. Onarımlar girdisiz dört systemd birimidir (`sisyphos-repair-engine`, `-speech`, `-search`, `-backup`); gateway'in kullanıcısı polkit ile yalnız bunları başlatabilir. Hangi bulguya hangi onarımın düştüğü sabit bir tablodur, model karışmaz. Panelde onarım yoktur. Kim, neyi onayladı: `journalctl -u sisyphos-gateway | grep repair`.
+
 ## Ses
 
 ```bash

@@ -13,9 +13,12 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import net.sisyphos.app.data.ActiveAlert
+import kotlinx.coroutines.launch
 import net.sisyphos.app.net.api.ApiException
+import net.sisyphos.app.net.api.FindingDto
 import net.sisyphos.app.net.api.HealthDto
 import net.sisyphos.app.net.api.MonitorSnapshot
+import net.sisyphos.app.net.api.RepairResponse
 import net.sisyphos.app.net.events.ConnectionState
 import net.sisyphos.app.ui.stone.RIDGE_SAMPLES
 
@@ -27,7 +30,21 @@ data class HealthUi(
     val problem: String? = null,
     /** False once an older gateway has said that it has no such thing; the section is then not there. */
     val offered: Boolean = true,
+    /** The finding that is being repaired. */
+    val repairing: String? = null,
+    val outcome: RepairOutcome? = null,
 )
+
+/** How the last repair ended. [title] names the finding; [reason] is the gateway's own sentence when it refused. */
+data class RepairOutcome(val kind: Kind, val title: String, val reason: String? = null) {
+    enum class Kind(val wire: String?) {
+        FIXED("fixed"), STILL("still"), FAILED("failed"), RUNNING("running"), REFUSED(null), UNKNOWN(null);
+
+        companion object {
+            fun parse(wire: String): Kind = entries.firstOrNull { it.wire == wire } ?: UNKNOWN
+        }
+    }
+}
 
 data class ServerUiState(
     /** Null until the first successful read. */
@@ -63,6 +80,7 @@ class ServerViewModel(
     connection: Flow<ConnectionState>,
     private val pollMs: Long = POLL_MS,
     private val fetchHealth: suspend () -> HealthDto = { HealthDto() },
+    private val sendRepair: suspend (finding: String) -> RepairResponse = { RepairResponse() },
 ) : ViewModel() {
     private val health = MutableStateFlow(HealthUi())
     private val snapshot = MutableStateFlow<MonitorSnapshot?>(null)
@@ -94,7 +112,7 @@ class ServerViewModel(
 
     /** Asks the doctor once (about two seconds). A failure keeps the older report, with its own time on it. */
     suspend fun measure() {
-        if (health.value.measuring) return
+        if (health.value.measuring || health.value.repairing != null) return
         health.update { it.copy(measuring = true) }
         try {
             val report = fetchHealth()
@@ -109,6 +127,24 @@ class ServerViewModel(
             }
         } catch (_: Exception) {
             health.update { it.copy(measuring = false, problem = "") }
+        }
+    }
+
+    /** The owner said yes in the dialog. Goes on when the screen is left: the server does not stop halfway either. */
+    fun repair(finding: FindingDto) {
+        if (health.value.repairing != null || health.value.measuring) return
+        health.update { it.copy(repairing = finding.id, outcome = null, problem = null) }
+        viewModelScope.launch {
+            try {
+                val answer = sendRepair(finding.id)
+                health.value = HealthUi(answer.health, outcome = RepairOutcome(RepairOutcome.Kind.parse(answer.result), finding.title))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: ApiException) {
+                health.update { it.copy(repairing = null, outcome = RepairOutcome(RepairOutcome.Kind.REFUSED, finding.title, e.message)) }
+            } catch (_: Exception) {
+                health.update { it.copy(repairing = null, outcome = RepairOutcome(RepairOutcome.Kind.UNKNOWN, finding.title)) }
+            }
         }
     }
 

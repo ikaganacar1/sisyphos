@@ -29,6 +29,10 @@ def _kind(finding_id: str) -> str:
     return finding_id.partition(":")[0]
 
 
+def rests_on(finding_id: str) -> set[str]:
+    return set(RESTS_ON.get(_kind(finding_id), ()))
+
+
 def _mount_of(path: Path) -> str:
     while not path.is_mount():
         path = path.parent
@@ -73,7 +77,7 @@ class DoctorWatch:
         blind = {row["check"] for row in report["unknown"]}
         present = {finding["id"] for finding in report["findings"]}
         for subject in known - present:
-            if blind.isdisjoint(RESTS_ON.get(_kind(subject), ())):
+            if blind.isdisjoint(rests_on(subject)):
                 alert = self._store.resolve_alert(RULE, subject)
                 if alert:
                     self._bus.publish("monitor.resolved", alert_view(alert))

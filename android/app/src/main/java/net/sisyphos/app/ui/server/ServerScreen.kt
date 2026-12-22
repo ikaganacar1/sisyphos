@@ -22,6 +22,10 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material3.Icon
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -62,6 +66,7 @@ import net.sisyphos.app.SharedContent
 import net.sisyphos.app.data.ActiveAlert
 import net.sisyphos.app.debug.DebugSeed
 import net.sisyphos.app.net.api.AlertLevel
+import net.sisyphos.app.net.api.FindingDto
 import net.sisyphos.app.net.api.FindingLevel
 import net.sisyphos.app.net.api.GpuDto
 import net.sisyphos.app.net.api.MonitorSnapshot
@@ -93,6 +98,7 @@ private class ServerVmFactory(private val container: AppContainer) : ViewModelPr
         alerts = container.alertsState.alerts,
         connection = container.connectionState,
         fetchHealth = { DebugSeed.health() ?: container.monitor.health() },
+        sendRepair = { DebugSeed.repair(it) ?: container.monitor.repair(it) },
     ) as T
 }
 
@@ -123,7 +129,7 @@ fun ServerTab(container: AppContainer) {
         }
     }
     val scope = rememberCoroutineScope()
-    ServerContent(ui, now, expiry, onMeasure = { scope.launch { vm.measure() } }, onAsk = { container.shares.offer(SharedContent.ServerQuestion(it)) })
+    ServerContent(ui, now, expiry, onMeasure = { scope.launch { vm.measure() } }, onAsk = { container.shares.offer(SharedContent.ServerQuestion(it)) }, onRepair = vm::repair)
 }
 
 @Composable
@@ -133,6 +139,7 @@ internal fun ServerContent(
     expiry: CertificateExpiry,
     onMeasure: () -> Unit = {},
     onAsk: (String) -> Unit = {},
+    onRepair: (FindingDto) -> Unit = {},
 ) {
     // Without the router no model can answer; the report itself does not need one.
     val ask = onAsk.takeIf { ui.snapshot?.routerOnline != false }
@@ -168,7 +175,7 @@ internal fun ServerContent(
             ui.snapshot?.let { snapshot ->
                 if (snapshot.gpus.isNotEmpty()) item(key = "load") { Load(snapshot.gpus, ui) }
             }
-            if (ui.health.offered) item(key = "health") { Health(ui.health, onMeasure, ask, inset) }
+            if (ui.health.offered) item(key = "health") { Health(ui.health, onMeasure, ask, onRepair.takeIf { ui.connection is ConnectionState.Connected }, inset) }
             ui.snapshot?.let { snapshot ->
                 val memory = snapshot.gpus.filter { it.memUsedMib != null && (it.memTotalMib ?: 0.0) > 0 }
                 if (memory.isNotEmpty()) {
@@ -227,7 +234,11 @@ private fun Load(gpus: List<GpuDto>, ui: ServerUiState) {
 
 /** What the server's own doctor finds, without any model: it is also there when no model can be loaded. */
 @Composable
-private fun Health(health: HealthUi, onMeasure: () -> Unit, onAsk: ((String) -> Unit)?, modifier: Modifier) {
+private fun Health(
+    health: HealthUi, onMeasure: () -> Unit, onAsk: ((String) -> Unit)?, onRepair: ((FindingDto) -> Unit)?, modifier: Modifier,
+) {
+    var asked by remember { mutableStateOf<FindingDto?>(null) }
+    asked?.let { finding -> RepairDialog(finding, onDismiss = { asked = null }) { onRepair?.invoke(finding) } }
     Column(modifier.animateContentSize(Motion.settle())) {
         Row(Modifier.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
             val title = stringResource(R.string.health_section)
@@ -250,13 +261,23 @@ private fun Health(health: HealthUi, onMeasure: () -> Unit, onAsk: ((String) -> 
                 style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.stone.working,
             )
         }
+        health.outcome?.let {
+            Text(
+                it.text(), Modifier.padding(start = 4.dp, bottom = 12.dp).semantics { liveRegion = LiveRegionMode.Polite }, style = MaterialTheme.typography.bodyMedium,
+                color = if (it.kind == RepairOutcome.Kind.FIXED) MaterialTheme.colorScheme.primary else MaterialTheme.stone.working,
+            )
+        }
         val report = health.report
         when {
             report != null -> Group {
                 report.sorted().forEach { finding ->
                     row {
                         val question = stringResource(R.string.health_question, finding.title)
-                        FindingRow(finding, onAsk?.takeIf { finding.level != FindingLevel.INFO }?.let { { it(question) } })
+                        FindingRow(
+                            finding, onAsk?.takeIf { finding.level != FindingLevel.INFO }?.let { { it(question) } },
+                            onRepair = { asked = finding }.takeIf { finding.repair != null && onRepair != null && health.repairing == null && !health.measuring },
+                            repairing = health.repairing == finding.id,
+                        )
                     }
                 }
                 if (report.findings.isEmpty()) row { QuietRow() }
@@ -268,6 +289,34 @@ private fun Health(health: HealthUi, onMeasure: () -> Unit, onAsk: ((String) -> 
             )
         }
     }
+}
+
+@Composable
+private fun RepairOutcome.text(): String = when (kind) {
+    RepairOutcome.Kind.FIXED -> stringResource(R.string.repair_fixed, title)
+    RepairOutcome.Kind.STILL -> stringResource(R.string.repair_still, title)
+    RepairOutcome.Kind.FAILED -> stringResource(R.string.repair_failed, title)
+    RepairOutcome.Kind.RUNNING -> stringResource(R.string.repair_slow)
+    RepairOutcome.Kind.REFUSED -> reason ?: stringResource(R.string.repair_unknown)
+    RepairOutcome.Kind.UNKNOWN -> stringResource(R.string.repair_unknown)
+}
+
+/** What will be done and what it costs, in the server's own words. Nothing happens before "Onar" here. */
+@Composable
+private fun RepairDialog(finding: FindingDto, onDismiss: () -> Unit, onYes: () -> Unit) {
+    val repair = finding.repair ?: return
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(repair.title) },
+        text = { Text(repair.effect) },
+        confirmButton = {
+            TextButton(onClick = {
+                onDismiss()
+                onYes()
+            }) { Text(stringResource(R.string.repair_do)) }
+        },
+        dismissButton = { TextButton(onDismiss) { Text(stringResource(R.string.models_cancel)) } },
+    )
 }
 
 @Composable

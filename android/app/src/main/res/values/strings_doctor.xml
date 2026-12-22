@@ -18,6 +18,13 @@
     <string name="health_checks">Modelin baktıkları: %1$s</string>
     <string name="health_caution">Komut çalıştırmadan önce kontrol edin; bu cevap sunucu kayıtları okunarak yazıldı.</string>
     <string name="health_why">Neden?</string>
+    <string name="repair_do">Onar</string>
+    <string name="repair_running_now">Onarılıyor</string>
+    <string name="repair_fixed">Düzeldi: %1$s</string>
+    <string name="repair_still">Onarım çalıştı, ama sorun sürüyor: %1$s</string>
+    <string name="repair_failed">Onarım tamamlanamadı: %1$s</string>
+    <string name="repair_slow">Onarım sürüyor. Birkaç dakika sonra yeniden ölçün.</string>
+    <string name="repair_unknown">Onarımın sonucu öğrenilemedi. Yeniden ölçün.</string>
     <string name="health_question">“%1$s”: bu neden oluyor ve ne yapmalıyım?</string>
     <string name="health_level_critical">Kritik</string>
     <string name="health_level_warning">Uyarı</string>

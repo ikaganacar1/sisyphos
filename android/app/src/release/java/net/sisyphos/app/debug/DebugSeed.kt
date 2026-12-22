@@ -5,6 +5,7 @@ import kotlinx.coroutines.flow.StateFlow
 import net.sisyphos.app.AppContainer
 import net.sisyphos.app.net.api.HealthDto
 import net.sisyphos.app.net.api.MonitorSnapshot
+import net.sisyphos.app.net.api.RepairResponse
 import net.sisyphos.app.net.events.ConnectionState
 
 /** Release counterpart of the debug-only sample data hook: never reads the intent, never seeds. */
@@ -17,6 +18,9 @@ object DebugSeed {
     fun monitor(): MonitorSnapshot? = null
 
     fun health(): HealthDto? = null
+
+    @Suppress("UNUSED_PARAMETER")
+    fun repair(finding: String): RepairResponse? = null
 
     val hour: Int? = null
 

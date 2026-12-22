@@ -39,9 +39,12 @@ import net.sisyphos.app.net.api.FindingLevel
 import net.sisyphos.app.net.api.HealthDto
 import net.sisyphos.app.net.api.UnseenDto
 import net.sisyphos.app.ui.components.Beside
+import net.sisyphos.app.ui.components.ButtonKind
 import net.sisyphos.app.ui.components.Group
 import net.sisyphos.app.ui.components.StatusDot
+import net.sisyphos.app.ui.components.StoneButton
 import net.sisyphos.app.ui.components.sinks
+import net.sisyphos.app.ui.stone.ClimbingStone
 import net.sisyphos.app.ui.theme.stone
 
 /** `HH:MM` of the server's own clock, or null when there was no report. */
@@ -69,9 +72,10 @@ private fun LevelDot(level: FindingLevel, modifier: Modifier = Modifier) {
     StatusDot(levelColor(level), modifier.semantics { contentDescription = name })
 }
 
-/** One finding in full: what it is, how the doctor knows, what can be done. With [onAsk] the model can be asked about it. */
+/** One finding in full: what it is, how the doctor knows, what can be done. With [onAsk] the model can be asked about it,
+ * with [onRepair] the server can be told to do something about it. */
 @Composable
-internal fun FindingRow(finding: FindingDto, onAsk: (() -> Unit)? = null) {
+internal fun FindingRow(finding: FindingDto, onAsk: (() -> Unit)? = null, onRepair: (() -> Unit)? = null, repairing: Boolean = false) {
     Row(Modifier.padding(start = 16.dp, end = 8.dp, top = 14.dp, bottom = 14.dp), Arrangement.spacedBy(12.dp)) {
         LevelDot(finding.level, Modifier.padding(top = 8.dp))
         Beside(
@@ -84,6 +88,14 @@ internal fun FindingRow(finding: FindingDto, onAsk: (() -> Unit)? = null) {
                 finding.advice, Modifier.padding(top = 4.dp, end = 8.dp), style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            if (repairing) {
+                Row(Modifier.heightIn(min = 48.dp).padding(top = 8.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+                    ClimbingStone(height = 18.dp)
+                    Text(stringResource(R.string.repair_running_now), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.stone.working)
+                }
+            } else if (onRepair != null) {
+                StoneButton(stringResource(R.string.repair_do), onRepair, Modifier.padding(top = 8.dp), ButtonKind.QUIET)
+            }
         }
     }
 }

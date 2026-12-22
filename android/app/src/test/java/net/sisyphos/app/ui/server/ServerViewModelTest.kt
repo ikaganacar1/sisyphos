@@ -16,10 +16,13 @@ import net.sisyphos.app.net.api.AlertLevel
 import net.sisyphos.app.net.api.ApiException
 import net.sisyphos.app.net.api.CardLoad
 import net.sisyphos.app.net.api.EndpointKind
+import net.sisyphos.app.net.api.FindingDto
 import net.sisyphos.app.net.api.GpuDto
 import net.sisyphos.app.net.api.HealthDto
 import net.sisyphos.app.net.api.LoadHistory
 import net.sisyphos.app.net.api.MonitorSnapshot
+import net.sisyphos.app.net.api.RepairDto
+import net.sisyphos.app.net.api.RepairResponse
 import net.sisyphos.app.net.events.ConnectionState
 import net.sisyphos.app.ui.stone.RIDGE_SAMPLES
 import org.junit.After
@@ -206,5 +209,53 @@ class ServerViewModelTest {
         vm.measure()
         assertFalse(vm.state.value.health.offered)
         collector.cancel()
+    }
+
+    private val broken = FindingDto("backup", "warning", "Yedek alınamadı", repair = RepairDto("Şimdi yedek al", "Yeni bir yedek alınır."))
+
+    private fun vm(answer: suspend (String) -> RepairResponse) = ServerViewModel(
+        fetch = { MonitorSnapshot() }, alerts = alerts, connection = connection,
+        fetchHealth = { HealthDto(at = "eski", findings = listOf(broken)) }, sendRepair = answer,
+    )
+
+    @Test
+    fun aRepairShowsItsProgressAndThenTheNewReport() = runTest(dispatcher) {
+        val gate = CompletableDeferred<RepairResponse>()
+        val sent = mutableListOf<String>()
+        val vm = vm { sent += it; gate.await() }
+        backgroundScope.launch { vm.state.collect {} }
+        vm.measure()
+        vm.repair(broken)
+        assertEquals("backup", vm.state.value.health.repairing)
+        vm.repair(broken) // a second tap while the first one runs
+        vm.measure()
+        assertEquals("backup", vm.state.value.health.repairing)
+        gate.complete(RepairResponse("fixed", HealthDto(at = "yeni")))
+        assertEquals(listOf("backup"), sent)
+        val health = vm.state.value.health
+        assertEquals("yeni" to null, health.report?.at to health.repairing)
+        assertEquals(RepairOutcome(RepairOutcome.Kind.FIXED, "Yedek alınamadı"), health.outcome)
+        vm.measure()
+        assertNull(vm.state.value.health.outcome) // it was about the report before
+    }
+
+    @Test
+    fun aRepairThatWasRefusedOrLostKeepsTheReport() = runTest(dispatcher) {
+        var error: Exception = ApiException(409, "repair_not_needed", "Bu sorun artık görünmüyor.")
+        val vm = vm { throw error }
+        backgroundScope.launch { vm.state.collect {} }
+        vm.measure()
+        vm.repair(broken)
+        assertEquals("Bu sorun artık görünmüyor.", vm.state.value.health.outcome?.reason)
+        error = IOException("gone")
+        vm.repair(broken)
+        assertEquals(RepairOutcome.Kind.UNKNOWN, vm.state.value.health.outcome?.kind)
+        assertEquals("eski" to null, vm.state.value.health.report?.at to vm.state.value.health.repairing)
+    }
+
+    @Test
+    fun anUnknownResultIsNotCalledFixed() {
+        assertEquals(RepairOutcome.Kind.STILL, RepairOutcome.Kind.parse("still"))
+        assertEquals(RepairOutcome.Kind.UNKNOWN, RepairOutcome.Kind.parse("something new"))
     }
 }
