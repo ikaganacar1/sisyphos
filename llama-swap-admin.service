@@ -8,6 +8,9 @@ RequiresMountsFor=/mnt/2tb_ssd/gguf_models
 Type=simple
 User=llama-swap-admin
 Group=llama-swap-admin
+# Opens the server doctor's socket for the "Sağlık" page. The installers create the group: without it systemd would not
+# start the panel at all.
+SupplementaryGroups=sisyphos-doctor
 WorkingDirectory=/opt/llama-swap-admin
 # The addresses and names the panel answers to (its Host check). TAILSCALE_IP and TAILNET_NAME are placeholders: put
 # this machine's own values into the installed unit; deploy/install-panel.sh keeps the installed line on every update.

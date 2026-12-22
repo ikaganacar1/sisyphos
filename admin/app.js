@@ -1,7 +1,7 @@
 "use strict";
 
 const $ = (id) => document.getElementById(id);
-const pages = {overview: "Genel bakış", history: "Geçmiş istatistikler", models: "Model kitaplığı", chat: "Sohbet", lab: "Model testi", downloads: "İndirmeler", activity: "Aktivite", router: "Router"};
+const pages = {overview: "Genel bakış", history: "Geçmiş istatistikler", models: "Model kitaplığı", chat: "Sohbet", lab: "Model testi", downloads: "İndirmeler", activity: "Aktivite", router: "Router", health: "Sağlık"};
 const families = {"llama-server": "llama.cpp", vllm: "vLLM", raw: "Özel komut"};
 const stateNames = {ready: "Yüklü", loaded: "Yüklü", running: "Yüklü", sleeping: "Uyuyor", starting: "Yükleniyor", loading: "Yükleniyor", stopping: "Durduruluyor", stopped: "Kapalı", unloaded: "Kapalı", failed: "Hata", unknown: "Bilinmiyor"};
 const loadedStates = new Set(["ready", "loaded", "running", "sleeping"]);

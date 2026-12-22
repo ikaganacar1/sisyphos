@@ -51,7 +51,7 @@ Yoklama gateway'in `/api/v1/hello` adresine sertifika başlığı olmadan istek 
 
 1. `admin/` klasörünü commit'ten dışa aktarır.
 2. Şu anki dosyaları ve servis dosyasını `/var/backups/llama-swap/panel-previous` altına yedekler.
-3. Yeni dosyaları `/opt/llama-swap-admin` içine koyar. `requirements.txt` değiştiyse yeni paket sürümlerini `venv`'e kurar; değişmediyse `venv`'e dokunmaz.
+3. `sisyphos-doctor` grubu yoksa açar (servis dosyası onu ister), yeni dosyaları `/opt/llama-swap-admin` içine koyar. `requirements.txt` değiştiyse yeni paket sürümlerini `venv`'e kurar; değişmediyse `venv`'e dokunmaz.
 4. Paneli yeniden başlatır ve `http://127.0.0.1:11435/api/backend-options` adresini yoklar. Bu adres panelin kendi başına yanıtladığı bir yoldur; llama-swap kapalı olsa da iyi bir güncelleme geri alınmaz. Eski panel o adrese 2xx ile yanıt veriyorsa yenisi de 2xx vermelidir.
 
 Panel yanıt vermezse eski dosyaları, servis dosyasını ve paket sürümlerini geri koyar. `/etc/llama-swap`, panelin veritabanı ve llama-swap'e dokunmaz. Depodaki servis dosyasında gerçek Tailscale değerleri yoktur, yalnızca yer tutucular vardır: kurulu dosyadaki tüm `Environment="LLAMA_ADMIN_..."` satırları (`LLAMA_ADMIN_PANEL_HOSTS`, `LLAMA_ADMIN_LAN_NETWORKS`, `LLAMA_ADMIN_ALLOWED_ORIGINS` ve sizin eklediğiniz diğerleri) güncellemede olduğu gibi korunur; depodaki servis dosyasında olmayan bir satır da silinmez. İlk kurulumdan sonra `/etc/systemd/system/llama-swap-admin.service` içindeki `TAILSCALE_IP` ve `TAILNET_NAME` yer tutucularını bu makinenin değerleriyle değiştirin, ardından `sudo systemctl daemon-reload && sudo systemctl restart llama-swap-admin` çalıştırın.
@@ -82,6 +82,8 @@ sisyphos-doctor sor                               # devam soruları sorulabilen 
 ```
 
 Sorunları sabit kurallar bulur, model yalnızca açıklar. Model üç salt okunur araç çağırabilir (`server.check`, `server.service`, `server.logs`) ve komut yazamaz. Doktor kendi kullanıcısıyla, yazma, dış ağ ve Docker erişimi olmadan çalışır; konteyner listesini 5 dakikada bir root olarak çalışan, girdi almayan küçük bir görev dosyaya yazar. Komutu yalnızca deponun sahibi olan kullanıcı çalıştırabilir.
+
+Aynı rapor panelin **Sağlık** sayfasındadır. Sayfa açılınca ve "Yenile" ile ölçer, arka planda yoklamaz. Panel parolasız olduğu için doktordan yalnız raporu ister; soru sormak ve günlük okumak terminalde kalır. Panelin servis dosyası bu yüzden `sisyphos-doctor` grubunu taşır; grubu kurulum betikleri açar.
 
 `install-gateway.sh` doktoru da kurar ve kurulan sürümle birlikte değiştirir. Doktor çalışmazsa betik bunu yazar, gateway etkilenmez. Doktoru olmayan bir sürüme dönülürse kapatılır. Korumalı alanı kurulu haliyle denemek için: `sudo deploy/check-doctor.sh`.
 

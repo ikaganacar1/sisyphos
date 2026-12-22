@@ -101,6 +101,10 @@ extra_lines() {  # $1 = " NAME NAME " already placed; the other arguments are in
     done
 }
 
+ensure_doctor_group() {  # the unit names it; systemd starts nothing whose group is missing. The gateway's installer adds the user
+    getent group sisyphos-doctor >/dev/null || groupadd --system sisyphos-doctor
+}
+
 save_previous() {  # the files, the unit and the pins being replaced
     local name
     rm -rf "$BACKUP.new"
@@ -184,6 +188,7 @@ update_panel() {  # $1 = exported tree with admin/ and llama-swap-admin.service
     OLD_CODE="$(panel_code)"  # the new panel is judged against this
     step "Keep the current panel in $BACKUP"
     save_previous
+    ensure_doctor_group
     TOUCHED=true
     step "Install the new files"
     install_files "$1/admin"

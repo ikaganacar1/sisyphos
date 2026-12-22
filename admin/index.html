@@ -10,6 +10,7 @@
   <script src="/assets/history.js" defer></script>
   <script src="/assets/markdown-it.min.js" defer></script>
   <script src="/assets/chat.js" defer></script>
+  <script src="/assets/health.js" defer></script>
   <title>Sisyphos AI Server</title>
 </head>
 <body>
@@ -24,6 +25,7 @@
       <a href="#activity"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12h5l3-9 4 18 3-9h5"/></svg>Aktivite</a>
       <a href="#router"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h4m4 0h10M3 18h11m4 0h3M7 4h4v4H7zM14 16h4v4h-4z"/></svg>Router</a>
       <a href="#history"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5v5h5 M3 10a9 9 0 1 1 1 7 M12 7v6l4 2"/></svg>Geçmiş</a>
+      <a href="#health"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l8 3v6c0 5-3.4 7.8-8 9-4.6-1.2-8-4-8-9V6z M8.5 12l2.5 2.5 4.5-5"/></svg>Sağlık</a>
     </nav>
     <div class="masthead-actions">
       <button type="button" id="theme-toggle" class="icon-button" aria-pressed="false" aria-label="Açık temayı aç"><span aria-hidden="true">☀</span></button>
@@ -123,6 +125,27 @@
           <label>Metrik<select id="history-table-metric"></select></label>
           <div id="history-table"></div>
         </details>
+      </section>
+
+      <section id="page-health" class="page" hidden>
+        <div class="page-header">
+          <div><h1>Sağlık</h1><p id="health-time">Sayfa açılınca ölçülür</p></div>
+          <button type="button" id="health-refresh">Yenile</button>
+        </div>
+        <p id="health-error" class="health-error error" role="alert" hidden></p>
+        <div id="health-report" aria-busy="false">
+          <p id="health-verdict" class="health-verdict" role="status">Ölçülüyor, birkaç saniye sürer</p>
+          <ul id="health-findings" class="health-findings" hidden></ul>
+          <section id="health-unknown" hidden aria-labelledby="health-unknown-title">
+            <div class="section-head"><h2 id="health-unknown-title">Bakılamayan yerler</h2></div>
+            <ul id="health-unknown-list" class="health-unknown"></ul>
+          </section>
+          <section id="health-numbers" hidden aria-labelledby="health-numbers-title">
+            <div class="section-head"><h2 id="health-numbers-title">Ölçümler</h2><a href="#overview">Ekran kartları ↗</a></div>
+            <dl id="health-measures" class="health-measures"></dl>
+          </section>
+        </div>
+        <p class="health-ask">Nedenini yerel modele sormak için sunucuda terminalde çalıştır: <code>sisyphos-doctor sor</code></p>
       </section>
 
       <section id="page-models" class="page" hidden>

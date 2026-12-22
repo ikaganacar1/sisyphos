@@ -502,7 +502,9 @@ main() {
         useradd --system --user-group --home-dir "$STATE" --no-create-home --shell /usr/sbin/nologin sisyphos
     fi
     if ! id sisyphos-doctor >/dev/null 2>&1; then  # reads the journal and nothing else that is private
-        useradd --system --user-group --home-dir /nonexistent --no-create-home --shell /usr/sbin/nologin sisyphos-doctor
+        local group=(--user-group)
+        if getent group sisyphos-doctor >/dev/null; then group=(--gid sisyphos-doctor); fi  # the panel's installer made it
+        useradd --system "${group[@]}" --home-dir /nonexistent --no-create-home --shell /usr/sbin/nologin sisyphos-doctor
     fi
     install -d -m 0755 "$ETC" "$ETC/edge" "$PREFIX" "$PREFIX/releases" /run/sisyphos-edge /var/log/sisyphos-edge
     install -d -m 0700 -o sisyphos -g sisyphos "$STATE"

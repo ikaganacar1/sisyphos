@@ -23,6 +23,7 @@ from starlette.background import BackgroundTask
 
 from configuration import FIELDS, OPTIONS, atomic_save, command_view, mutate_config, parse, revision, routing_view
 from downloads import SHARD, Downloads, inspect_repo, search_models
+from health import DoctorUnavailable, Reports
 from loading import Loading
 from history import SCOPES, period
 from telemetry import Telemetry, gpu_reading
@@ -133,11 +134,13 @@ async def lifespan(app):
         app.state.telemetry = Telemetry(STATE_DIR)
         app.state.downloads = Downloads(app.state.telemetry, MODEL_ROOT / "huggingface", STATE_DIR)
         monitor = asyncio.create_task(app.state.telemetry.run(client))
+        app.state.health = Reports()
         app.state.loading = Loading()
         watcher = asyncio.create_task(app.state.loading.run(client))
         try:
             yield
         finally:
+            app.state.health.stop()
             monitor.cancel()
             watcher.cancel()
             await asyncio.gather(watcher, return_exceptions=True)
@@ -254,7 +257,7 @@ def index():
 
 @app.get("/assets/{asset}")
 def assets(asset: str):
-    if asset not in {"style.css", "app.js", "lab.js", "history.js", "chat.js", "markdown-it.min.js"}:
+    if asset not in {"style.css", "app.js", "lab.js", "history.js", "chat.js", "health.js", "markdown-it.min.js"}:
         raise HTTPException(404)
     return FileResponse(HERE / asset)
 
@@ -541,6 +544,15 @@ async def activity(request: Request, model: str = "", page: int = 1):
         parameters["model"] = model
     answer = await router_request(request, "GET", "/api/metrics/activity?" + urlencode(parameters))
     return answer.json()
+
+
+# A POST although it changes nothing: measuring is work, and `mutation` keeps other sites from starting it.
+@app.post("/api/health-report", dependencies=[Depends(mutation)])
+async def health_report(request: Request):
+    try:
+        return await request.app.state.health.get()
+    except DoctorUnavailable as exc:
+        raise HTTPException(503, str(exc)) from exc
 
 
 @app.get("/api/telemetry")

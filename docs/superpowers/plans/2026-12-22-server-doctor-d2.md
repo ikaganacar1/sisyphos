@@ -2,7 +2,7 @@
 
 **Amaç:** `sisyphos-doctor` raporunu panelde göstermek. Tasarım: `docs/superpowers/specs/2026-12-22-server-doctor-design.md` §6.3, §7.
 
-**Yapı:** Tarayıcı → `GET /api/health-report` (panel) → doktorun unix soketi, `{"op": "report"}` → rapor. Panel yeni bir şey ölçmez ve yorumlamaz.
+**Yapı:** Tarayıcı → `POST /api/health-report` (panel) → doktorun unix soketi, `{"op": "report"}` → rapor. Panel yeni bir şey ölçmez ve yorumlamaz.
 
 ## Sınırlar
 
@@ -19,8 +19,16 @@
    - Aynı anda gelen istekler tek ölçümü paylaşır. Biri vazgeçince diğerlerinin ölçümü düşmez.
    - Süre 35 sn, cevap en çok 1 MiB. Her hata Türkçe tek cümledir ve 503 döner.
    - Bakılamayan yerlerin Türkçe adları burada durur; bir test bunları doktorun kendi listesiyle karşılaştırır.
-2. **`GET /api/health-report`** (`admin/app.py`) — başka siteden açılan istek ölçüm başlatamaz (403).
+2. **`POST /api/health-report`** (`admin/app.py`) — ölçüm bir işlemdir, panelin işlem koruması (`mutation`) uygulanır: başka bir site ölçüm başlatamaz. Tarayıcı düz HTTP adreslere `Sec-Fetch-Site` göndermediği için `GET` bunu engelleyemezdi. Her ölçüm erişim günlüğünde bir satır bırakır.
 3. **Erişim** — `llama-swap-admin.service` içine `SupplementaryGroups=sisyphos-doctor`. Grup yoksa systemd paneli hiç başlatmaz; bu yüzden `install.sh` ve `install-panel.sh` grubu önce açar, `install-gateway.sh` hazır grupla da kullanıcı oluşturur. Kurulum sırası önemsiz olur.
 4. **Sayfa** (`index.html`, `health.js`, `style.css`) — durum cümlesi, bulgular (seviye, başlık, kanıt, öneri), bakılamayanlar, ölçümler (açık kalma, işlemci, bellek, diskler). Yenilerken eski rapor ekranda kalır. Metin yalnız `textContent` ile yazılır.
 5. **Testler** — sahte doktor soketiyle: rapor, paylaşılan ölçüm, vazgeçen istemci, soketin olmaması, izin, yarım ve bozuk cevap, süre, başka site, günlüğe yazılmama; kurulumda grup. Sayfa Chromium'da koyu, açık ve dar ekranda denenir.
 6. **Belgeler** — README, spec durumu, bu planın sonuçları. Sunucuya kurulum ayrıca Kağan'ın onayıyla.
+
+## Sonuçlar (2026-12-22)
+
+- Yazıldı ve gerçek doktorla, panelin geçici bir kopyasında denendi. **Sunucuya henüz kurulmadı.**
+- Chromium'da denenen durumlar: sorun yok, yalnız bilgi, uyarı, kritik, bakılamayan yer, ilk ölçümün düşmesi, sonraki ölçümün düşmesi (eski rapor zamanıyla kalır), yavaş doktor, çift tıklama ve sayfadan çıkıp dönme (tek ölçüm), sayfa açık beklerken ölçüm olmaması, bulgu metnindeki HTML'in çalışmaması. Koyu, açık ve 390 px ekran.
+- Kod yedi ayrı yerden bilerek bozuldu, testler yedisini de yakaladı.
+- Yan düzeltmeler: doktorun cümlelerinde ondalıklar virgüllü (`rules.py`, gateway sürümüyle gelir); dar ekranda dokuz menü öğesi 5 + 4 dizilir.
+- Kurulumdan sonra bakılacak tek şey, panelin kendi kullanıcısıyla sokete erişmesidir; geçici kopya depo sahibinin hesabıyla çalıştı.

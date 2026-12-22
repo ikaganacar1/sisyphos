@@ -150,7 +150,7 @@ $ sisyphos-doctor sor                  # konuşma; her soruda yeniden ölçer ve
 
 `sor` önce raporu basar, sonra baktığı yerleri, en sonda cevabı yazar. Panel ya da model yoksa rapor yine basılır.
 
-**Panel (D2):** "Sağlık" sayfası; açılınca ve "Yenile" ile ölçer, arka planda yoklamaz.
+**Panel (D2):** "Sağlık" sayfası; açılınca ve "Yenile" ile ölçer, arka planda yoklamaz. İstek `POST /api/health-report`; aynı anda gelenler tek ölçümü paylaşır. Çubuklar renksizdir: neyin sorun olduğunu yalnız doktorun kuralları söyler.
 
 **Telefon (D3):** sohbette "Sunucu" düğmesi; cevabın üstünde bulgu kartları, altında "Baktıkları"; sunucu uyarısında "Neden?" düğmesi; model yokken "Sunucu" ekranında rapor.
 
@@ -216,3 +216,4 @@ P4b telefon eşleşmesini bekler. D1–D3 ondan bağımsızdır.
 6. Linux PSI — <https://docs.kernel.org/accounting/psi.html>
 7. systemd.socket(5) — <https://www.freedesktop.org/software/systemd/man/254/systemd.socket.html>
 8. NVIDIA Xid kataloğu — <https://docs.nvidia.com/deploy/xid-errors/analyzing-xid-catalog.html>
+- **2026-12-22, D2 yazıldı:** plan ve sonuçlar `docs/superpowers/plans/2026-12-22-server-doctor-d2.md`.

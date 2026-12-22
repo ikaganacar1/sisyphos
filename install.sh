@@ -126,6 +126,8 @@ PY
 if ! getent passwd llama-swap-admin >/dev/null; then
     useradd --system --user-group --home-dir /nonexistent --shell /usr/sbin/nologin llama-swap-admin
 fi
+# The panel's unit names this group; the doctor itself comes later, with the gateway.
+getent group sisyphos-doctor >/dev/null || groupadd --system sisyphos-doctor
 created=1
 install -m 0755 "$stage/llama-swap" /usr/local/bin/llama-swap
 install -d -g llama-swap-admin -m 2770 /etc/llama-swap /etc/llama-swap/backups
@@ -134,7 +136,7 @@ install -d -o ika -g ika -m 0750 /var/lib/llama-swap
 install -d -o llama-swap-admin -g llama-swap-admin -m 0755 /mnt/2tb_ssd/gguf_models/huggingface
 runuser -u ika -g llama-swap-admin -- /usr/local/bin/llama-swap -config /etc/llama-swap/config.yaml -validate
 install -d -m 0755 /opt/llama-swap-admin
-install -m 0644 "$source_dir/admin/"{app.py,loading.py,configuration.py,backend-options.json,telemetry.py,history.py,downloads.py,index.html,app.js,lab.js,history.js,chat.js,markdown-it.min.js,markdown-it.LICENSE,style.css,requirements.txt} /opt/llama-swap-admin/
+install -m 0644 "$source_dir/admin/"{app.py,loading.py,configuration.py,backend-options.json,telemetry.py,history.py,downloads.py,health.py,index.html,app.js,lab.js,history.js,chat.js,health.js,markdown-it.min.js,markdown-it.LICENSE,style.css,requirements.txt} /opt/llama-swap-admin/
 (
     umask 022
     /usr/bin/python3 -m venv /opt/llama-swap-admin/venv

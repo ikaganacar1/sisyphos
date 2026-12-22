@@ -691,6 +691,8 @@ PANEL="$T/opt"; UNIT="$T/llama-swap-admin.service"; BACKUP="$T/backup/panel-prev
 sleep() { :; }
 systemctl() { echo "systemctl $*" >> "$T/calls"; [[ $1 == restart ]] && echo "$(<"$PANEL/app.py")" > "$T/running"; return 0; }
 systemd-analyze() { echo "systemd-analyze $*" >> "$T/calls"; }
+getent() { [[ $1 == group && -f "$T/has-group" ]]; }
+groupadd() { echo "groupadd $*" >> "$T/calls"; }
 curl() {  # the panel answers with 200 when the app it runs has "good" in it, with 500 when it has "answers500"
     local args="$*"
     [[ -f $T/running ]] || { echo 000; return 7; }
@@ -781,6 +783,35 @@ def test_a_new_python_file_that_does_not_parse_is_refused_before_anything_change
 def test_a_panel_update_without_an_installed_panel_points_to_install_sh(tmp_path):
     result, root = panel(tmp_path, 'setup; rm -rf "$PANEL/venv"; update_panel "$T/new"')
     assert result.returncode != 0 and "install.sh" in result.stderr
+
+
+def test_a_panel_update_creates_the_doctors_group_before_the_panel_needs_it(tmp_path):
+    result, root = panel(tmp_path, 'setup; update_panel "$T/new"')
+    assert result.returncode == 0, result.stderr
+    made = calls(root).index("groupadd --system sisyphos-doctor")
+    assert made < calls(root).index("systemctl restart llama-swap-admin")
+
+
+def test_a_panel_update_leaves_an_existing_doctors_group_alone(tmp_path):
+    result, root = panel(tmp_path, 'setup; touch "$T/has-group"; update_panel "$T/new"')
+    assert result.returncode == 0, result.stderr
+    assert not [c for c in calls(root) if c.startswith("groupadd")]
+
+
+def test_the_panel_may_open_the_doctors_socket_and_every_installer_can_come_first():
+    lines = (ROOT / "llama-swap-admin.service").read_text().splitlines()
+    assert [l for l in lines if l.startswith("SupplementaryGroups=")] == ["SupplementaryGroups=sisyphos-doctor"]
+    # systemd starts nothing whose group is missing, and useradd --user-group refuses a group that is there already
+    first = (ROOT / "install.sh").read_text()
+    assert first.index("groupadd --system sisyphos-doctor") < first.index("systemctl start llama-swap.service")
+    gateway = SCRIPT.read_text()
+    assert "if getent group sisyphos-doctor >/dev/null; then group=(--gid sisyphos-doctor); fi" in gateway
+    assert 'useradd --system "${group[@]}" --home-dir /nonexistent' in gateway
+
+
+def test_a_fresh_install_copies_every_file_of_the_panel():
+    listed = re.search(r'"\$source_dir/admin/"\{([^}]*)\}', (ROOT / "install.sh").read_text())[1].split(",")
+    assert sorted(listed) == sorted(p.name for p in (ROOT / "admin").iterdir() if p.is_file() and not p.name.startswith("."))
 
 
 def test_the_panel_installer_has_the_standard_shape_and_never_touches_the_router():
