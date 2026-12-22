@@ -1308,13 +1308,32 @@ def test_rollback_with_an_unreadable_current_database_lists_the_phones_and_asks_
     body = rollback_tree(tmp_path, None, [dev("telefon", "aa"), dev("tablet", "bb", revoked="old")],
                          current_bytes=b"broken" * 200)
     result, root = gateway(tmp_path, body, stdin="yes\nno\n", REAL_RECONCILE="1")
-    assert result.returncode != 0
+    assert result.returncode != 0 and "nothing changed" in result.stderr
     assert "telefon" in result.stdout + result.stderr and "tablet" not in (result.stdout + result.stderr).split("authorize")[0]
-    assert "systemctl restart sisyphos-gateway" not in calls(root)  # left stopped
-    assert "sisyphos-pair revoke" in result.stderr and "systemctl restart sisyphos-gateway" in result.stderr
-    assert devices_of(root / "state" / "gateway.sqlite")["aa"] == ("telefon", None)  # the restore itself is done
+    # Nothing changed: a boot later must not find the restored database, which authorizes a phone that may be revoked.
+    assert (root / "state" / "gateway.sqlite").read_bytes() == b"broken" * 200
+    assert os.readlink(root / "opt" / "current") == f"releases/{SHA_NEW}"
+    assert [p.name for p in (root / "state").iterdir()] == ["gateway.sqlite"]
+    assert not (root / "opt" / "rolled-back").exists()
     sub = tmp_path / "second"
     body = rollback_tree(sub, None, [dev("telefon", "aa")], current_bytes=b"broken" * 200)
     result, root = gateway(sub, body, stdin="yes\nauthorize\n", REAL_RECONCILE="1")
     assert result.returncode == 0, result.stderr
     assert "systemctl restart sisyphos-gateway" in calls(root)
+    assert devices_of(root / "state" / "gateway.sqlite") == {"aa": ("telefon", None)}
+
+
+def test_rollback_without_a_current_database_asks_too(tmp_path):
+    """Nothing to compare with means nothing is known about revocations since the upgrade."""
+    body = rollback_tree(tmp_path, [], [dev("telefon", "aa")]).replace("setup;", 'setup; rm "$STATE/gateway.sqlite";', 1)
+    result, root = gateway(tmp_path, body, stdin="yes\nno\n", REAL_RECONCILE="1")
+    assert result.returncode != 0 and "no current database" in result.stderr and "telefon" in result.stderr
+    assert not (root / "state" / "gateway.sqlite").exists()
+    assert os.readlink(root / "opt" / "current") == f"releases/{SHA_NEW}"
+
+
+def test_a_searxng_install_that_loses_the_lock_leaves_the_winners_staged_settings(tmp_path):
+    body = ('mkdir -p "$DIR"; echo winner > "$DIR/settings.yml.stage"\nexec 8>"$LOCK"; flock -n 8\nrun_main')
+    drive(tmp_path, body)
+    staged = next(tmp_path.rglob("settings.yml.stage"), None)
+    assert staged is not None and staged.read_text() == "winner\n"

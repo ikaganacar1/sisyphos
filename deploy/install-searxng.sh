@@ -173,10 +173,10 @@ require_root() { [[ $EUID -eq 0 ]] || die "run it with sudo"; }
 
 main() {
     require_root
-    set_traps
     [[ $# -eq 0 ]] || die "usage: sudo deploy/install-searxng.sh"
     exec 9>"$LOCK"
     flock -n 9 || die "another install is running"
+    set_traps  # only now: the loser of the lock must not clean up the winner's staged settings
     local secret="" want current running replaced=false
 
     step "Settings in $DIR"

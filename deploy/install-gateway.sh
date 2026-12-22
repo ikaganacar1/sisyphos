@@ -331,7 +331,7 @@ switch_release() {  # $1 = sha; the release, PKI and staged configuration are re
 }
 
 rollback_release() {
-    local release file name running=false answer saved work reconcile_status hold=false edge_changed=false edge_prev="" edge_ok=true
+    local release file name running=false answer saved staged reconcile_status edge_changed=false edge_prev="" edge_ok=true
     [[ -f $PREFIX/rollback/release ]] || die "there is no rollback bundle in $PREFIX/rollback; nothing to roll back to"
     release="$(<"$PREFIX/rollback/release")"
     [[ $release =~ ^releases/[0-9a-f]{40}$ && -f $PREFIX/$release/.complete ]] \
@@ -352,37 +352,44 @@ rollback_release() {
     if gateway_wanted; then running=true; fi
     if [[ $running == true ]]; then STOPPED=true; systemctl stop sisyphos-gateway; fi
     if [[ $(<"$PREFIX/rollback/database") == present ]]; then
+        # The snapshot predates the upgrade: a phone revoked since then would be authorized again. So the restored
+        # database is prepared beside the live one, takes over its device state there, and only then replaces it. If
+        # that fails and the owner does not accept the old device list, nothing has changed: no half-restored
+        # database is left for the next boot to start with.
+        staged="$STATE/.rollback-restored.sqlite"
+        rm -f "$staged" "$staged-journal"
+        cp -p "$PREFIX/rollback/gateway.sqlite" "$staged"
+        if [[ -e $PREFIX/rollback/gateway.sqlite-journal ]]; then
+            cp -p "$PREFIX/rollback/gateway.sqlite-journal" "$staged-journal"
+        fi
+        reconcile_status=0
+        if [[ -e $STATE/gateway.sqlite ]]; then
+            reconcile_devices "$STATE/gateway.sqlite" "$staged" || reconcile_status=$?
+        else
+            say "install-gateway: there is no current database in $STATE."
+            reconcile_status=missing
+        fi
+        if [[ $reconcile_status != 0 ]]; then
+            say "install-gateway: THE DEVICE STATE OF THE CURRENT DATABASE COULD NOT BE CARRIED OVER ($reconcile_status)."
+            say "  Phones revoked since the upgrade may be authorized again. The restored database authorizes:"
+            list_devices_of "$staged" >&2 || say "  (it cannot be read either)"
+            printf 'Type "authorize" to go on with exactly these phones, anything else changes nothing: ' || true
+            read -r answer || answer=""
+            if [[ $answer != authorize ]]; then
+                rm -f "$staged" "$staged-journal"
+                die "not authorized; nothing changed (the current release and its database stay)"
+            fi
+        fi
         # Outside the bundle, so that the next upgrade (which replaces the bundle) cannot delete it; never reused.
         saved="$PREFIX/rolled-back/$(date -u +%Y%m%dT%H%M%SZ)"
         install -d -m 0700 "$PREFIX/rolled-back"
         mkdir -m 0700 "$saved" || die "$saved exists already; not overwriting it"
-        # A working copy of the current database, readable by the service user, for the device reconcile below.
-        work="$STATE/.rollback-current.sqlite"
-        rm -f "$work" "$work-journal"
-        if [[ -e $STATE/gateway.sqlite ]]; then cp -p "$STATE/gateway.sqlite" "$work"; fi
-        if [[ -e $STATE/gateway.sqlite-journal ]]; then cp -p "$STATE/gateway.sqlite-journal" "$work-journal"; fi
         for name in gateway.sqlite gateway.sqlite-journal; do
-            if [[ -e $STATE/$name ]]; then mv -f "$STATE/$name" "$saved/$name"; fi
-            if [[ -e $PREFIX/rollback/$name ]]; then put "$PREFIX/rollback/$name" "$STATE/$name"; fi
+            if [[ -e $STATE/$name ]]; then cp -p "$STATE/$name" "$saved/$name"; fi
         done
-        # The snapshot predates the upgrade: a phone revoked since then would be authorized again. Carry the device
-        # state of the database being replaced into the restored one, before the gateway can start.
-        if [[ -e $work ]]; then
-            reconcile_status=0
-            reconcile_devices "$work" "$STATE/gateway.sqlite" || reconcile_status=$?
-            rm -f "$work" "$work-journal"
-            if [[ $reconcile_status -ne 0 ]]; then
-                say "install-gateway: THE DEVICE STATE OF THE CURRENT DATABASE COULD NOT BE CARRIED OVER (exit $reconcile_status)."
-                say "  Phones revoked since the upgrade may be authorized again. The restored database authorizes:"
-                list_devices_of "$STATE/gateway.sqlite" >&2 || say "  (it cannot be read either)"
-                printf 'Type "authorize" to start the gateway with exactly these phones, anything else leaves it stopped: ' || true
-                read -r answer || answer=""
-                if [[ $answer != authorize ]]; then
-                    hold=true
-                    STOPPED=false  # cleanup must not start it
-                fi
-            fi
-        fi
+        rm -f "$STATE/gateway.sqlite-journal"  # it belongs to the database that is replaced now
+        if [[ -e $staged-journal ]]; then mv -f "$staged-journal" "$STATE/gateway.sqlite-journal"; fi
+        mv -f "$staged" "$STATE/gateway.sqlite"
     else
         note "The bundle has no database (there was none): the current one is left as it is."
     fi
@@ -398,16 +405,11 @@ rollback_release() {
     ln -sfn "$release" "$PREFIX/current.new"
     mv -T "$PREFIX/current.new" "$PREFIX/current"
     systemctl daemon-reload
-    if [[ $running == true && $hold == false ]]; then systemctl restart sisyphos-gateway; STOPPED=false; fi
+    if [[ $running == true ]]; then systemctl restart sisyphos-gateway; STOPPED=false; fi
     refresh_edge "$edge_prev" "$edge_changed" || edge_ok=false
     note ""
     note "Rolled back to $release."
-    if [[ $hold == true ]]; then
-        say "install-gateway: the gateway is LEFT STOPPED. Files, release and database are restored. To go on:"
-        say "  sudo sisyphos-pair list; sudo sisyphos-pair revoke <name>   (revoke every phone you know was revoked before)"
-        say "  then sudo systemctl restart sisyphos-gateway   (the current database is kept in $saved)"
-        exit 1
-    elif [[ $running == true ]]; then
+    if [[ $running == true ]]; then
         probe_or_die
         touch "$PREFIX/$release/.good"
     else

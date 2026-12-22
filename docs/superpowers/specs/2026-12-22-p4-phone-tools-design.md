@@ -176,6 +176,8 @@ Bu bölüm yukarıdakilerle çelişirse bu bölüm geçerlidir.
 
 **11.1 Kalıcı kirlenme (KRİTİK).** Kirlenme yalnız run'a değil **mesaja** yazılır (`messages.tainted`). Kirlenmiş bir mesaj bağlama girerse yeni run da kirlenir. Kirlenmiş run'ın cevabı işareti miras alır. Kaynaklar: web kaynakları, ekler (görsel ve dosya adları dahil), başka bir uygulamadan paylaşılan ya da yapıştırılan kullanıcı metni (telefon mesajı `external: true` ile gönderir), dışarıdan metin döndüren her araç sonucu (`notifications.recent`, `sms.recent`, `files.*`, `contacts.search`, `calendar.list_events` açıklamaları). Android geçmişi kendi başına doğrulayamadığı durumda `ask` uygular.
 
+**P4b kapısı (yapıştırma):** Telefon panodan yapıştırmayı her uzunlukta, tek seferde eklenen 40 ve daha uzun metni ise kaynağından bağımsız olarak dış metin sayar. Bazı klavyelerin pano önerisiyle eklenen 40 karakterden kısa metin bu ikisine de takılmayabilir. P4a'nın iki salt okunur aracı için kabul edildi; hassas ya da durum değiştiren bir araç eklenmeden önce bu araçlar yapıştırma algılamasından bağımsız olarak onay istemelidir.
+
 **11.2 Politika önceliği (KRİTİK).** `forced_ask` yalnız `auto → ask` yükseltmesi yapar, `deny`'ı hiçbir zaman açmaz. Karar tablosu, yukarıdan aşağı ilk eşleşen:
 
 | Koşul | Karar |
