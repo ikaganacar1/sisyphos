@@ -217,7 +217,7 @@ def assets(asset: str):
     return FileResponse(HERE / asset)
 
 
-def describe(text):
+def describe(text, tuned=()):
     _, config = parse(text)
     return {
         "revision": revision(text),
@@ -229,15 +229,15 @@ def describe(text):
                    for key, fields in FIELDS.items()},
         "routing": routing_view(config),
         "models": [{"name": name, "embeddings": (entry.get("capabilities") or {}).get("embeddings", False),
-                    **command_view(entry)}
+                    "tuned": name in tuned, **command_view(entry)}
                    for name, entry in config["models"].items()],
     }
 
 
 @app.get("/api/config")
-def get_config():
+def get_config(request: Request):
     try:
-        return describe(CONFIG.read_text())
+        return describe(CONFIG.read_text(), tuned_models(request.app.state.telemetry))
     except (OSError, YAMLError, ValueError) as exc:
         raise HTTPException(503, str(exc)) from exc
 
@@ -251,7 +251,7 @@ class Change(BaseModel):
 RELOAD_WAIT = 10.0
 
 
-def apply_change(change):
+def apply_change(change, store):
     """Write the change under the config lock. Returns the new view and whether the file changed."""
     try:
         with (CONFIG.parent / ".admin.lock").open("a") as lock:
@@ -262,10 +262,11 @@ def apply_change(change):
             new = (change.payload["text"] if change.action == "raw" else
                    mutate_config(old, change.action, change.payload))
             # Render before writing: a file the panel cannot show must never be saved.
-            view = describe(new)
+            describe(new)
             if new != old:
                 atomic_save(CONFIG, old, new)
-            return view, new != old
+                follow_tuning(store, change)
+            return describe(new, tuned_models(store)), new != old
     except (YAMLError, ValueError, TypeError, KeyError) as exc:
         raise HTTPException(422, str(exc)) from exc
     except (OSError, subprocess.TimeoutExpired) as exc:
@@ -305,7 +306,7 @@ async def save_config(request: Request, change: Change):
     client = request.app.state.events
     watch = await watch_reload(client)
     try:
-        view, changed = await asyncio.to_thread(apply_change, change)
+        view, changed = await asyncio.to_thread(apply_change, change, request.app.state.telemetry)
         reloaded = await reload_visible(client, watch) if changed and watch else None
     finally:
         if watch:
@@ -626,6 +627,22 @@ def tuning_enabled(store):
         return db.execute("SELECT 1 FROM tuning LIMIT 1").fetchone() is not None
 
 
+def tuned_models(store):
+    with closing(store.connect()) as db:
+        return {row[0] for row in db.execute("SELECT model FROM tuning")}
+
+
+def follow_tuning(store, change):
+    """Live tuning is keyed by model name: move it on a rename, drop it on a delete."""
+    old, name = change.payload.get("old"), change.payload.get("name")
+    with closing(store.connect()) as db, db:
+        if change.action == "delete" and old:
+            db.execute("DELETE FROM tuning WHERE model = ?", (old,))
+        elif change.action in {"model", "model_yaml"} and old and name and name != old:
+            db.execute("DELETE FROM tuning WHERE model = ?", (name,))
+            db.execute("UPDATE tuning SET model = ? WHERE model = ?", (name, old))
+
+
 def tuning_for(store, name):
     with closing(store.connect()) as db:
         row = db.execute("SELECT payload FROM tuning WHERE model = ?", (name,)).fetchone()
@@ -817,13 +834,6 @@ async def legacy_api(request: Request, path: str):
             except (ValueError, UnicodeError):
                 data = None
             if isinstance(data, dict) and isinstance(model := data.get("model"), str):
-                values = await asyncio.to_thread(tuning_for, store, model) if tune else {}
-                if values:
-                    data.update(values)
-                    if "max_tokens" in values:
-                        data.pop("max_completion_tokens", None)
-                        if path in {"completion", "infill"}:
-                            data["n_predict"] = data.pop("max_tokens")
                 pool = pools.get(model)
                 if pool is not None:
                     target = next(pool.targets)
@@ -832,7 +842,15 @@ async def legacy_api(request: Request, path: str):
                     request.state.pool_slot = slot
                     if await request.is_disconnected():
                         return Response(status_code=499)
-                    data["model"] = target
+                    data["model"] = model = target
+                # Tuning belongs to a model, so a selector request gets the one of the model it picked.
+                values = await asyncio.to_thread(tuning_for, store, model) if tune else {}
+                if values:
+                    data.update(values)
+                    if "max_tokens" in values:
+                        data.pop("max_completion_tokens", None)
+                        if path in {"completion", "infill"}:
+                            data["n_predict"] = data.pop("max_tokens")
                 if values or pool is not None:
                     body = json.dumps(data).encode()
     outgoing = client.build_request(request.method, destination, headers=headers, content=body)

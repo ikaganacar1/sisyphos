@@ -431,6 +431,11 @@ function renderLibrary() {
       const heading = node("div", null, "model-title");
       const state = stateOf(model.name);
       heading.append(node("h3", model.name), badge(state));
+      if (model.tuned) {
+        const tuned = node("span", "Canlı ayar", "state");
+        tuned.title = "Bu modelin istekleri, istemcinin gönderdiği değerlerin üzerine canlı ayarlarla çalışır.";
+        heading.append(tuned);
+      }
       const location = node("p", model.path || model.cmd);
       location.title = model.path || model.cmd;
       text.append(heading, location);
@@ -1048,6 +1053,8 @@ async function setTuning(values) {
   try {
     if (!values || Array.isArray(values) || typeof values !== "object") throw new Error("JSON bir nesne olmalı.");
     const result = await api("tuning", "PUT", {model: selection.model.name, values});
+    selection.model.tuned = Object.keys(result).length > 0;
+    renderLibrary();
     renderTuning(result);
     tell("Yeni isteklere uygulanacak.");
   } catch (error) { $("drawer-error").textContent = error.message; }
