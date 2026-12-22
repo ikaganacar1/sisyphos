@@ -10,6 +10,8 @@ from dataclasses import dataclass
 
 MAX_CALLS = 16  # per turn; more is a degenerate stream, the rest is dropped
 MAX_ARGUMENT_CHARS = 16_384
+MAX_NAME_CHARS = 64
+MAX_ID_CHARS = 128
 
 
 @dataclass(frozen=True)
@@ -18,7 +20,7 @@ class ToolCall:
     name: str  # the function name the model used, e.g. "device_status"
     raw_arguments: str
     arguments: dict | None  # None when the call is broken
-    error: str | None = None  # truncated | missing_name | too_long | invalid_json | not_an_object
+    error: str | None = None  # truncated | missing_name | invalid_name | too_long | invalid_json | not_an_object
 
 
 class ToolCallAssembler:
@@ -39,15 +41,20 @@ class ToolCallAssembler:
             if part is None:
                 if len(self._parts) >= MAX_CALLS:
                     continue
-                part = self._parts[key] = {"id": "", "name": "", "arguments": ""}
+                part = self._parts[key] = {"id": "", "name": "", "arguments": "", "overflow": False}
             call_id = delta.get("id")
             if isinstance(call_id, str) and call_id and not part["id"]:
-                part["id"] = call_id
+                if len(call_id) > MAX_ID_CHARS:
+                    part["overflow"] = True  # a degenerate id: the call fails and the id is not kept
+                else:
+                    part["id"] = call_id
             function = delta.get("function")
             if not isinstance(function, dict):
                 continue
-            if isinstance(function.get("name"), str):
+            if isinstance(function.get("name"), str) and not part["overflow"]:
                 part["name"] += function["name"]
+                if len(part["name"]) > MAX_NAME_CHARS:  # stops growing: the call fails
+                    part["name"], part["overflow"] = part["name"][:MAX_NAME_CHARS], True
             if isinstance(function.get("arguments"), str) and len(part["arguments"]) <= MAX_ARGUMENT_CHARS:
                 part["arguments"] += function["arguments"]
 
@@ -65,6 +72,8 @@ def _judge(part: dict, index: int, finish_reason: str | None) -> ToolCall:
 
     if finish_reason == "length":
         return broken("truncated")  # the token limit cut the turn: no call of it may run
+    if part["overflow"]:
+        return broken("invalid_name")
     if not name:
         return broken("missing_name")
     if len(raw) > MAX_ARGUMENT_CHARS:
