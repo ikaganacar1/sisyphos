@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.io.IOException
 import kotlinx.serialization.SerializationException
+import kotlinx.serialization.json.JsonArray
 import net.sisyphos.app.net.api.ApiException
 import net.sisyphos.app.net.api.Endpoint
 import net.sisyphos.app.net.api.EndpointKind
@@ -57,6 +58,8 @@ class EventsClient(
     private val beforeConnect: suspend () -> Unit = {},
     /** True when the stored device certificate has expired: every handshake would fail, only re-pairing helps. */
     private val certificateExpired: () -> Boolean = { false },
+    /** The tools this phone offers, announced in `hello.tools` (plan P4a T3). Empty: the P3 frame. */
+    private val tools: suspend () -> JsonArray = { JsonArray(emptyList()) },
 ) {
     private val _expired = MutableStateFlow(false)
 
@@ -74,6 +77,14 @@ class EventsClient(
 
     @Volatile
     private var lastSeen: Long? = null
+
+    @Volatile
+    private var sessionSignals: Channel<Signal>? = null
+
+    /** The offered tools changed (plan P4a T3): close the socket so the next hello announces them. */
+    fun refreshHello() {
+        sessionSignals?.trySend(Signal.Restart)
+    }
 
     /** Starts the connection loop; does nothing when it already runs or the device must pair again. */
     @Synchronized
@@ -188,8 +199,9 @@ class EventsClient(
     private suspend fun session(endpoint: Endpoint, socket: WebSocket, signals: Channel<Signal>, seq: Long): Outcome {
         val connectedAt = clock()
         lastSeen = connectedAt
+        sessionSignals = signals
         selector.markSuccess(endpoint.kind)
-        socket.send(helloFrame(seq))
+        socket.send(helloFrame(seq, tools()))
         set(ConnectionState.Connected(endpoint.kind))
         try {
             sink.onConnected()
@@ -206,10 +218,15 @@ class EventsClient(
                     is Signal.Closed -> return closeOutcome(signal.code)
                     is Signal.Failure -> return Outcome.Retry
                     Signal.Opened -> Unit
+                    Signal.Restart -> {
+                        socket.close(1000, "hello")
+                        return Outcome.Now
+                    }
                 }
             }
             return Outcome.Retry
         } finally {
+            if (sessionSignals === signals) sessionSignals = null
             lastSeen = clock()
             if (clock() - connectedAt >= stableAfterMs) backoff.reset()
         }
@@ -234,8 +251,7 @@ class EventsClient(
             when (event) {
                 is ServerEvent.SyncReset -> sink.reset(event.data.latestSeq)
                 is ServerEvent.Unknown -> {
-                    // `tool.proposal` is reserved for P4 (A17); every unknown type is skipped but still
-                    // advances last_seq through the sink.
+                    // Every unknown type is skipped but still advances last_seq through the sink.
                     log("events: ignoring ${event.type}")
                     sink.apply(envelope, event)
                 }
@@ -254,14 +270,17 @@ class EventsClient(
         .url(endpoint.url.newBuilder().addPathSegment("api").addPathSegment("v1").addPathSegment("events").build())
         .build()
 
-    private fun helloFrame(lastSeq: Long): String =
-        """{"type":"hello","data":{"last_seq":$lastSeq,"app_version":${quote(appVersion)}}}"""
+    private fun helloFrame(lastSeq: Long, tools: JsonArray): String {
+        val offered = if (tools.isEmpty()) "" else ""","tools":$tools"""
+        return """{"type":"hello","data":{"last_seq":$lastSeq,"app_version":${quote(appVersion)}$offered}}"""
+    }
 
     private fun quote(value: String): String =
         "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
 
     private sealed interface Signal {
         data object Opened : Signal
+        data object Restart : Signal
         data class Message(val text: String) : Signal
         data class Closing(val code: Int, val reason: String) : Signal
         data class Closed(val code: Int) : Signal

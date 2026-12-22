@@ -24,7 +24,8 @@ import okhttp3.Response
  * suspend (the app waits there for the stored endpoints to be loaded). Response bodies are read on
  * [Dispatchers.IO], whatever dispatcher the caller resumes on (often Main, via a view model).
  */
-class SisyphosApi(private val client: Call.Factory, private val base: suspend () -> HttpUrl) {
+class SisyphosApi(private val client: Call.Factory, private val base: suspend () -> HttpUrl) :
+    ToolResultApi {
 
     suspend fun hello(): Hello = get(listOf("hello"), Hello.serializer())
 
@@ -56,7 +57,10 @@ class SisyphosApi(private val client: Call.Factory, private val base: suspend ()
             PostMessageResponse.serializer(),
         )
 
-    suspend fun run(id: String): RunDto = get(listOf("runs", id), RunDto.serializer())
+    override suspend fun run(id: String): RunDto = get(listOf("runs", id), RunDto.serializer())
+
+    override suspend fun postToolResult(runId: String, request: ToolResultRequest): ToolResultResponse =
+        send("POST", listOf("runs", runId, "tool-results"), json(request), ToolResultResponse.serializer())
 
     suspend fun cancelRun(id: String) {
         execute(request("POST", listOf("runs", id, "cancel"), EMPTY_JSON)).closeOnIo()
@@ -111,6 +115,7 @@ class SisyphosApi(private val client: Call.Factory, private val base: suspend ()
         is CreateConversationRequest -> ApiJson.encodeToString(CreateConversationRequest.serializer(), value)
         is PatchConversationRequest -> ApiJson.encodeToString(PatchConversationRequest.serializer(), value)
         is PostMessageRequest -> ApiJson.encodeToString(PostMessageRequest.serializer(), value)
+        is ToolResultRequest -> ApiJson.encodeToString(ToolResultRequest.serializer(), value)
         else -> error("unsupported request type ${value::class}")
     }.toRequestBody(JSON_TYPE)
 

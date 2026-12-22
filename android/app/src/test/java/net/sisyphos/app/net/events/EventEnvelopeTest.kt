@@ -109,4 +109,46 @@ class EventEnvelopeTest {
         val event = decode("conversation.updated", """{"conversation_id":"C1","new_thing":[1]}""")
         assertTrue(event is ServerEvent.ConversationUpdated)
     }
+
+    @Test
+    fun decodesAToolProposal() {
+        val event = decode(
+            "tool.proposal",
+            """{"proposal_id":"P1","run_id":"R1","conversation_id":"C1","assistant_message_id":"A1",
+            "tool":"device.status","args":{},"risk":"low","reason":"x","expires_at":"2026-12-22T10:00:30.000Z",
+            "forced_ask":true}""",
+        ) as ServerEvent.ToolProposal
+        with(event.data) {
+            assertEquals("P1", proposalId)
+            assertEquals("R1", runId)
+            assertEquals("C1", conversationId)
+            assertEquals("A1", assistantMessageId)
+            assertEquals("device.status", tool)
+            assertTrue(args.isEmpty())
+            assertEquals("low", risk)
+            assertEquals("x", reason)
+            assertEquals("2026-12-22T10:00:30.000Z", expiresAt)
+            assertTrue(forcedAsk)
+        }
+    }
+
+    @Test
+    fun decodesAToolResolved() {
+        val event = decode("tool.resolved", """{"proposal_id":"P1","run_id":"R1","status":"cancelled"}""")
+        event as ServerEvent.ToolResolved
+        assertEquals("P1", event.data.proposalId)
+        assertEquals("R1", event.data.runId)
+        assertEquals("cancelled", event.data.status)
+    }
+
+    @Test
+    fun aProposalWithNonObjectArgsIsUnknown() {
+        val event = decode("tool.proposal", """{"proposal_id":"P1","run_id":"R1","tool":"device.status","args":[1]}""")
+        assertEquals(ServerEvent.Unknown("tool.proposal"), event)
+    }
+
+    @Test
+    fun anOtherToolTypeStaysUnknown() {
+        assertEquals(ServerEvent.Unknown("tool.other"), decode("tool.other", "{}"))
+    }
 }

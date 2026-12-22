@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import net.sisyphos.app.net.api.Endpoint
@@ -101,7 +102,8 @@ class EventsClientTest {
         backoff: Backoff = Backoff(baseMs = 20, maxMs = 40),
         selector: EndpointSelector = selectorFor(server),
         latest: suspend (Endpoint) -> Long = { 0 },
-    ) = EventsClient(http, selector, sink, latest, "0.1.0", scope, backoff)
+        tools: suspend () -> JsonArray = { JsonArray(emptyList()) },
+    ) = EventsClient(http, selector, sink, latest, "0.1.0", scope, backoff, tools = tools)
 
     private fun <T> eventually(timeoutMs: Long = 5000, block: () -> T?): T = runBlocking {
         withTimeout(timeoutMs) {
@@ -120,7 +122,7 @@ class EventsClientTest {
         val script = Script { ws, _ ->
             ws.send(envelope(8, "conversation.updated", """{"conversation_id":"c"}"""))
             ws.send(delta(9, 0, "Merhaba"))
-            ws.send(envelope(10, "tool.proposal"))
+            ws.send(envelope(10, "tool.proposal")) // an undecodable tool.proposal is skipped but counted
             ws.send(delta(11, 7, " dünya"))
         }
         server.enqueue(MockResponse().withWebSocketUpgrade(script))
@@ -357,5 +359,50 @@ class EventsClientTest {
         assertEquals(ConnectionState.NeedsPairing, client.state.value)
         client.acknowledgePairing()
         assertEquals(ConnectionState.Offline(null), client.state.value)
+    }
+
+    @Test
+    fun helloWithoutToolsIsTheP3Frame() {
+        val server = server()
+        val script = Script { _, _ -> }
+        server.enqueue(MockResponse().withWebSocketUpgrade(script))
+        client(server, FakeSink(last = 0)).start()
+        assertEquals(
+            """{"type":"hello","data":{"last_seq":0,"app_version":"0.1.0"}}""",
+            script.hellos.poll(5, TimeUnit.SECONDS),
+        )
+    }
+
+    @Test
+    fun helloCarriesTheOfferedTools() {
+        val server = server()
+        val script = Script { _, _ -> }
+        server.enqueue(MockResponse().withWebSocketUpgrade(script))
+        val offer = Json.parseToJsonElement("""[{"name":"device.status","version":1,"decision":"auto"}]""")
+            as JsonArray
+        client(server, FakeSink(last = 0), tools = { offer }).start()
+        val hello = Json.parseToJsonElement(script.hellos.poll(5, TimeUnit.SECONDS)!!).jsonObject
+        assertEquals(offer, hello["data"]!!.jsonObject["tools"])
+    }
+
+    @Test
+    fun refreshHelloReconnectsWithTheNewOffer() {
+        val server = server()
+        val first = Script { _, _ -> }
+        val second = Script { _, _ -> }
+        server.enqueue(MockResponse().withWebSocketUpgrade(first))
+        server.enqueue(MockResponse().withWebSocketUpgrade(second))
+        val none = JsonArray(emptyList())
+        val offer = Json.parseToJsonElement("""[{"name":"device.time","version":1,"decision":"ask"}]""") as JsonArray
+        val current = java.util.concurrent.atomic.AtomicReference(none)
+        val client = client(server, FakeSink(last = 0), tools = { current.get() })
+        client.start()
+        assertNotNull(first.hellos.poll(5, TimeUnit.SECONDS))
+        eventually { (client.state.value as? ConnectionState.Connected) }
+        current.set(offer)
+        client.refreshHello()
+        val hello = Json.parseToJsonElement(second.hellos.poll(5, TimeUnit.SECONDS)!!).jsonObject
+        assertEquals(offer, hello["data"]!!.jsonObject["tools"])
+        eventually { (client.state.value as? ConnectionState.Connected) }
     }
 }

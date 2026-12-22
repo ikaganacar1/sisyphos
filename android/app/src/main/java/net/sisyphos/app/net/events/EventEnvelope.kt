@@ -34,6 +34,8 @@ data class EventEnvelope(
             "conversation.updated" ->
                 ServerEvent.ConversationUpdated(data.parse(ConversationUpdatedData.serializer()))
             "sync.reset" -> ServerEvent.SyncReset(data.parse(SyncResetData.serializer()))
+            "tool.proposal" -> ServerEvent.ToolProposal(data.parse(ToolProposalData.serializer()))
+            "tool.resolved" -> ServerEvent.ToolResolved(data.parse(ToolResolvedData.serializer()))
             else -> ServerEvent.Unknown(type)
         }
     } catch (_: kotlinx.serialization.SerializationException) {
@@ -49,7 +51,7 @@ data class EventEnvelope(
 
 private fun <T> JsonObject.parse(serializer: KSerializer<T>): T = ApiJson.decodeFromJsonElement(serializer, this)
 
-/** Typed events. `tool.proposal` (P4) is not decoded in v1 and arrives as [Unknown]. */
+/** Typed events. An unknown type, or a payload that does not fit, arrives as [Unknown]. */
 sealed interface ServerEvent {
     data class RunStatus(val data: RunStatusData) : ServerEvent
     data class RunSources(val data: RunSourcesData) : ServerEvent
@@ -62,6 +64,8 @@ sealed interface ServerEvent {
     data class MonitorResolved(val data: AlertEventData) : ServerEvent
     data class ConversationUpdated(val data: ConversationUpdatedData) : ServerEvent
     data class SyncReset(val data: SyncResetData) : ServerEvent
+    data class ToolProposal(val data: ToolProposalData) : ServerEvent
+    data class ToolResolved(val data: ToolResolvedData) : ServerEvent
     data class Unknown(val type: String) : ServerEvent
 }
 
@@ -141,3 +145,26 @@ data class ConversationUpdatedData(@SerialName("conversation_id") val conversati
 
 @Serializable
 data class SyncResetData(@SerialName("latest_seq") val latestSeq: Long)
+
+/** `tool.proposal` (spec §3, plan P4a T5). Only the run's own device ever gets it. */
+@Serializable
+data class ToolProposalData(
+    @SerialName("proposal_id") val proposalId: String,
+    @SerialName("run_id") val runId: String,
+    @SerialName("conversation_id") val conversationId: String = "",
+    @SerialName("assistant_message_id") val assistantMessageId: String = "",
+    val tool: String,
+    val args: JsonObject = JsonObject(emptyMap()),
+    val risk: String = "",
+    val reason: String = "",
+    @SerialName("expires_at") val expiresAt: String = "",
+    @SerialName("forced_ask") val forcedAsk: Boolean = false,
+)
+
+/** `tool.resolved`: ok, denied, failed, unsupported, timeout, unavailable or cancelled. */
+@Serializable
+data class ToolResolvedData(
+    @SerialName("proposal_id") val proposalId: String,
+    @SerialName("run_id") val runId: String = "",
+    val status: String = "",
+)

@@ -301,6 +301,7 @@ private fun MessageList(
         stringResource(R.string.stage_searching),
         stringResource(R.string.stage_reading),
         stringResource(R.string.stage_generating),
+        waitingTool = stringResource(R.string.stage_waiting_tool),
     )
     if (state.items.isEmpty()) {
         EmptyChat()

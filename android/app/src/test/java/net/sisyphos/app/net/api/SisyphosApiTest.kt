@@ -324,4 +324,69 @@ class SisyphosApiTest {
         while (client.dispatcher.runningCallsCount() > 0 && System.nanoTime() < deadline) Thread.sleep(10)
         assertEquals(0, client.dispatcher.runningCallsCount())
     }
+
+    @Test
+    fun postToolResultSendsPathAndBody() = runBlocking {
+        reply(200, """{"accepted":true}""")
+        val result = kotlinx.serialization.json.buildJsonObject {
+            put("battery_percent", kotlinx.serialization.json.JsonPrimitive(80))
+        }
+        assertTrue(api.postToolResult("R1", ToolResultRequest("P1", "ok", result)).accepted)
+        val request = taken()
+        assertEquals("POST", request.method)
+        assertEquals("/api/v1/runs/R1/tool-results", request.path)
+        assertEquals("""{"proposal_id":"P1","status":"ok","result":{"battery_percent":80}}""", request.body.readUtf8())
+    }
+
+    @Test
+    fun postToolResultWithoutResultOmitsIt() = runBlocking {
+        reply(200, """{"accepted":true}""")
+        api.postToolResult("R1", ToolResultRequest("P1", "denied"))
+        assertEquals("""{"proposal_id":"P1","status":"denied"}""", taken().body.readUtf8())
+    }
+
+    @Test
+    fun aProposalExpiredAnswerIsAnApiException() = runBlocking {
+        reply(409, """{"error":{"code":"proposal_expired","message":"Süre doldu."}}""")
+        try {
+            api.postToolResult("R1", ToolResultRequest("P1", "ok"))
+            fail("expected ApiException")
+        } catch (e: ApiException) {
+            assertEquals("proposal_expired", e.code)
+        }
+    }
+
+    @Test
+    fun aMessageWithoutToolsIsTheP3Body() {
+        assertEquals(
+            """{"client_msg_id":"k","text":"x","web":false,"attachments":[]}""",
+            ApiJson.encodeToString(PostMessageRequest.serializer(), PostMessageRequest("k", "x")),
+        )
+    }
+
+    @Test
+    fun aMessageWithToolsSendsTrue() {
+        val body = ApiJson.encodeToString(PostMessageRequest.serializer(), PostMessageRequest("k", "x", tools = true))
+        assertTrue(body, body.endsWith(""","tools":true}"""))
+    }
+
+    @Test
+    fun runDtoReadsPendingProposals() = runBlocking {
+        reply(200, """{"id":"R1","state":"running","stage":"waiting_tool","pending_proposals":[
+            {"proposal_id":"P1","run_id":"R1","tool":"device.time","args":{},"risk":"low"}]}""")
+        val run = api.run("R1")
+        assertEquals(RunStage.WAITING_TOOL, run.stageValue)
+        assertEquals(listOf("P1"), run.pendingProposals.map { it.proposalId })
+        assertEquals("device.time", run.pendingProposals[0].tool)
+    }
+
+    @Test
+    fun modelsReadTheToolsCapability() = runBlocking {
+        reply(200, """{"items":[
+            {"name":"a","capabilities":{"text":true,"vision":false,"tools":true}},
+            {"name":"b","capabilities":{"text":true,"vision":false}}]}""")
+        val models = api.models()
+        assertTrue(models.items[0].capabilities.tools)
+        assertFalse(models.items[1].capabilities.tools)
+    }
 }

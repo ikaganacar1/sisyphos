@@ -143,7 +143,9 @@ class RoomEventSink(
             notifier.onAlertResolved(event.data.alertId)
         }
         is ServerEvent.SyncReset -> null // handled in apply()
-        is ServerEvent.Unknown -> null // includes tool.proposal (P4, A17): reserved, nothing in v1
+        is ServerEvent.ToolProposal -> null // Task 9: the journal
+        is ServerEvent.ToolResolved -> null
+        is ServerEvent.Unknown -> null // skipped, but last_seq still advances
     }
 
     private suspend fun status(data: RunStatusData) {
