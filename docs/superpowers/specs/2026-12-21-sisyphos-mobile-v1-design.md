@@ -248,7 +248,7 @@ Ek katmanlar:
 ## 8. Dosya ve fotoğraf
 
 - **Telefonda:** Fotoğraf uzun kenarı 2048 px'e küçültülür, JPEG q85'e çevrilir, EXIF silinir. Dosya seçimi Storage Access Framework ile yapılır (depolama izni gerekmez). Paylaş menüsü (`ACTION_SEND`) yeni sohbeti ekle birlikte açar.
-- **Gateway'de:** Tür sihirli baytlarla doğrulanır. 40 megapikselden büyük görsel çözülmeden reddedilir (`image_too_large`). Görsel Pillow ile yeniden kodlanır (metadata atılır). PDF'ten en fazla 300 sayfa ya da 40.000 karakter okunur, kırpılırsa işaretlenir. Şifreli PDF `encrypted_pdf`. Dosya `uploads/` altında (dizin 0700, dosya 0600) sohbetle birlikte yaşar.
+- **Gateway'de:** Tür sihirli baytlarla doğrulanır. 40 megapikselden büyük görsel çözülmeden reddedilir (`image_too_large`). Görsel Pillow ile yeniden kodlanır (metadata atılır). PDF'ten en fazla 300 sayfa ya da 40.000 karakter okunur, kırpılırsa işaretlenir. Şifreli PDF `encrypted_pdf`. PDF gateway işleminde değil, web sayfalarındakiyle aynı korumalı alt süreçte (seccomp, rlimit, öldürülebilir) okunur; aynı anda en çok 2 PDF okunur. Alt süreç sayfalar arasında yaklaşık 20 sn'lik yumuşak sınırı denetler, aşılırsa o ana kadar okunanı `truncated: true` ile verir; 30 sn'de sert kesilir ve PDF `415 invalid_pdf` ("PDF çok karmaşık olduğu için okunamadı.") olur. Dosya `uploads/` altında (dizin 0700, dosya 0600) sohbetle birlikte yaşar.
 - **Modele giderken:** Görsel `image_url` data-URI (base64) olarak, PDF ve metin çıkarılmış metin olarak (en fazla 40.000 karakter, `<belge>` bloğu biçiminde, kullanıcı turunda) gider. Taranmış PDF'te metin çıkmazsa "Bu PDF'ten metin çıkarılamadı" denir. v1'de OCR yok.
 
 ## 9. Sunucu izleme ve uyarılar

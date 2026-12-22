@@ -1,7 +1,9 @@
 """Child-process text extractor for fetched pages (P2 E5).
 
 Run as `python -I -m sisyphos_gateway.extract <html|pdf|text> <final_url>` with the body on stdin. It prints one JSON
-line: `{"title", "text", "published"}`, or `{"error": "<code>"}` with exit status 1. The limits and the network lock
+line: `{"title", "text", "published"}`, or `{"error": "<code>"}` with exit status 1. The kind `upload_pdf` reads a PDF
+the owner uploaded (uploads.py): the same sandbox with its own limits, and `pages`, `truncated` and `no_text` in the
+result. The limits and the network lock
 are applied before pypdf or trafilatura are imported, so a hostile document can neither exhaust the gateway nor
 reach the network through a parser library. Nothing here imports httpx, and trafilatura's fetch helpers are never
 called.
@@ -22,6 +24,12 @@ import time
 
 MAX_SOURCE_CHARS = 12_000
 MAX_PDF_PAGES = 50
+KIND_UPLOAD_PDF = "upload_pdf"  # a PDF the owner uploaded: upload limits and result, not the web page's (G4)
+UPLOAD_MAX_PAGES = 300
+UPLOAD_MAX_CHARS = 40_000
+UPLOAD_SOFT_SECONDS = 20.0  # checked between pages; what was read by then is returned, marked truncated
+UPLOAD_CPU_SECONDS = 30  # a little above the soft limit; the parent's own timeout is about the same
+WEB_CPU_SECONDS = 10
 SELFTEST_ENV = "SISYPHOS_EXTRACT_SELFTEST"
 KINDS = ("html", "pdf", "text")
 SELFTEST_KINDS = ("selftest-network", "selftest-sleep", "selftest-seccomp", "selftest-flood")
@@ -49,10 +57,14 @@ SECCOMP_DATA_NR = 0   # struct seccomp_data { int nr; __u32 arch; ... }
 SECCOMP_DATA_ARCH = 4
 
 
-def apply_limits() -> None:
+def cpu_limit(kind: str) -> int:
+    return UPLOAD_CPU_SECONDS if kind == KIND_UPLOAD_PDF else WEB_CPU_SECONDS
+
+
+def apply_limits(kind: str = "") -> None:
     import resource
     resource.setrlimit(resource.RLIMIT_AS, (1536 * 1024 * 1024, 1536 * 1024 * 1024))
-    resource.setrlimit(resource.RLIMIT_CPU, (10, 10))
+    resource.setrlimit(resource.RLIMIT_CPU, (cpu_limit(kind), cpu_limit(kind)))
     resource.setrlimit(resource.RLIMIT_NOFILE, (32, 32))
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
 
@@ -131,6 +143,36 @@ def _pdf(body: bytes) -> dict:
     return {"title": title, "text": text, "published": None}
 
 
+def read_upload_pdf(reader, clock=time.monotonic) -> dict:
+    """The text of an uploaded PDF as uploads.process reports it: at most UPLOAD_MAX_PAGES pages and UPLOAD_MAX_CHARS
+    characters, `pages` is the total. Past UPLOAD_SOFT_SECONDS no further page is started."""
+    total = len(reader.pages)
+    deadline = clock() + UPLOAD_SOFT_SECONDS
+    parts, length, read = [], 0, 0
+    for page in reader.pages:
+        if read >= UPLOAD_MAX_PAGES or length >= UPLOAD_MAX_CHARS or clock() > deadline:
+            break
+        read += 1
+        piece = (page.extract_text() or "").strip()
+        if piece:
+            parts.append(piece)
+            length += len(piece) + 2
+    joined = "\n\n".join(parts)
+    text = joined[:UPLOAD_MAX_CHARS]
+    return {"title": None, "published": None, "pages": total, "text": text,
+            "truncated": read < total or len(joined) > UPLOAD_MAX_CHARS, "no_text": not text}
+
+
+def _upload_pdf(body: bytes) -> dict:
+    import io
+
+    from pypdf import PdfReader
+    reader = PdfReader(io.BytesIO(body))
+    if reader.is_encrypted and not reader.decrypt(""):
+        raise ValueError("encrypted_pdf")
+    return read_upload_pdf(reader)
+
+
 def _html(body: bytes, url: str) -> dict:
     import trafilatura
     text = trafilatura.extract(body, url=url, include_comments=False, include_tables=True,
@@ -188,6 +230,8 @@ def run(kind: str, url: str, body: bytes) -> dict:
         if os.environ.get(SELFTEST_ENV) != "1":
             raise ValueError("selftest_disabled")
         return _selftest(kind, url)
+    if kind == KIND_UPLOAD_PDF:
+        return _upload_pdf(body)  # its own limits: neither MAX_SOURCE_CHARS nor the web page's page count
     if kind == "pdf":
         result = _pdf(body)
     elif kind == "text":
@@ -202,7 +246,7 @@ def run(kind: str, url: str, body: bytes) -> dict:
 
 def main(argv: list[str]) -> int:
     try:
-        apply_limits()
+        apply_limits(argv[0] if argv else "")
         install_seccomp()
     except Exception:  # fail closed: without the sandbox no page is parsed
         sys.stdout.write(json.dumps({"error": "sandbox_failed"}) + "\n")

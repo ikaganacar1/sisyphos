@@ -1,19 +1,28 @@
 """Validate uploads by content, not by declared type, and normalise them (spec §8)."""
 
+import asyncio
 import io
+import logging
+import threading
 from dataclasses import dataclass
 
 from PIL import Image, ImageOps
-from pypdf import PdfReader
 
+from . import reader
 from .errors import ApiError
+from .extract import KIND_UPLOAD_PDF
 
 MAX_TEXT_CHARS = 40_000
 MAX_IMAGE_EDGE = 2048
 MAX_IMAGE_PIXELS = 40_000_000
-MAX_PDF_PAGES = 300
+PDF_KIND = KIND_UPLOAD_PDF
+PDF_TIMEOUT_SECONDS = 30.0  # the child checks its own 20 s between pages; this is the kill for a page that never ends
+PDF_MAX_OUTPUT = MAX_TEXT_CHARS * 12 + 4096  # `ensure_ascii` JSON: a surrogate pair takes 12 bytes
+PDF_SLOTS = 2  # children at once
 TEXT_EXTENSIONS = (".txt", ".md", ".markdown", ".csv", ".log", ".json")
 Image.MAX_IMAGE_PIXELS = 50_000_000
+LOG = logging.getLogger(__name__)
+_pdf_slots = threading.BoundedSemaphore(PDF_SLOTS)
 
 
 @dataclass(frozen=True)
@@ -70,29 +79,34 @@ def _image(data: bytes, filename: str) -> Processed:
 
 
 def _pdf(data: bytes, filename: str) -> Processed:
-    try:
-        reader = PdfReader(io.BytesIO(data))
-        if reader.is_encrypted and not reader.decrypt(""):
-            raise ApiError(415, "encrypted_pdf", "Şifreli PDF okunamıyor.")
-        total = len(reader.pages)
-        parts, length, read = [], 0, 0
-        for page in reader.pages:
-            if read >= MAX_PDF_PAGES or length >= MAX_TEXT_CHARS:
-                break
-            read += 1
-            piece = (page.extract_text() or "").strip()
-            if piece:
-                parts.append(piece)
-                length += len(piece) + 2
-    except ApiError:
-        raise
-    except Exception as exc:  # pypdf raises many unrelated types for malformed files
-        raise ApiError(415, "invalid_pdf", "PDF okunamadı.") from exc
-    joined = "\n\n".join(parts)
-    truncated = read < total or len(joined) > MAX_TEXT_CHARS
-    text = joined[:MAX_TEXT_CHARS]
-    return Processed("pdf", "application/pdf", data, text,
-                     {"name": filename, "pages": total, "no_text": not text, "truncated": truncated})
+    """The text comes from the sandboxed extractor child (seccomp, rlimits, killable), never from this process.
+
+    Blocking: call it from a worker thread (the upload route does), not from inside a running event loop.
+    """
+    result = _read_pdf(data)
+    total, text = result.get("pages"), result.get("text")
+    if not isinstance(total, int) or not isinstance(text, str):
+        raise ApiError(415, "invalid_pdf", "PDF okunamadı.")
+    return Processed("pdf", "application/pdf", data, text[:MAX_TEXT_CHARS],
+                     {"name": filename, "pages": total, "no_text": not text,
+                      "truncated": bool(result.get("truncated")) or len(text) > MAX_TEXT_CHARS})
+
+
+def _read_pdf(data: bytes) -> dict:
+    with _pdf_slots:
+        try:
+            return asyncio.run(reader.extract(PDF_KIND, "", data, timeout=PDF_TIMEOUT_SECONDS,
+                                              max_output=PDF_MAX_OUTPUT))
+        except reader.ReadError as exc:
+            if exc.code == "encrypted_pdf":
+                raise ApiError(415, "encrypted_pdf", "Şifreli PDF okunamıyor.") from None
+            if exc.code == "timeout":
+                raise ApiError(415, "invalid_pdf", "PDF çok karmaşık olduğu için okunamadı.") from None
+            if exc.code == "sandbox_failed":
+                LOG.error("the extractor sandbox could not be set up; uploaded PDFs cannot be read")
+                raise ApiError(500, "internal_error", "Sunucuda beklenmeyen bir hata oluştu.") from None
+            LOG.info("uploaded pdf could not be read: %s", exc)
+            raise ApiError(415, "invalid_pdf", "PDF okunamadı.") from None
 
 
 def _text(data: bytes, filename: str) -> Processed:

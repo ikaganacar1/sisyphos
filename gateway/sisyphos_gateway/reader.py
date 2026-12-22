@@ -45,7 +45,12 @@ REFUSED_V6_NETWORKS = tuple(ipaddress.ip_network(n) for n in (
 
 
 class ReadError(Exception):
-    """The page could not be read. The message is for logs, never for the phone."""
+    """The page could not be read. The message is for logs, never for the phone.
+
+    `code` is the extractor's own error code when the child reported one, "timeout" when it was killed.
+    """
+
+    code: str | None = None
 
 
 class PolicyError(ReadError):
@@ -197,14 +202,14 @@ class _Decoder:
         return bytes(self.out)
 
 
-async def _read_output(proc: asyncio.subprocess.Process) -> bytes:
+async def _read_output(proc: asyncio.subprocess.Process, limit: int) -> bytes:
     data = b""
     while True:
         chunk = await proc.stdout.read(65536)
         if not chunk:
             return data
         data += chunk
-        if len(data) > MAX_EXTRACT_OUTPUT:
+        if len(data) > limit:
             raise ReadError("extractor output is too large")
 
 
@@ -242,10 +247,12 @@ async def _cleanup(proc: asyncio.subprocess.Process, writer: asyncio.Task) -> No
         LOG.warning("extractor child could not be reaped")
 
 
-async def extract(kind: str, url: str, body: bytes, slots: asyncio.Semaphore | None = None) -> dict:
+async def extract(kind: str, url: str, body: bytes, slots: asyncio.Semaphore | None = None, *,
+                  timeout: float | None = None, max_output: int | None = None) -> dict:
     """Run the extractor child (E5). Returns its JSON object; raises ReadError on any failure.
 
     `slots` bounds how many children run at once; the Reader owns it (a semaphore belongs to one event loop).
+    `timeout` (seconds, wall clock) and `max_output` (bytes) default to the web page limits.
     """
     env = {"PATH": "/usr/bin:/bin"}
     if os.environ.get(SELFTEST_ENV) == "1":  # only tests set this; the gateway's own environment never does
@@ -257,11 +264,13 @@ async def extract(kind: str, url: str, body: bytes, slots: asyncio.Semaphore | N
             cwd="/", env=env)
         writer = asyncio.ensure_future(_write_input(proc, body))
         try:
-            async with asyncio.timeout(EXTRACT_TIMEOUT_SECONDS):
-                output = await _read_output(proc)
+            async with asyncio.timeout(timeout or EXTRACT_TIMEOUT_SECONDS):
+                output = await _read_output(proc, max_output or MAX_EXTRACT_OUTPUT)
                 await proc.wait()
         except TimeoutError:
-            raise ReadError("extraction timed out") from None
+            error = ReadError("extraction timed out")
+            error.code = "timeout"
+            raise error from None
         finally:
             await _cleanup(proc, writer)
     try:
@@ -270,7 +279,9 @@ async def extract(kind: str, url: str, body: bytes, slots: asyncio.Semaphore | N
         raise ReadError("extractor returned invalid output") from None
     if not isinstance(result, dict) or "error" in result or proc.returncode != 0:
         code = result.get("error") if isinstance(result, dict) else None
-        raise ReadError(f"extraction failed: {code or proc.returncode}")
+        error = ReadError(f"extraction failed: {code or proc.returncode}")
+        error.code = code if isinstance(code, str) else None
+        raise error
     text = result.get("text")
     if not isinstance(text, str):
         raise ReadError("extractor returned no text")
