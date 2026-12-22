@@ -41,7 +41,7 @@ class RunStatusAndCitationsTest {
     fun counterDetailFollowsTheLabelAndASentenceIsSetOff() {
         assertEquals("Sayfalar okunuyor 3/4", RunStatus(RunStage.READING, "3/4").text(labels))
         assertEquals(
-            "Sırada · Fotoğraf için qwen3.8-27b kullanılacak.",
+            "Sırada. Fotoğraf için qwen3.8-27b kullanılacak.",
             RunStatus(RunStage.QUEUED, "Fotoğraf için qwen3.8-27b kullanılacak.").text(labels),
         )
     }
@@ -51,7 +51,7 @@ class RunStatusAndCitationsTest {
         assertEquals("Model yükleniyor", RunStatus(RunStage.LOADING_MODEL, "Model yükleniyor.").text(labels))
         assertEquals("Model yükleniyor %40", RunStatus(RunStage.LOADING_MODEL, "40%").text(labels))
         assertEquals(
-            "Model yükleniyor · KV belleği ayrılıyor · 42 sn",
+            "Model yükleniyor, KV belleği ayrılıyor, 42 sn",
             RunStatus(RunStage.LOADING_MODEL, "", "KV belleği ayrılıyor", 42).text(labels),
         )
     }

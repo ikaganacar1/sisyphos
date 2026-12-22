@@ -293,7 +293,7 @@ private fun Header(
     var menu by remember { mutableStateOf(false) }
     Column(Modifier.statusBarsPadding()) {
         Row(
-            Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(horizontal = 4.dp),
+            Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(horizontal = 4.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             IconButton(onClick = onBack) {

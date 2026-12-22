@@ -40,7 +40,7 @@ data class RunStatus(
             loadingStage?.takeIf { it.isNotBlank() },
             elapsedS?.let { "$it sn" },
         )
-        return parts.joinToString(" · ")
+        return parts.joinToString(", ")
     }
 
     /**
@@ -56,13 +56,13 @@ data class RunStatus(
         }
     }
 
-    /** Short counters ("3/4", "%40") follow the label; a sentence is set off with a dot. */
+    /** Short counters ("3/4", "%40") follow the label; a sentence stands on its own. */
     private fun suffix(): String {
         val text = detail.trim()
         return when {
             text.isEmpty() -> ""
             COUNTER.matches(text) -> " $text"
-            else -> " · $text"
+            else -> ". $text"
         }
     }
 

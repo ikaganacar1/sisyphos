@@ -58,6 +58,7 @@ import net.sisyphos.app.R
 import net.sisyphos.app.net.api.EndpointKind
 import net.sisyphos.app.net.tls.CertificateExpiry
 import net.sisyphos.app.service.BatteryOptimization
+import net.sisyphos.app.ui.components.ActionRow
 import net.sisyphos.app.ui.components.ButtonKind
 import net.sisyphos.app.ui.components.Choices
 import net.sisyphos.app.ui.components.Group
@@ -316,5 +317,6 @@ private fun EndpointLine(row: EndpointRow) {
 
 @Composable
 private fun ActionRow(title: String, description: String, actionLabel: String?, onAction: () -> Unit) {
-    LabelRow(title, detail = description) { if (actionLabel != null) StoneButton(actionLabel, onAction, kind = ButtonKind.QUIET) }
+    if (actionLabel == null) LabelRow(title, detail = description)
+    else ActionRow(title, detail = description) { StoneButton(actionLabel, onAction, kind = ButtonKind.QUIET) }
 }

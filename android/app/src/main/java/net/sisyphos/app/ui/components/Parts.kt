@@ -14,6 +14,7 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -48,6 +49,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
@@ -164,20 +166,46 @@ fun LabelRow(
     detail: String? = null,
     trailing: @Composable () -> Unit = {},
 ) {
-    Row(
-        modifier.fillMaxWidth().heightIn(min = 60.dp).padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(16.dp),
-    ) {
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(title, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurface)
-            if (detail != null) {
-                Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.stone.muted)
-            }
-        }
-        trailing()
+    Beside(trailing, modifier.heightIn(min = 60.dp).padding(horizontal = 16.dp, vertical = 12.dp), gap = 16.dp, stacks = false) {
+        LabelText(title, detail)
     }
 }
+
+/** A [LabelRow] whose right side is a button: wide enough to go below the words when they are very large. */
+@Composable
+fun ActionRow(title: String, modifier: Modifier = Modifier, detail: String? = null, action: @Composable () -> Unit) {
+    Beside(action, modifier.heightIn(min = 60.dp).padding(horizontal = 16.dp, vertical = 12.dp), gap = 16.dp) { LabelText(title, detail) }
+}
+
+@Composable
+private fun LabelText(title: String, detail: String?) {
+    Text(title, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurface)
+    if (detail != null) Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.stone.muted)
+}
+
+/** Words with [side] to their right. With very large letters it goes below them, so that no word is broken in two. */
+@Composable
+fun Beside(
+    side: @Composable () -> Unit,
+    modifier: Modifier = Modifier,
+    gap: Dp = 12.dp,
+    stacks: Boolean = true,
+    words: @Composable ColumnScope.() -> Unit,
+) {
+    if (stacks && LocalDensity.current.fontScale >= LARGE_TEXT) {
+        Column(modifier.fillMaxWidth(), Arrangement.spacedBy(12.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp), content = words)
+            side()
+        }
+    } else {
+        Row(modifier.fillMaxWidth(), Arrangement.spacedBy(gap), Alignment.CenterVertically) {
+            Column(Modifier.weight(1f), Arrangement.spacedBy(2.dp), content = words)
+            side()
+        }
+    }
+}
+
+private const val LARGE_TEXT = 1.5f
 
 /** One of a few: the chosen one lies on a plate that slides over when another is picked. */
 @Composable

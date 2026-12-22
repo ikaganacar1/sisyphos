@@ -21,7 +21,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
-import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlin.math.PI
@@ -32,43 +31,80 @@ import kotlin.math.sin
 import net.sisyphos.app.ui.theme.LocalStill
 import net.sisyphos.app.ui.theme.stone
 
-/** One uneven outline on the unit circle and two faces that catch the light, so that its turning can be seen. */
-private object Outline {
-    private val radii = floatArrayOf(1.00f, 0.92f, 1.01f, 0.90f, 0.97f, 1.03f, 0.91f, 0.96f)
+/**
+ * A worn stone with a few broken faces, on the unit circle. The light always comes from the upper left: which face is bright
+ * depends on how far the stone has turned, and that is what makes its rolling visible.
+ */
+private object Faces {
+    /** Points of the outline between two corners of a face, and the angle the face looks to; null: it looks at us. */
+    class Face(val points: List<Offset>, val looksTo: Float?)
 
-    private fun corner(index: Int, scale: Float = 1f): Offset {
-        val angle = 2 * PI * index / radii.size - PI / 2
-        val radius = radii[(index % radii.size + radii.size) % radii.size] * scale
+    private fun polar(degrees: Float, radius: Float): Offset {
+        val angle = degrees * PI / 180
         return Offset((cos(angle) * radius).toFloat(), (sin(angle) * radius).toFloat())
     }
 
-    /** A closed line through the corners, rounded as a worn stone is: each corner is only the pull of a curve. */
-    private fun worn(corners: List<Offset>): Path = Path().apply {
-        fun middle(a: Offset, b: Offset) = Offset((a.x + b.x) / 2, (a.y + b.y) / 2)
-        val start = middle(corners.last(), corners.first())
-        moveTo(start.x, start.y)
-        corners.forEachIndexed { i, corner ->
-            val end = middle(corner, corners[(i + 1) % corners.size])
-            quadraticTo(corner.x, corner.y, end.x, end.y)
+    private val corners = listOf(
+        polar(-98f, 1.05f), polar(-46f, 1.02f), polar(2f, 1.08f), polar(47f, 0.99f), polar(97f, 1.04f), polar(150f, 1.01f), polar(207f, 1.06f),
+    )
+    private val inner = listOf(polar(-70f, 0.40f), polar(18f, 0.54f), polar(112f, 0.42f), polar(203f, 0.50f))
+
+    /** Every corner is worn round: five points of a small curve in its place. */
+    private val worn: List<List<Offset>> = corners.mapIndexed { i, corner ->
+        val from = corner + (corners[(i + corners.size - 1) % corners.size] - corner) * WEAR
+        val to = corner + (corners[(i + 1) % corners.size] - corner) * WEAR
+        List(5) { step ->
+            val t = step / 4f
+            from * ((1 - t) * (1 - t)) + corner * (2 * t * (1 - t)) + to * (t * t)
+        }
+    }
+
+    val outline: List<Offset> = worn.flatten()
+
+    /** The outline from the middle of corner [from] to the middle of corner [to]. */
+    private fun edge(from: Int, to: Int): List<Offset> {
+        val between = generateSequence((from + 1) % corners.size) { (it + 1) % corners.size }.takeWhile { it != to }.toList()
+        return worn[from].drop(2) + between.flatMap { worn[it] } + worn[to].take(3)
+    }
+
+    private fun side(from: Int, to: Int, inside: List<Offset>): Face {
+        val points = edge(from, to) + inside
+        val middle = points.reduce(Offset::plus) / points.size.toFloat()
+        return Face(points, atan2(middle.y, middle.x))
+    }
+
+    val all: List<Face> = listOf(
+        side(0, 1, listOf(inner[0])), side(1, 2, listOf(inner[1], inner[0])), side(2, 4, listOf(inner[2], inner[1])),
+        side(4, 5, listOf(inner[3], inner[2])), side(5, 6, listOf(inner[3])), side(6, 0, listOf(inner[0], inner[3])), Face(inner, null),
+    )
+
+    private const val WEAR = 0.24f
+}
+
+private const val LIGHT_FROM = -2.0f // radians: from above, a little from the left, where the sun of the hill is
+
+/** Used again for every face: drawing happens on one thread, and the display list keeps its own copy. */
+private val scratch = Path()
+
+/** The stone at [center]; [turn] in degrees. [light] is the colour of a face in full light; its alpha is the relief. */
+fun DrawScope.drawStone(center: Offset, radius: Float, turn: Float, color: Color, light: Color) {
+    val angle = turn * PI.toFloat() / 180f
+    val c = cos(angle) * radius
+    val s = sin(angle) * radius
+    fun shape(points: List<Offset>): Path = scratch.apply {
+        rewind()
+        points.forEachIndexed { i, p ->
+            val x = center.x + p.x * c - p.y * s
+            val y = center.y + p.x * s + p.y * c
+            if (i == 0) moveTo(x, y) else lineTo(x, y)
         }
         close()
     }
-
-    val body: Path = worn(List(radii.size) { corner(it, 1.07f) })
-    val face: Path = worn(listOf(corner(6, 0.86f), corner(7, 0.90f), corner(0, 0.88f), corner(1, 0.62f), Offset(-0.12f, -0.10f)))
-    val chip: Path = worn(listOf(corner(3, 0.80f), corner(4, 0.84f), Offset(0.20f, 0.34f)))
-}
-
-/** The stone at [center]; [turn] in degrees. */
-fun DrawScope.drawStone(center: Offset, radius: Float, turn: Float, color: Color, light: Color) {
-    withTransform({
-        translate(center.x, center.y)
-        rotate(turn, Offset.Zero)
-        scale(radius, radius, Offset.Zero)
-    }) {
-        drawPath(Outline.body, color)
-        drawPath(Outline.face, light)
-        drawPath(Outline.chip, light.copy(alpha = light.alpha * 0.45f))
+    drawPath(shape(Faces.outline), color)
+    Faces.all.forEach { face ->
+        val lit = face.looksTo?.let { cos(it + angle - LIGHT_FROM) } ?: 0.30f
+        val tone = if (lit >= 0) light.copy(alpha = light.alpha * lit) else Color.Black.copy(alpha = light.alpha * -lit * 0.26f)
+        drawPath(shape(face.points), tone)
     }
 }
 

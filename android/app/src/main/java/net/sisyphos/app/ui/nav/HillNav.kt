@@ -20,6 +20,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -27,8 +28,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import net.sisyphos.app.ui.components.sinks
 import net.sisyphos.app.ui.stone.drawStone
@@ -82,8 +85,14 @@ internal fun HillNav(tabs: List<NavTab>, current: Int, onChoose: (NavTab) -> Uni
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Icon(if (chosen) tab.chosen else tab.icon, null, Modifier.size(24.dp), tint = icon)
-                Text(tab.label, style = MaterialTheme.typography.labelSmall, color = text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                val density = LocalDensity.current
+                CompositionLocalProvider(LocalDensity provides Density(density.density, density.fontScale.coerceAtMost(LARGEST_LABEL))) {
+                    Text(tab.label, style = MaterialTheme.typography.labelSmall, color = text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
             }
         }
     }
 }
+
+/** The names of the tabs grow with the system's letters as far as four of them fit side by side. */
+private const val LARGEST_LABEL = 1.5f

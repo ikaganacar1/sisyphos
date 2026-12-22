@@ -42,6 +42,7 @@ import net.sisyphos.app.data.ModelInfo
 import net.sisyphos.app.debug.DebugSeed
 import net.sisyphos.app.net.api.ModelState
 import net.sisyphos.app.net.events.ConnectionState
+import net.sisyphos.app.ui.components.Beside
 import net.sisyphos.app.ui.components.ButtonKind
 import net.sisyphos.app.ui.components.ConnectionLine
 import net.sisyphos.app.ui.components.GroupTitle
@@ -177,12 +178,9 @@ private fun ModelRow(model: ModelInfo, ui: ModelsUiState, onLoad: (String) -> Un
     val text = if (ready) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
     val quiet = if (ready) text.copy(alpha = 0.78f) else MaterialTheme.stone.muted
     Column(Modifier.animateContentSize(Motion.settle()).padding(16.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Column(Modifier.weight(1f), Arrangement.spacedBy(2.dp)) {
-                Text(model.name, style = MaterialTheme.typography.titleMedium, color = text)
-                facts(model, ui).forEach { Text(it, style = MaterialTheme.typography.bodySmall, color = quiet) }
-            }
-            ModelAction(model, model.name in ui.acting, onLoad, onUnload)
+        Beside({ ModelAction(model, model.name in ui.acting, onLoad, onUnload) }) {
+            Text(model.name, style = MaterialTheme.typography.titleMedium, color = text)
+            facts(model, ui).forEach { Text(it, style = MaterialTheme.typography.bodySmall, color = quiet) }
         }
         StateDetail(model, quiet)
     }

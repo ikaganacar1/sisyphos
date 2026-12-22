@@ -12,10 +12,12 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.withContext
 import net.sisyphos.app.AppContainer
 import net.sisyphos.app.data.db.ConversationEntity
+import net.sisyphos.app.data.db.JournalEntity
 import net.sisyphos.app.data.db.LocalStatus
 import net.sisyphos.app.data.db.MessageEntity
 import net.sisyphos.app.data.db.RunEntity
 import net.sisyphos.app.data.encodeSources
+import net.sisyphos.app.net.api.AlertDto
 import net.sisyphos.app.net.api.CardLoad
 import net.sisyphos.app.net.api.EndpointKind
 import net.sisyphos.app.net.api.GpuDto
@@ -45,6 +47,7 @@ object DebugSeed {
 
     fun requested(intent: Intent?): Boolean = (intent?.extras?.get("seed")?.toString() == "1").also {
         if (it) active = true
+        troubled = intent?.getStringExtra("more") == "1"
         hour = intent?.getIntExtra("hour", -1)?.takeIf { value -> value in 0..23 }
         if (it && intent?.getStringExtra("link") == "off") {
             connected.value = ConnectionState.Offline(System.currentTimeMillis() - 540_000)
@@ -55,6 +58,9 @@ object DebugSeed {
     @Volatile
     var hour: Int? = null
         private set
+
+    /** `--es more 1`: two open alerts and a tool that waits for the owner's word. */
+    private var troubled = false
 
     private var step = 0
 
@@ -166,6 +172,21 @@ object DebugSeed {
                     "done", at(14400)),
             ),
         )
+        container.alertsState.replaceAll(
+            if (!troubled) emptyList() else listOf(
+                AlertDto("al1", "critical", "Sisyphos'a ulaşılamıyor", "llama-swap yanıt vermiyor. 60 saniyedir sürüyor.", openedAt = at(3)),
+                AlertDto("al2", "warning", "GPU0 çok sıcak", "GPU0 87 °C.", openedAt = at(6)),
+            ),
+        )
+        if (troubled) {
+            val ms = System.currentTimeMillis()
+            db.journal().insertIgnore(
+                JournalEntity(
+                    "seed-p1", "seed-r5", "seed-c4", "a5", "device.status", "{}", "low", "Pilin durumuna göre cevap vermek için bakmam gerekiyor.",
+                    forcedAsk = true, decision = "ask", state = "received", receivedAt = ms, deadlineAt = ms + 600_000, updatedAt = ms,
+                ),
+            )
+        }
         db.runs().upsert(RunEntity("seed-r1", "seed-c1", "a1", "generating", "", "running"))
         db.runs().upsert(RunEntity("seed-r5", "seed-c4", "a5", "loading_model", "Model yükleniyor.", "running"))
     }

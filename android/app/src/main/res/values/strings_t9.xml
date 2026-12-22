@@ -2,22 +2,12 @@
 <resources>
     <!-- Models -->
     <string name="models_title">Modeller</string>
-    <string name="models_group_loading">Yükleniyor · %1$d</string>
-    <string name="models_group_ready">Hazır · %1$d</string>
-    <string name="models_group_available">Yüklenebilir · %1$d</string>
     <string name="models_empty">Henüz model listesi yok.</string>
-    <string name="models_text">Metin</string>
-    <string name="models_vision">Görsel</string>
-    <string name="models_verified">doğrulandı</string>
-    <string name="models_tuning">Tuning etkin</string>
-    <string name="models_default_text">Varsayılan</string>
-    <string name="models_default_vision">Varsayılan · görsel</string>
     <string name="models_load">Yükle</string>
     <string name="models_unload">Boşalt</string>
     <string name="models_queued">Sırada</string>
     <string name="models_unloading">Boşaltılıyor</string>
     <string name="models_failed">Hata</string>
-    <string name="models_loading_stage">%1$s · %2$d sn</string>
     <string name="models_starting">Başlatılıyor</string>
     <string name="models_unload_title">%1$s boşaltılsın mı?</string>
     <string name="models_unload_body">Model bellekten kaldırılır; sonraki kullanımda yeniden yüklenir.</string>
@@ -26,44 +16,18 @@
     <string name="models_busy_error">Model meşgul: üzerinde çalışan bir yanıt var. Bitince tekrar deneyin.</string>
     <string name="models_network_error">Sunucuya ulaşılamadı.</string>
     <string name="models_generic_error">İşlem yapılamadı.</string>
-    <string name="models_conn_connected_lan">Bağlı · LAN</string>
-    <string name="models_conn_connected_public">Bağlı · genel</string>
-    <string name="models_conn_connecting">Bağlanıyor</string>
-    <string name="models_conn_offline">Çevrimdışı</string>
-    <string name="models_conn_pairing">Eşleştirme gerekli</string>
 
     <!-- Server -->
     <string name="server_title">Sunucu</string>
-    <string name="server_sampled_ago">son örnek %1$d sn önce</string>
-    <string name="server_sampled_unknown">henüz bilinmiyor</string>
     <string name="server_unreachable">Sunucuya ulaşılamıyor; son bilinen değerler gösteriliyor.</string>
-    <string name="server_alerts">Uyarılar</string>
-    <string name="server_alerts_none">Açık uyarı yok.</string>
     <string name="server_alert_critical">Kritik</string>
     <string name="server_alert_warning">Uyarı</string>
     <string name="server_alert_since">Başlangıç: %1$s</string>
-    <string name="server_gpu_title">GPU %1$d · %2$s</string>
-    <string name="server_gpu_title_noname">GPU %1$d</string>
-    <string name="server_vram">VRAM %%%1$d</string>
-    <string name="server_vram_values">%1$s / %2$s MiB</string>
-    <string name="server_util">Kullanım %%%1$d</string>
-    <string name="server_power">Güç %1$d W</string>
     <string name="server_temp">%1$d °C</string>
-    <string name="server_running">Çalışan modeller · %1$d</string>
     <string name="server_running_none">Çalışan model yok.</string>
-    <string name="server_gateway">Gateway</string>
-    <string name="server_inflight">%1$d aktif istek</string>
     <string name="server_router_offline">Model yönlendirici kapalı</string>
     <string name="server_disk">Model diski</string>
     <string name="server_disk_free">%1$s GiB boş</string>
-    <string name="server_conn_title">Bağlantı</string>
-    <string name="server_conn_endpoint">Uç</string>
-    <string name="server_conn_connected">Bağlı</string>
-    <string name="server_conn_lan">LAN</string>
-    <string name="server_conn_public">Genel</string>
-    <string name="server_conn_last_seen">Son görülme</string>
-    <string name="server_conn_never">hiç</string>
-    <string name="server_conn_seconds_ago">%1$d sn önce</string>
 
     <!-- Settings -->
     <string name="settings_title">Ayarlar</string>
@@ -72,14 +36,11 @@
     <string name="settings_device_cert">Sertifika</string>
     <string name="settings_device_ca">Sunucu CA özeti</string>
     <string name="settings_device_paired">Eşleştirme: %1$s</string>
-    <string name="settings_device_version">sürüm %1$s</string>
-    <string name="settings_endpoints">Bağlantı uçları</string>
     <string name="settings_endpoint_public">Genel</string>
     <string name="settings_endpoint_lan">LAN</string>
     <string name="settings_endpoint_active">Etkin</string>
     <string name="settings_endpoint_standby">Yedek</string>
     <string name="settings_endpoint_unset">ayarlı değil</string>
-    <string name="settings_background">Arka plan</string>
     <string name="settings_keep_connected">Sürekli bağlı</string>
     <string name="settings_keep_connected_desc">Uygulama kapalıyken de uyarı ve yanıt bildirimleri gelir; kalıcı "Sisyphos bağlı" bildirimi görünür.</string>
     <string name="settings_battery">Pil optimizasyonu</string>
@@ -95,12 +56,10 @@
     <string name="settings_notify_alerts_desc">GPU sıcaklığı, yükleme hatası, disk</string>
     <string name="settings_notify_answers">Yanıt hazır</string>
     <string name="settings_notify_answers_desc">Uygulama açık değilken cevap bitince</string>
-    <string name="settings_danger">Tehlikeli bölge</string>
     <string name="settings_unpair">Eşleştirmeyi kaldır</string>
     <string name="settings_unpair_title">Eşleştirme kaldırılsın mı?</string>
     <string name="settings_unpair_body">Anahtar ve sertifika bu telefondan silinir, yerel sohbet önbelleği temizlenir. Tekrar kullanmak için yeniden eşleştirmeniz gerekir.</string>
     <string name="settings_unpair_confirm">Kaldır</string>
-    <string name="settings_about">Hakkında</string>
     <string name="settings_app_version">Uygulama sürümü</string>
     <string name="server_state_ready">hazır</string>
     <string name="server_state_loading">yükleniyor</string>

@@ -8,10 +8,8 @@
     <!-- Araçlar screen (Task 10) -->
     <string name="tools_title">Araçlar</string>
     <string name="tools_settings_summary">Telefon araçlarını açın, kapatın ve onay biçimini seçin</string>
-    <string name="tools_open">Aç</string>
     <string name="tools_back">Geri</string>
     <string name="tools_intro">Araçlar varsayılan olarak kapalıdır. Açtığınız araçları model, siz sohbette Araçlar anahtarını açtığınızda kullanabilir.</string>
-    <string name="tool_enabled_label">Açık</string>
     <string name="tool_policy_auto">Otomatik</string>
     <string name="tool_policy_ask">Sor</string>
     <string name="tool_policy_deny">Reddet</string>

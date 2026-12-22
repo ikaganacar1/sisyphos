@@ -39,21 +39,40 @@ internal fun ridgePoints(samples: List<Float>, size: Size, now: Float, top: Floa
     return points + Offset(now, height(before + (samples.last() - before) * moved))
 }
 
-private fun DrawScope.ridgePath(points: List<Offset>, close: Boolean): Path = Path().apply {
-    val first = points.first()
-    // Nothing is known before the first sample: the mountain starts at the ground there.
-    val foot = Offset(first.x - 26.dp.toPx(), size.height)
-    moveTo(foot.x, foot.y)
-    var last = foot
-    points.forEach { point ->
-        val middle = Offset((last.x + point.x) / 2, (last.y + point.y) / 2)
-        if (last == foot) lineTo(middle.x, middle.y) else quadraticTo(last.x, last.y, middle.x, middle.y)
-        last = point
+/**
+ * The slope of the line at each point, so that it goes through every sample and never above or below its neighbours: level at
+ * peaks and in valleys (monotone cubic), and level at the last one, where the stone lies.
+ */
+internal fun ridgeSlopes(points: List<Offset>): List<Float> {
+    val steps = points.zipWithNext { a, b -> if (b.x > a.x) (b.y - a.y) / (b.x - a.x) else 0f }
+    return points.indices.map { i ->
+        val before = steps.getOrNull(i - 1)
+        val after = steps.getOrNull(i)
+        when {
+            after == null -> 0f
+            before == null -> after
+            before * after <= 0f -> 0f
+            else -> 2 * before * after / (before + after)
+        }
     }
-    lineTo(last.x, last.y)
-    lineTo(size.width + 4.dp.toPx(), last.y)
+}
+
+private fun DrawScope.ridgePath(points: List<Offset>, close: Boolean): Path = Path().apply {
+    val slopes = ridgeSlopes(points)
+    // Nothing is known before the first sample: the mountain starts at the ground there.
+    val foot = Offset(points.first().x - 26.dp.toPx(), size.height)
+    moveTo(foot.x, foot.y)
+    lineTo(points.first().x, points.first().y)
+    for (i in 1 until points.size) {
+        val from = points[i - 1]
+        val to = points[i]
+        val third = (to.x - from.x) / 3
+        cubicTo(from.x + third, from.y + slopes[i - 1] * third, to.x - third, to.y - slopes[i] * third, to.x, to.y)
+    }
+    val end = size.width + 4.dp.toPx()
+    lineTo(end, points.last().y)
     if (close) {
-        lineTo(size.width + 4.dp.toPx(), size.height + 4.dp.toPx())
+        lineTo(end, size.height + 4.dp.toPx())
         lineTo(foot.x, size.height + 4.dp.toPx())
         close()
     }
@@ -84,6 +103,9 @@ fun LoadRidge(front: List<Float>, back: List<Float>, serial: Int, description: S
             val now = size.width - radius * 2.6f
             fun level(value: Float) = size.height - (size.height - top) * (0.06f + 0.94f * value)
             listOf(1f, 0.5f).forEach { drawLine(colors.hairline, Offset(0f, level(it)), Offset(size.width, level(it)), 1.dp.toPx()) }
+            // Above the line, where the land never reaches.
+            val full = measurer.measure("%100", label)
+            drawText(full, topLeft = Offset(20.dp.toPx(), level(1f) - full.size.height - 2.dp.toPx()))
             val line = Stroke(2.dp.toPx(), cap = StrokeCap.Round)
             val behind = ridgePoints(back, size, now, top, moved.value)
             if (behind.isNotEmpty()) {
@@ -94,7 +116,6 @@ fun LoadRidge(front: List<Float>, back: List<Float>, serial: Int, description: S
             if (before.isNotEmpty()) {
                 drawPath(ridgePath(before, close = true), scheme.primaryContainer.copy(alpha = 0.80f))
                 drawPath(ridgePath(before, close = false), scheme.primary, style = line)
-                listOf(1f to "%100", 0.5f to "%50").forEach { (value, text) -> drawText(measurer, text, Offset(20.dp.toPx(), level(value) + 3.dp.toPx()), label) }
                 val here = before.last()
                 val turn = (serial + moved.value) * 16f
                 drawStone(here - Offset(0f, radius * 0.95f), radius, turn, colors.stone, colors.stoneLight)

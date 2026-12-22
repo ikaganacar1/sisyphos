@@ -5,6 +5,7 @@ package net.sisyphos.app.ui.theme
 import androidx.compose.material3.Typography
 import androidx.compose.ui.text.ExperimentalTextApi
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontVariation
@@ -33,6 +34,7 @@ private fun text(size: Int, line: Int, weight: Int = 400) = TextStyle(
 
 private fun carved(size: Int, line: Int) = TextStyle(
     fontFamily = Carved, fontWeight = FontWeight.Medium, fontSize = size.sp, lineHeight = line.sp,
+    lineBreak = LineBreak.Heading, // no single word on a last line
 )
 
 val SisyphosTypography = Typography(

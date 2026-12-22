@@ -118,7 +118,7 @@ class AndroidNotificationPoster(private val context: Context) : NotificationPost
         val prefix = context.getString(if (critical) R.string.notify_alert_critical else R.string.notify_alert_warning)
         val notification = NotificationCompat.Builder(context, Channels.ALERTS)
             .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle("$prefix · ${alert.title}")
+            .setContentTitle("$prefix: ${alert.title}")
             .setContentText(alert.body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(alert.body))
             .setPriority(NotificationCompat.PRIORITY_HIGH)

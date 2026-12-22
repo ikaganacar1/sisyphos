@@ -23,7 +23,7 @@ class AlertNotificationsTest {
 
     private fun shownTitles(): Set<String> = app.getSystemService(NotificationManager::class.java).activeNotifications
         .filter { it.notification.channelId == Channels.ALERTS }
-        .map { it.notification.extras.getString("android.title")!!.substringAfter("· ") }.toSet()
+        .map { it.notification.extras.getString("android.title")!!.substringAfter(": ") }.toSet()
 
     @Test
     fun aFreshSnapshotCancelsTheNotificationsOfAlertsThatAreGone() {

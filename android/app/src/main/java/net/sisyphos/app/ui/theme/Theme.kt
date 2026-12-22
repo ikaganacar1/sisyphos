@@ -8,7 +8,7 @@ import androidx.compose.material3.Shapes
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.ReadOnlyComposable
-import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
@@ -39,12 +39,13 @@ fun SisyphosTheme(choice: ThemeChoice = ThemeChoice.SYSTEM, content: @Composable
     }
     val view = LocalView.current
     if (!view.isInEditMode) {
-        SideEffect {
-            val window = (view.context as? Activity)?.window ?: return@SideEffect
-            WindowCompat.getInsetsController(window, view).run {
+        // Runs before the effects of the screens inside: a sky under the status bar has the last word.
+        DisposableEffect(view, dark) {
+            (view.context as? Activity)?.window?.let { WindowCompat.getInsetsController(it, view) }?.run {
                 isAppearanceLightStatusBars = !dark
                 isAppearanceLightNavigationBars = !dark
             }
+            onDispose {}
         }
     }
     CompositionLocalProvider(
