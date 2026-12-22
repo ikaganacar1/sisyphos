@@ -1,8 +1,11 @@
 import os
 import re
 import shlex
+import shutil
 import subprocess
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "deploy" / "install-gateway.sh"
@@ -817,3 +820,13 @@ def test_no_tracked_file_names_the_tailnet():
                 if match != b"TAILNET_NAME.ts.net":
                     offenders.append((name.decode(), len(match)))  # never print the value itself
     assert offenders == []
+
+
+@pytest.mark.skipif(shutil.which("systemd-analyze") is None, reason="systemd-analyze is not installed")
+def test_a_panel_update_hands_the_real_systemd_analyze_a_unit_it_accepts(tmp_path):
+    body = ('setup; unset -f systemd-analyze\n'
+            'printf \'[Service]\\nEnvironment="LLAMA_ADMIN_PANEL_HOSTS=a,placeholder"\\nExecStart=/bin/true\\n\' '
+            '> "$T/new/llama-swap-admin.service"\nupdate_panel "$T/new"')
+    result, root = panel(tmp_path, body)
+    assert result.returncode == 0, result.stderr
+    assert "Failed to prepare filename" not in result.stderr

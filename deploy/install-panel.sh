@@ -132,8 +132,9 @@ update_panel() {  # $1 = exported tree with admin/ and llama-swap-admin.service
                 || die "$name does not parse"
         fi
     done < <(top_files "$1/admin")
-    merged_unit "$1/llama-swap-admin.service" "$UNIT" > "$1/unit.merged"
-    systemd-analyze verify "$1/unit.merged" || die "the unit file does not verify"
+    mkdir "$1/verify"  # systemd-analyze wants a real unit name, not an arbitrary file name
+    merged_unit "$1/llama-swap-admin.service" "$UNIT" > "$1/verify/llama-swap-admin.service"
+    systemd-analyze verify "$1/verify/llama-swap-admin.service" || die "the unit file does not verify"
     if ! cmp -s "$1/admin/requirements.txt" "$PANEL/requirements.txt"; then REQS_CHANGED=true; fi
 
     step "Keep the current panel in $BACKUP"
@@ -145,7 +146,7 @@ update_panel() {  # $1 = exported tree with admin/ and llama-swap-admin.service
         step "requirements.txt changed: installing the pins into the venv"
         "$PANEL/venv/bin/pip" install --disable-pip-version-check -r "$PANEL/requirements.txt"
     fi
-    install -m 0644 "$1/unit.merged" "$UNIT.new"
+    install -m 0644 "$1/verify/llama-swap-admin.service" "$UNIT.new"
     mv -f "$UNIT.new" "$UNIT"
     systemctl daemon-reload
     step "Restart and probe (up to $PROBE_SECONDS s)"
