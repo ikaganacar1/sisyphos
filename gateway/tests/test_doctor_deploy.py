@@ -25,7 +25,11 @@ def test_the_doctor_runs_unprivileged_and_can_only_read():
     assert doctor["ProtectSystem"] == ["strict"] and doctor["CapabilityBoundingSet"] == [""]
     assert doctor["IPAddressDeny"] == ["any"] and doctor["IPAddressAllow"] == ["localhost"]
     assert not {"ReadWritePaths", "AmbientCapabilities", "StateDirectory", "Environment"} & set(doctor)
-    assert "docker" not in doctor["SupplementaryGroups"][0] and "-/run/docker.sock" in doctor["InaccessiblePaths"][0]
+    assert "docker" not in doctor["SupplementaryGroups"][0]
+    assert set(doctor["InaccessiblePaths"][0].split()) == {"-/run/docker.sock", "-/run/sisyphos-gateway", "-/etc/sisyphos",
+                                                           "-/var/lib/sisyphos-gateway"}
+    assert doctor["SystemCallFilter"] == ["@system-service"] and doctor["SystemCallArchitectures"] == ["native"]
+    assert doctor["MemoryMax"] == ["512M"] and doctor["TasksMax"] == ["64"]
     assert float(doctor["RuntimeMaxSec"][0]) < client.TIMEOUT
 
 
@@ -41,7 +45,15 @@ def test_the_root_part_takes_no_input_and_writes_where_the_doctor_reads():
     assert root["ExecStart"] == ["/opt/sisyphos-gateway/current/bin/python -I -m sisyphos_gateway.doctor.probe"]
     assert probe.TARGET == facts.PROBE_FILE == Path("/run") / root["RuntimeDirectory"][0] / "docker.json"
     assert root["PrivateNetwork"] == ["yes"] and root["CapabilityBoundingSet"] == [""] and "User" not in root
-    assert root["LogLevelMax"] == ["warning"]
+    assert root["LogLevelMax"] == ["warning"] and root["SyslogLevel"] == ["err"]  # quiet, but its errors are kept
+    timer = unit("sisyphos-doctor-probe.timer")
+    assert timer["OnUnitActiveSec"] == ["5min"] and timer["OnBootSec"] == ["1min"]
+
+
+def test_no_unit_starts_when_the_current_release_has_no_doctor():
+    """Covers what the installer cannot: a dropped terminal half way, or an older commit's own installer."""
+    for name in UNITS:
+        assert "/opt/sisyphos-gateway/current/doctor-units" in unit(name)["ConditionPathExists"], name
 
 
 @pytest.mark.skipif(shutil.which("systemd-analyze") is None, reason="systemd-analyze is not installed")
@@ -100,6 +112,17 @@ def test_a_rollback_to_a_release_without_a_doctor_switches_it_off(tmp_path):
     assert os.readlink(root / "opt" / "current") == f"releases/{SHA_OLD}"
     assert "systemctl disable --now sisyphos-doctor.socket sisyphos-doctor-probe.timer" in calls(root)
     assert not any((root / "units" / name).exists() for name in UNITS) and not (root / "doctor-link").is_symlink()
+    done = calls(root)
+    assert "systemctl daemon-reload" in done[done.index("systemctl disable --now sisyphos-doctor.socket sisyphos-doctor-probe.timer"):]
+
+
+def test_the_doctor_follows_even_when_the_gateway_does_not_answer(tmp_path):
+    result, root = gateway(tmp_path / "up", DOCTOR + 'with_doctor; touch "$T/gw-dead"; switch_release "$SHA_NEW"')
+    assert result.returncode != 0 and (root / "units" / "sisyphos-doctor.socket").exists()  # now it is needed most
+    assert "journalctl -u sisyphos-gateway" in result.stderr
+    body = DOCTOR + 'with_doctor; switch_release "$SHA_NEW" > /dev/null; touch "$T/gw-dead"; rollback_release'
+    result, root = gateway(tmp_path / "back", body, stdin="yes\n")
+    assert result.returncode != 0 and not any((root / "units" / name).exists() for name in UNITS)
 
 
 def test_a_release_without_a_doctor_on_a_server_without_one_does_nothing_about_it(tmp_path):

@@ -1,5 +1,6 @@
 [Unit]
 Description=Sisyphos doctor: one question
+ConditionPathExists=/opt/sisyphos-gateway/current/doctor-units
 CollectMode=inactive-or-failed
 
 [Service]

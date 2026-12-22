@@ -1,5 +1,7 @@
 [Unit]
 Description=Sisyphos doctor: read-only diagnosis, one short process per question
+# Skipped when the current release has no doctor (an interrupted rollback, or an older commit's own installer).
+ConditionPathExists=/opt/sisyphos-gateway/current/doctor-units
 
 [Socket]
 ListenStream=/run/sisyphos-doctor/doctor.sock

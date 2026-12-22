@@ -355,6 +355,7 @@ switch_release() {  # $1 = sha; the release, PKI and staged configuration are re
     systemctl daemon-reload
     if [[ $running == true ]]; then systemctl restart sisyphos-gateway; STOPPED=false; fi
     refresh_edge "$edge_prev" "$edge_changed" || edge_ok=false
+    doctor_follows || doctor_ok=false  # before the probe: a dead gateway is when the doctor is needed
     note ""
     note "Installed release $sha (previous: ${previous:-none})."
     if [[ $running == true ]]; then
@@ -368,7 +369,6 @@ switch_release() {  # $1 = sha; the release, PKI and staged configuration are re
         note "back; messages written after this upgrade are lost)."
         if [[ -n $keep ]]; then note "That bundle returns to $keep, the last release known to have worked."; fi
     fi
-    doctor_follows || doctor_ok=false
     [[ $edge_ok == true ]] || die "the release is installed, but the edge needs attention (see above)"
     [[ $doctor_ok == true ]] || die "the release is installed and the gateway is not affected, but the doctor needs attention (see above)"
 }
@@ -451,6 +451,7 @@ rollback_release() {
     systemctl daemon-reload
     if [[ $running == true ]]; then systemctl restart sisyphos-gateway; STOPPED=false; fi
     refresh_edge "$edge_prev" "$edge_changed" || edge_ok=false
+    doctor_follows || doctor_ok=false  # before the probe: a dead gateway is when the doctor is needed
     note ""
     note "Rolled back to $release."
     if [[ $running == true ]]; then
@@ -459,7 +460,6 @@ rollback_release() {
     else
         note "The gateway was not running and stays stopped."
     fi
-    doctor_follows || doctor_ok=false
     [[ $edge_ok == true ]] || die "rolled back, but the edge needs attention (see above)"
     [[ $doctor_ok == true ]] || die "rolled back, but the doctor needs attention (see above)"
 }
