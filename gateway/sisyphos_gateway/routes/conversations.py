@@ -106,12 +106,14 @@ class MessageIn(BaseModel):
     web: bool = False
     attachments: list[str] = Field(default_factory=list, max_length=8)
     tools: bool = False
+    external: bool = False  # the text was shared from another app or pasted: the message is tainted (P4 spec §11.1)
 
 
 @router.post("/conversations/{conversation_id}/messages", status_code=202)
 async def post_message(conversation_id: str, body: MessageIn, state=Depends(app_state),
                        device: dict = Depends(current_device)):
-    fingerprint = request_hash(conversation_id, body.text, body.model, body.web, body.attachments, body.tools)
+    fingerprint = request_hash(conversation_id, body.text, body.model, body.web, body.attachments, body.tools,
+                               body.external)
     # Before any other check, so a replay works even after the conversation was deleted.
     replayed = state.runs.replay(conversation_id, device, body.client_msg_id, fingerprint, body.text)
     if replayed:
@@ -122,4 +124,4 @@ async def post_message(conversation_id: str, body: MessageIn, state=Depends(app_
     return await state.runs.submit(
         conversation=conversation, device=device, client_msg_id=body.client_msg_id, text=body.text,
         model=body.model, web=body.web, attachment_ids=body.attachments,
-        tools=body.tools)
+        tools=body.tools, external=body.external)

@@ -40,15 +40,18 @@ def title_from(text: str) -> str:
 
 
 def request_hash(conversation_id: str, text: str, model: str | None, web: bool, attachments: list[str],
-                 tools: bool = False) -> str:
+                 tools: bool = False, external: bool = False) -> str:
     """Fingerprint of everything a send request asks for; a replay must match it exactly.
 
-    `tools` enters only when true, so the fingerprint of a request without tools never changed (plan P4a T14).
+    `tools` and `external` enter only when true, so the fingerprint of a request without them never changed
+    (plan P4a T14).
     """
     fields = {"conversation_id": conversation_id, "text": text, "model": model, "web": bool(web),
               "attachments": list(attachments)}
     if tools:
         fields["tools"] = True
+    if external:
+        fields["external"] = True
     canonical = json.dumps(fields, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return hashlib.sha256(canonical.encode()).hexdigest()
 
@@ -91,9 +94,9 @@ class RunManager:
 
     async def submit(self, *, conversation: dict, device: dict, client_msg_id: str, text: str,
                      model: str | None, web: bool, attachment_ids: list[str],
-                     tools: bool = False) -> dict:
+                     tools: bool = False, external: bool = False) -> dict:
         """Create the turn. Returns {run_id, user_message_id, assistant_message_id}."""
-        fingerprint = request_hash(conversation["id"], text, model, web, attachment_ids, tools)
+        fingerprint = request_hash(conversation["id"], text, model, web, attachment_ids, tools, external)
         replayed = self.replay(conversation["id"], device, client_msg_id, fingerprint, text)
         if replayed:
             return replayed
@@ -110,7 +113,7 @@ class RunManager:
                 user = self._store.add_message(conversation["id"], "user", text, model=chosen,
                                                attachments=[u["id"] for u in uploads], device_id=device["id"],
                                                client_msg_id=client_msg_id, request_hash=fingerprint,
-                                               tainted=bool(uploads))
+                                               tainted=bool(uploads) or external)
                 assistant = self._store.add_message(conversation["id"], "assistant", "", model=chosen,
                                                     status="pending")
                 run = self._store.create_run(conversation_id=conversation["id"], user_message_id=user["id"],

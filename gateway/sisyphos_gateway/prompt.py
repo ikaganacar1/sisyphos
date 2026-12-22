@@ -73,9 +73,27 @@ def _strip_control_tokens(text: str) -> str:
         text = stripped
 
 
+# The real special tokens of the two local tokenizers (checked against both): `<|name|>` of any name, `<think>`,
+# `<tool_call>` and `<tool_response>` (open and close) and the four `<tts_...>` ones. Everything else the chat
+# templates mention (<s>, <image>, <video>, <function=...>, <parameter=...>, [INST]) is ordinary text.
+_SPECIAL_TOKEN = re.compile(r"<\|[^|<>]{1,40}\|>|</?(?:think|tool_call|tool_response)>"
+                            r"|<tts_(?:pad|text_bos_single|text_bos|text_eod)>")
+
+
+def _defuse(text: str) -> str:
+    """Make real special tokens harmless without deleting them: a zero-width space after the `<` stops the
+    tokenizer from seeing one. Everything else stays byte for byte (an attached HTML file arrives intact)."""
+    return _SPECIAL_TOKEN.sub(lambda match: "<\u200b" + match.group()[1:], text)
+
+
 def _neutralise(text: str) -> str:
     """Stop page or document text from opening or closing a wrapper tag or from carrying control tokens."""
     return _WRAPPER_TAG.sub("\u2039", _strip_control_tokens(text))
+
+
+def _neutralise_document(text: str) -> str:
+    """A document body: real special tokens defused, wrapper tags neutralised, the rest untouched."""
+    return _WRAPPER_TAG.sub("\u2039", _defuse(text))
 
 
 def _attr(value: str) -> str:
@@ -106,9 +124,9 @@ def _system_prompt(today: date | None, has_sources: bool, has_documents: bool, t
 
 
 def _text_with_documents(user_text: str, documents) -> str:
-    text = user_text
+    text = _defuse(user_text)
     for document in documents:
-        body = _neutralise(document.text or "(Bu dosyadan metin çıkarılamadı.)")
+        body = _neutralise_document(document.text or "(Bu dosyadan metin çıkarılamadı.)")
         text += f'\n\n<belge ad="{_attr(document.name)}">\n{body}\n</belge>'
     return text
 
@@ -188,11 +206,12 @@ def build_messages(history: list[dict], user_text: str, attachments=(), sources=
     for message in reversed(history):
         if message["role"] not in ("user", "assistant") or not message["text"]:
             continue
-        cost = estimate_tokens(message["text"])
+        past = _defuse(message["text"])
+        cost = estimate_tokens(past)
         if cost > remaining:
             break
         remaining -= cost
-        kept.append({"role": message["role"], "content": message["text"]})
+        kept.append({"role": message["role"], "content": past})
     kept.reverse()
     if kept and kept[0]["role"] == "assistant":  # its user turn was trimmed away
         kept.pop(0)
