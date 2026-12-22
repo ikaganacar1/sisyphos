@@ -1,6 +1,7 @@
 package net.sisyphos.app
 
 import android.content.SharedPreferences
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableJob
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -71,8 +72,15 @@ class PairingSession(
                 previous?.join()
                 closeNetwork()
                 old.join()
-                wipe()
-                flag.pending = false
+                try {
+                    wipe()
+                    flag.pending = false
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    // The mark stays set, so the next start's recover() finishes the wipe. An uncaught exception
+                    // here would reach the owner scope, which has no handler, and crash the app.
+                }
             } finally {
                 job = SupervisorJob()
             }
