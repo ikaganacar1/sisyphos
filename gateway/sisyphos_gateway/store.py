@@ -49,6 +49,8 @@ CREATE TABLE IF NOT EXISTS messages (
     client_msg_id TEXT,
     request_hash TEXT,
     created_at TEXT NOT NULL,
+    tainted INTEGER NOT NULL DEFAULT 0,
+    sensitive_origin INTEGER NOT NULL DEFAULT 0,
     UNIQUE (device_id, client_msg_id)
 );
 CREATE INDEX IF NOT EXISTS messages_conversation ON messages (conversation_id);
@@ -65,6 +67,8 @@ CREATE TABLE IF NOT EXISTS runs (
     error_message TEXT,
     usage TEXT,
     finish_reason TEXT,
+    tools INTEGER NOT NULL DEFAULT 0,
+    device_id TEXT,
     created_at TEXT NOT NULL,
     finished_at TEXT
 );
@@ -84,7 +88,8 @@ CREATE TABLE IF NOT EXISTS events (
     seq INTEGER PRIMARY KEY AUTOINCREMENT,
     ts TEXT NOT NULL,
     type TEXT NOT NULL,
-    data TEXT NOT NULL
+    data TEXT NOT NULL,
+    device_id TEXT
 );
 CREATE TABLE IF NOT EXISTS alerts (
     id TEXT PRIMARY KEY,
@@ -97,10 +102,31 @@ CREATE TABLE IF NOT EXISTS alerts (
     resolved_at TEXT
 );
 CREATE UNIQUE INDEX IF NOT EXISTS alerts_open ON alerts (rule, subject) WHERE resolved_at IS NULL;
+CREATE TABLE IF NOT EXISTS tool_proposals (
+    id TEXT PRIMARY KEY,
+    run_id TEXT NOT NULL,
+    conversation_id TEXT NOT NULL,
+    device_id TEXT NOT NULL,
+    tool TEXT NOT NULL,
+    tool_call_id TEXT NOT NULL,
+    args TEXT NOT NULL,
+    risk TEXT NOT NULL,
+    reason TEXT NOT NULL DEFAULT '',
+    forced_ask INTEGER NOT NULL DEFAULT 0,
+    decision TEXT NOT NULL,
+    status TEXT NOT NULL,
+    resolved_by TEXT,
+    summary TEXT,
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    resolved_at TEXT
+);
+CREATE INDEX IF NOT EXISTS tool_proposals_run ON tool_proposals (run_id);
+CREATE INDEX IF NOT EXISTS tool_proposals_conversation ON tool_proposals (conversation_id);
 """
 
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 
 def _add_missing_columns(conn: sqlite3.Connection, table: str, columns: dict[str, str]) -> None:
@@ -116,7 +142,17 @@ def _migrate_to_1(conn: sqlite3.Connection) -> None:
     _add_missing_columns(conn, "runs", {"finish_reason": "TEXT"})
 
 
-MIGRATIONS = [(1, _migrate_to_1)]  # (target version, step), in ascending order
+def _migrate_to_2(conn: sqlite3.Connection) -> None:
+    """P4a: taint flags on messages, the tools flag and owner device on runs, device-scoped events.
+    tool_proposals is new and comes from SCHEMA."""
+    _add_missing_columns(conn, "messages", {"tainted": "INTEGER NOT NULL DEFAULT 0",
+                                            "sensitive_origin": "INTEGER NOT NULL DEFAULT 0"})
+    _add_missing_columns(conn, "runs", {"tools": "INTEGER NOT NULL DEFAULT 0", "device_id": "TEXT"})
+    _add_missing_columns(conn, "events", {"device_id": "TEXT"})
+
+
+MIGRATIONS = [(1, _migrate_to_1), (2, _migrate_to_2)]  # (target version, step), in ascending order
+ALL_DEVICES = object()  # events_after(): every event, device-scoped ones included (tests, maintenance)
 
 
 def iso(moment: datetime) -> str:
@@ -285,20 +321,24 @@ class Store:
         row.pop("seq", None)
         row["sources"] = json.loads(row["sources"])
         row["attachments"] = json.loads(row["attachments"])
+        row["tainted"] = bool(row["tainted"])
+        row["sensitive_origin"] = bool(row["sensitive_origin"])
         return row
 
     def add_message(self, conversation_id: str, role: str, text: str, *, model: str | None = None,
                     status: str = "done", attachments=(), device_id: str | None = None,
-                    client_msg_id: str | None = None, request_hash: str | None = None) -> dict:
+                    client_msg_id: str | None = None, request_hash: str | None = None,
+                    tainted: bool = False) -> dict:
         message = {"id": new_id(), "conversation_id": conversation_id, "role": role, "text": text,
                    "model": model, "status": status, "sources": [], "attachments": list(attachments),
                    "device_id": device_id, "client_msg_id": client_msg_id, "request_hash": request_hash,
-                   "created_at": utcnow()}
+                   "created_at": utcnow(), "tainted": bool(tainted), "sensitive_origin": False}
         self._exec(
             "INSERT INTO messages (id, conversation_id, role, text, model, status, sources, attachments, "
-            "device_id, client_msg_id, request_hash, created_at) VALUES (?, ?, ?, ?, ?, ?, '[]', ?, ?, ?, ?, ?)",
+            "device_id, client_msg_id, request_hash, created_at, tainted) "
+            "VALUES (?, ?, ?, ?, ?, ?, '[]', ?, ?, ?, ?, ?, ?)",
             (message["id"], conversation_id, role, text, model, status, json.dumps(message["attachments"]),
-             device_id, client_msg_id, request_hash, message["created_at"]),
+             device_id, client_msg_id, request_hash, message["created_at"], int(bool(tainted))),
         )
         return message
 
@@ -319,7 +359,8 @@ class Store:
         return [self._message(row) for row in reversed(self._all(query, params))]
 
     def update_message(self, message_id: str, *, text: str | None = None, status: str | None = None,
-                       sources: list | None = None) -> None:
+                       sources: list | None = None, tainted: bool | None = None,
+                       sensitive_origin: bool | None = None) -> None:
         fields, params = [], []
         if text is not None:
             fields.append("text = ?")
@@ -330,6 +371,12 @@ class Store:
         if sources is not None:
             fields.append("sources = ?")
             params.append(json.dumps(sources, ensure_ascii=False))
+        if tainted is not None:
+            fields.append("tainted = ?")
+            params.append(int(tainted))
+        if sensitive_origin is not None:
+            fields.append("sensitive_origin = ?")
+            params.append(int(sensitive_origin))
         if fields:
             params.append(message_id)
             self._exec(f"UPDATE messages SET {', '.join(fields)} WHERE id = ?", params)
@@ -341,20 +388,21 @@ class Store:
         if row is None:
             return None
         row["web"] = bool(row["web"])
+        row["tools"] = bool(row["tools"])
         row["usage"] = json.loads(row["usage"]) if row["usage"] else None
         return row
 
     def create_run(self, *, conversation_id: str, user_message_id: str, assistant_message_id: str,
-                   model: str, web: bool) -> dict:
+                   model: str, web: bool, tools: bool = False, device_id: str | None = None) -> dict:
         run = {"id": new_id(), "conversation_id": conversation_id, "user_message_id": user_message_id,
                "assistant_message_id": assistant_message_id, "model": model, "web": bool(web),
-               "state": "queued", "stage": "queued", "error_code": None, "error_message": None,
+               "tools": bool(tools), "device_id": device_id, "state": "queued", "stage": "queued", "error_code": None, "error_message": None,
                "usage": None, "finish_reason": None, "created_at": utcnow(), "finished_at": None}
         self._exec(
             "INSERT INTO runs (id, conversation_id, user_message_id, assistant_message_id, model, web, state, "
-            "stage, created_at) VALUES (?, ?, ?, ?, ?, ?, 'queued', 'queued', ?)",
+            "stage, tools, device_id, created_at) VALUES (?, ?, ?, ?, ?, ?, 'queued', 'queued', ?, ?, ?)",
             (run["id"], conversation_id, user_message_id, assistant_message_id, model, int(bool(web)),
-             run["created_at"]),
+             int(bool(tools)), device_id, run["created_at"]),
         )
         return run
 
@@ -436,15 +484,31 @@ class Store:
 
     # Events
 
-    def append_event(self, type_: str, data: dict) -> dict:
-        ts = utcnow()
-        cursor = self._exec("INSERT INTO events (ts, type, data) VALUES (?, ?, ?)",
-                            (ts, type_, json.dumps(data, ensure_ascii=False)))
-        return {"seq": cursor.lastrowid, "ts": ts, "type": type_, "data": data}
+    @staticmethod
+    def _event(row: dict) -> dict:
+        event = {"seq": row["seq"], "ts": row["ts"], "type": row["type"], "data": json.loads(row["data"])}
+        if row["device_id"] is not None:
+            event["device_id"] = row["device_id"]
+        return event
 
-    def events_after(self, seq: int, limit: int = 1000) -> list[dict]:
-        rows = self._all("SELECT * FROM events WHERE seq > ? ORDER BY seq LIMIT ?", (seq, limit))
-        return [{"seq": r["seq"], "ts": r["ts"], "type": r["type"], "data": json.loads(r["data"])} for r in rows]
+    def append_event(self, type_: str, data: dict, device_id: str | None = None) -> dict:
+        """Log an event. A `device_id` scopes it to that device's socket (spec §11.5); None broadcasts it."""
+        ts = utcnow()
+        cursor = self._exec("INSERT INTO events (ts, type, data, device_id) VALUES (?, ?, ?, ?)",
+                            (ts, type_, json.dumps(data, ensure_ascii=False), device_id))
+        event = {"seq": cursor.lastrowid, "ts": ts, "type": type_, "data": data}
+        if device_id is not None:
+            event["device_id"] = device_id
+        return event
+
+    def events_after(self, seq: int, limit: int = 1000, device_id=ALL_DEVICES) -> list[dict]:
+        """Events after `seq`. A device sees broadcast events and its own; None sees broadcast events only."""
+        if device_id is ALL_DEVICES:
+            rows = self._all("SELECT * FROM events WHERE seq > ? ORDER BY seq LIMIT ?", (seq, limit))
+        else:
+            rows = self._all("SELECT * FROM events WHERE seq > ? AND (device_id IS NULL OR device_id = ?) "
+                             "ORDER BY seq LIMIT ?", (seq, device_id, limit))
+        return [self._event(row) for row in rows]
 
     def event_bounds(self) -> tuple[int, int]:
         """(lowest seq still stored, last seq ever assigned). Empty log → (high + 1, high)."""
@@ -458,6 +522,55 @@ class Store:
         cutoff = iso(datetime.now(timezone.utc) - timedelta(days=max_days))
         self._exec("DELETE FROM events WHERE ts < ?", (cutoff,))
         self._exec("DELETE FROM events WHERE seq <= (SELECT MAX(seq) FROM events) - ?", (max_rows,))
+
+    # Tool proposals
+
+    @staticmethod
+    def _proposal(row: dict | None) -> dict | None:
+        if row is None:
+            return None
+        row["args"] = json.loads(row["args"])
+        row["forced_ask"] = bool(row["forced_ask"])
+        return row
+
+    def add_proposal(self, proposal: dict) -> None:
+        self._exec(
+            "INSERT INTO tool_proposals (id, run_id, conversation_id, device_id, tool, tool_call_id, args, risk, "
+            "reason, forced_ask, decision, status, created_at, expires_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)",
+            (proposal["id"], proposal["run_id"], proposal["conversation_id"], proposal["device_id"],
+             proposal["tool"], proposal["tool_call_id"], json.dumps(proposal["args"], ensure_ascii=False),
+             proposal["risk"], proposal["reason"], int(bool(proposal["forced_ask"])), proposal["decision"],
+             proposal["created_at"], proposal["expires_at"]),
+        )
+
+    def get_proposal(self, proposal_id: str) -> dict | None:
+        return self._proposal(self._one("SELECT * FROM tool_proposals WHERE id = ?", (proposal_id,)))
+
+    def pending_proposals(self, run_id: str) -> list[dict]:
+        rows = self._all("SELECT * FROM tool_proposals WHERE run_id = ? AND status = 'pending' "
+                         "ORDER BY created_at, id", (run_id,))
+        return [self._proposal(row) for row in rows]
+
+    def all_pending_proposals(self) -> list[dict]:
+        return [self._proposal(row) for row in self._all("SELECT * FROM tool_proposals WHERE status = 'pending'")]
+
+    def resolve_proposal(self, proposal_id: str, *, status: str, resolved_by: str, summary: str) -> bool:
+        """Settle a pending proposal. Exactly one caller wins (plan P4a T8); False when it was settled already."""
+        cursor = self._exec("UPDATE tool_proposals SET status = ?, resolved_by = ?, summary = ?, resolved_at = ? "
+                            "WHERE id = ? AND status = 'pending'",
+                            (status, resolved_by, summary, utcnow(), proposal_id))
+        return cursor.rowcount == 1
+
+    def scrub_conversation_tools(self, conversation_id: str) -> int:
+        """Hard-delete a conversation's proposals and their events (spec §11.8). Returns the events removed."""
+        with self.transaction():
+            self._exec("DELETE FROM tool_proposals WHERE conversation_id = ?", (conversation_id,))
+            cursor = self._exec(
+                "DELETE FROM events WHERE type IN ('tool.proposal', 'tool.resolved') AND "
+                "json_extract(data, '$.run_id') IN (SELECT id FROM runs WHERE conversation_id = ?)",
+                (conversation_id,))
+            return cursor.rowcount
 
     # Alerts
 
