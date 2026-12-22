@@ -839,6 +839,19 @@ class ProposalCoordinatorTest {
     }
 
     @Test
+    fun aDeletedConversationDropsItsJournalRowsAndCancelsTheirNotifications() = runTest {
+        settings = settings + ("device.status" to ToolSetting(true, Policy.ASK))
+        val c = coordinator()
+        c.receive(proposal("P1"))
+        advanceUntilIdle()
+        val after = c.onConversationDeleted("C1")
+        assertTrue(daos.journal.rows.value.isEmpty())
+        assertTrue(notifier.cancelled.isEmpty()) // not before the commit
+        after()
+        assertEquals(listOf("P1"), notifier.cancelled)
+    }
+
+    @Test
     fun goingToTheBackgroundNotifiesOpenCards() = runTest {
         settings = settings + ("device.status" to ToolSetting(true, Policy.ASK))
         showing = true

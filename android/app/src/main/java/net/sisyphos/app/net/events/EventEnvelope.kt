@@ -33,6 +33,8 @@ data class EventEnvelope(
             "monitor.resolved" -> ServerEvent.MonitorResolved(data.parse(AlertEventData.serializer()))
             "conversation.updated" ->
                 ServerEvent.ConversationUpdated(data.parse(ConversationUpdatedData.serializer()))
+            "conversation.deleted" ->
+                ServerEvent.ConversationDeleted(data.parse(ConversationUpdatedData.serializer()))
             "sync.reset" -> ServerEvent.SyncReset(data.parse(SyncResetData.serializer()))
             "tool.proposal" -> ServerEvent.ToolProposal(data.parse(ToolProposalData.serializer()))
             "tool.resolved" -> ServerEvent.ToolResolved(data.parse(ToolResolvedData.serializer()))
@@ -63,6 +65,8 @@ sealed interface ServerEvent {
     data class MonitorAlert(val data: AlertEventData) : ServerEvent
     data class MonitorResolved(val data: AlertEventData) : ServerEvent
     data class ConversationUpdated(val data: ConversationUpdatedData) : ServerEvent
+    /** Another device (or the panel) deleted the conversation; the payload is the same as `conversation.updated`. */
+    data class ConversationDeleted(val data: ConversationUpdatedData) : ServerEvent
     data class SyncReset(val data: SyncResetData) : ServerEvent
     data class ToolProposal(val data: ToolProposalData) : ServerEvent
     data class ToolResolved(val data: ToolResolvedData) : ServerEvent

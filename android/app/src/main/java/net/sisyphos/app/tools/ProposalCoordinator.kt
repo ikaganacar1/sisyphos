@@ -102,6 +102,12 @@ class ProposalCoordinator(
 
     override suspend fun onSyncReset() = history.clear()
 
+    override suspend fun onConversationDeleted(conversationId: String): () -> Unit {
+        val ids = journal.proposalIdsIn(conversationId)
+        journal.deleteByConversation(conversationId)
+        return { ids.forEach(notifier::cancel) }
+    }
+
     override fun process(proposalId: String) {
         scope.launch { locked(proposalId) { step(proposalId) } }
     }

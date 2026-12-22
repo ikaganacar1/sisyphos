@@ -238,7 +238,8 @@ class AppContainer(context: Context, val keyProvider: KeyProvider = AndroidKeySt
 
     private val sink: RoomEventSink by lazy {
         RoomEventSink(
-            tx, db.messages(), db.runs(), db.sync(), ApiRestRefresher(api, conversations, chat, models, monitor),
+            tx, db.messages(), db.runs(), db.sync(), db.conversations(), db.history(),
+            ApiRestRefresher(api, conversations, chat, models, monitor),
             modelsState, alertsState, notifier, session.scope, tools = proposals,
         )
     }

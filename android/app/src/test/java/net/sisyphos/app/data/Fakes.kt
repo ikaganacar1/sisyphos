@@ -93,6 +93,12 @@ class FakeMessageDao : MessageDao {
     override suspend fun deleteByConversation(conversationId: String) {
         rows.value = rows.value.filterValues { it.conversationId != conversationId }
     }
+
+    override suspend fun deleteAcceptedByConversation(conversationId: String) {
+        rows.value = rows.value.filterValues {
+            it.conversationId != conversationId || LocalStatus.isLocalOnly(it.status)
+        }
+    }
 }
 
 class FakeRunDao : RunDao {
@@ -205,6 +211,9 @@ class FakeJournalDao : JournalDao {
 
     override fun recent(limit: Int): Flow<List<JournalEntity>> =
         rows.map { m -> m.values.sortedByDescending { it.receivedAt }.take(limit) }
+
+    override suspend fun proposalIdsIn(conversationId: String) =
+        rows.value.values.filter { it.conversationId == conversationId }.map { it.proposalId }
 
     override suspend fun deleteByConversation(conversationId: String) {
         rows.value = rows.value.filterValues { it.conversationId != conversationId }

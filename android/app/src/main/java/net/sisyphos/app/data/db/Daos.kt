@@ -118,6 +118,12 @@ interface MessageDao {
 
     @Query("DELETE FROM messages WHERE conversation_id = :conversationId")
     suspend fun deleteByConversation(conversationId: String)
+
+    /** Everything of the conversation except what the server has not accepted yet (those exist only here). */
+    @Query(
+        "DELETE FROM messages WHERE conversation_id = :conversationId AND status NOT IN ('sending', 'send_failed')",
+    )
+    suspend fun deleteAcceptedByConversation(conversationId: String)
 }
 
 @Dao
@@ -230,6 +236,9 @@ interface JournalDao {
 
     @Query("SELECT * FROM tool_journal ORDER BY received_at DESC LIMIT :limit")
     fun recent(limit: Int): Flow<List<JournalEntity>>
+
+    @Query("SELECT proposal_id FROM tool_journal WHERE conversation_id = :conversationId")
+    suspend fun proposalIdsIn(conversationId: String): List<String>
 
     @Query("DELETE FROM tool_journal WHERE conversation_id = :conversationId")
     suspend fun deleteByConversation(conversationId: String)

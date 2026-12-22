@@ -151,4 +151,10 @@ class EventEnvelopeTest {
     fun anOtherToolTypeStaysUnknown() {
         assertEquals(ServerEvent.Unknown("tool.other"), decode("tool.other", "{}"))
     }
+
+    @Test
+    fun conversationDeletedDecodes() {
+        val event = decode("conversation.deleted", """{"conversation_id":"C1"}""") as ServerEvent.ConversationDeleted
+        assertEquals("C1", event.data.conversationId)
+    }
 }

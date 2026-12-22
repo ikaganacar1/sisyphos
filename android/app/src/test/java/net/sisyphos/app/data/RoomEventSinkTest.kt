@@ -54,6 +54,12 @@ class RoomEventSinkTest {
             toolCalls += "recorded:${data.proposalId}:${data.status}"
         }
 
+        override suspend fun onConversationDeleted(conversationId: String): () -> Unit {
+            val ids = fakes.journal.proposalIdsIn(conversationId)
+            fakes.journal.deleteByConversation(conversationId)
+            return { toolCalls += "cancelled:${ids.joinToString()}" }
+        }
+
         override suspend fun onSyncReset() = fakes.history.clear()
         override fun afterSyncReset() {
             toolCalls += "afterReset"
@@ -90,8 +96,8 @@ class RoomEventSinkTest {
     fun setUp() {
         val scope = TestScope(UnconfinedTestDispatcher())
         sink = RoomEventSink(
-            fakes.tx, fakes.messages, fakes.runs, fakes.sync, refresher, models, alerts, notifier, scope,
-            toolEvents,
+            fakes.tx, fakes.messages, fakes.runs, fakes.sync, fakes.conversations, fakes.history, refresher, models,
+            alerts, notifier, scope, toolEvents,
         )
     }
 
@@ -263,6 +269,57 @@ class RoomEventSinkTest {
     fun conversationUpdatedRefreshesThatConversation() = runTest {
         feed(1, "conversation.updated", """{"conversation_id":"c2"}""")
         assertEquals(listOf("conv:c2"), refresher.calls)
+    }
+
+    @Test
+    fun conversationDeletedDropsTheConversationAndEverythingOfIt() = runTest {
+        fakes.conversations.upsert(net.sisyphos.app.data.db.ConversationEntity("c1", "T", null, "t", "u"))
+        fakes.conversations.upsert(net.sisyphos.app.data.db.ConversationEntity("c2", "T", null, "t", "u"))
+        seedAnswer(text = "cevap", status = "done")
+        fakes.messages.upsert(MessageEntity("m2", "c2", "user", "x", "done", null, createdAt = "t"))
+        fakes.history.insert(net.sisyphos.app.data.db.HistoryMarkEntity("c1"))
+        feed(1, "tool.proposal", """{"proposal_id":"P1","run_id":"r1","conversation_id":"c1","assistant_message_id":"a1","tool":"device.time"}""")
+        toolCalls.clear()
+
+        feed(2, "conversation.deleted", """{"conversation_id":"c1"}""")
+
+        assertNull(fakes.conversations.get("c1"))
+        assertNull(fakes.messages.get("a1"))
+        assertNull(fakes.runs.get("r1"))
+        assertNull(fakes.journal.get("P1"))
+        assertFalse(fakes.history.isComplete("c1"))
+        assertEquals(listOf("cancelled:P1"), toolCalls.filter { it.startsWith("cancelled") })
+        // the other conversation is untouched, and the cursor moved on
+        assertTrue(fakes.conversations.get("c2") != null)
+        assertTrue(fakes.messages.get("m2") != null)
+        assertEquals(2L, sink.lastSeq())
+    }
+
+    @Test
+    fun conversationDeletedKeepsWhatTheServerHasNotAcceptedYet() = runTest {
+        fakes.conversations.upsert(net.sisyphos.app.data.db.ConversationEntity("c1", "T", null, "t", "u"))
+        seedAnswer(text = "cevap", status = "done")
+        fakes.messages.upsert(
+            MessageEntity("K1", "c1", "user", "yazdım", "sending", null, createdAt = "t", clientMsgId = "K1"),
+        )
+        fakes.messages.upsert(
+            MessageEntity("K2", "c1", "user", "olmadı", "send_failed", null, createdAt = "t", clientMsgId = "K2"),
+        )
+
+        feed(1, "conversation.deleted", """{"conversation_id":"c1"}""")
+
+        assertNull(fakes.messages.get("a1"))
+        assertEquals("yazdım", fakes.messages.get("K1")!!.text) // a typed message is never lost
+        assertEquals("olmadı", fakes.messages.get("K2")!!.text)
+        assertTrue(fakes.conversations.get("c1") != null) // it still holds them
+    }
+
+    @Test
+    fun anOlderGatewayThatNeverSendsConversationDeletedChangesNothing() = runTest {
+        // an unknown type is skipped but still advances the cursor
+        fakes.conversations.upsert(net.sisyphos.app.data.db.ConversationEntity("c1", "T", null, "t", "u"))
+        feed(1, "conversation.removed", """{"conversation_id":"c1"}""")
+        assertTrue(fakes.conversations.get("c1") != null)
     }
 
     @Test
