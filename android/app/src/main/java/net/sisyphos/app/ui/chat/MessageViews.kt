@@ -202,6 +202,9 @@ private fun FailedSend(
     }
 }
 
+/** Above this many characters even a finished answer is parsed in the background (the main thread must not stall). */
+internal const val IMMEDIATE_MAX_CHARS = 60_000
+
 @Composable
 fun AssistantBlock(
     item: ChatItem.Assistant,
@@ -222,7 +225,12 @@ fun AssistantBlock(
                 val linked = Citations.literalBlockHtml(Citations.linkify(text, item.sources))
                 if (streaming && !linked.hasOpenFence()) "$linked ▍" else linked
             }
-            AnswerMarkdown(rememberThrottled(shown, active = streaming))
+            // A finished answer is parsed in the first composition: its height is known when it enters the list. In
+            // the background it would be 0 for a moment and then jump, pushing the text being read away.
+            AnswerMarkdown(
+                rememberThrottled(shown, active = streaming),
+                immediate = live == null && shown.length <= IMMEDIATE_MAX_CHARS,
+            )
         }
         if (live != null && (live.showsSpinner || text.isBlank())) {
             Row(
@@ -290,7 +298,7 @@ internal val LiteralHtmlAnnotator = markdownAnnotator { content, child ->
 private fun String.hasOpenFence(): Boolean = Regex("```").findAll(this).count() % 2 == 1
 
 @Composable
-internal fun AnswerMarkdown(text: String) {
+internal fun AnswerMarkdown(text: String, immediate: Boolean = false) {
     val body = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp, lineHeight = 22.sp, color = Tones.BodyText)
     val mono = body.copy(fontFamily = FontFamily.Monospace, fontSize = 12.5.sp)
     val context = LocalContext.current
@@ -299,7 +307,7 @@ internal fun AnswerMarkdown(text: String) {
     // box (which blanked the answer at every delta and threw a reader scrolled up to the end).
     val flavour = remember { GFMFlavourDescriptor() }
     val parser = remember(flavour) { MarkdownParser(flavour) }
-    val markdown = rememberMarkdownState(content = text, retainState = true, flavour = flavour, parser = parser)
+    val markdown = rememberMarkdownState(content = text, retainState = true, immediate = immediate, flavour = flavour, parser = parser)
     CompositionLocalProvider(LocalUriHandler provides webOnly) {
     Markdown(
         markdownState = markdown,

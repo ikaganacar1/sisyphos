@@ -389,6 +389,39 @@ private fun MessageList(
             }
         }
     }
+    // The place being read: the item and how far into it (as a fraction of its height, so a different width after a
+    // rotation still lands on the same paragraph). Saved with the screen, so it also survives a process death.
+    var anchor by rememberSaveable { mutableStateOf<String?>(null) }
+    var restored by remember { mutableStateOf(false) }
+    val currentItems by rememberUpdatedState(items)
+    LaunchedEffect(list) {
+        anchor?.takeIf { !follow }?.let { saved ->
+            val key = saved.substringBeforeLast('|')
+            val fraction = saved.substringAfterLast('|').toFloatOrNull() ?: 0f
+            val index = currentItems.indexOfFirst { it.key == key }
+            if (index >= 0) {
+                // The item may still change its height for a few frames (text laid out at the new width): go on
+                // until it holds still.
+                var size = -1
+                var still = 0
+                repeat(40) {
+                    list.scrollToItem(index)
+                    withFrameNanos { }
+                    val now = list.layoutInfo.visibleItemsInfo.firstOrNull { it.index == index }?.size ?: 0
+                    list.scrollToItem(index, (fraction * now).toInt())
+                    still = if (now == size) still + 1 else 0
+                    if (still >= 3) return@let
+                    size = now
+                }
+            }
+        }
+        restored = true
+        snapshotFlow {
+            val first = list.layoutInfo.visibleItemsInfo.firstOrNull()
+            if (first == null || follow || list.canScrollForward.not()) null
+            else "${currentItems.getOrNull(first.index)?.key}|${(-first.offset).coerceAtLeast(0).toFloat() / first.size.coerceAtLeast(1)}"
+        }.collect { if (it != null) anchor = it }
+    }
     // Near the start, but not on the way to the end: a chat opens at index 0 for one frame before it follows.
     val nearStart by remember {
         derivedStateOf {
