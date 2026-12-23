@@ -716,6 +716,17 @@ class ChatViewModelTest {
         assertEquals("", vm(null).state.value.draft)
     }
 
+    @Test
+    fun aNewChatWhoseSendFailedOnScreenHasItsTextInOneDraftOnly() {
+        val vm = vm(null)
+        backend.failSend = IOException("x")
+        vm.setDraft("tek yerde")
+        vm.send()
+        assertEquals("tek yerde", vm.state.value.draft)
+        assertEquals("tek yerde", backend.drafts["new-c"]!!.text) // the conversation exists now: it is its draft
+        assertEquals(emptyList<String>(), backend.newDrafts()) // and no longer one of a new chat
+    }
+
     // ---- new chats: every screen has a draft of its own ----
 
     @Test
