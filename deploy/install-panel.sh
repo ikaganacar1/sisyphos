@@ -76,7 +76,7 @@ top_files() {  # regular files directly in $1, one base name per line (no direct
 }
 
 merged_unit() {  # $1 = the committed unit, $2 = the installed unit: the committed one with the installed LLAMA_ADMIN_ lines
-    local line kept name out="" installed=() used=" "
+    local line kept name installed=() used=" " placed=false
     if [[ -f $2 ]]; then
         while IFS= read -r line; do installed+=("$line"); done < <(grep '^Environment="LLAMA_ADMIN_' "$2" || true)
     fi
@@ -87,12 +87,12 @@ merged_unit() {  # $1 = the committed unit, $2 = the installed unit: the committ
                 if [[ ${kept#Environment=\"} == "$name="* ]]; then line="$kept"; used+="$name "; fi
             done
         elif [[ $line == '[Install]' ]]; then  # what the committed unit lacks goes at the end of [Service]
-            out+="$(extra_lines "$used" "${installed[@]}")"
+            extra_lines "$used" "${installed[@]}"
+            placed=true
         fi
-        out+="$line"$'\n'
+        printf '%s\n' "$line"
     done < "$1"
-    if [[ $out != *'[Install]'* ]]; then out+="$(extra_lines "$used" "${installed[@]}")"; fi
-    printf '%s' "$out"
+    if [[ $placed == false ]]; then extra_lines "$used" "${installed[@]}"; fi
 }
 
 extra_lines() {  # $1 = " NAME NAME " already placed; the other arguments are installed lines; one line each, with newline

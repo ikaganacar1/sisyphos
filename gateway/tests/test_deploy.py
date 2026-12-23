@@ -1147,6 +1147,7 @@ def test_a_panel_update_keeps_every_installed_llama_admin_line_including_ones_th
     assert text.count("LLAMA_ADMIN_LAN_NETWORKS=") == 1 and "192.168.5.0/24" in text and "10.10.10.0/24" not in text
     assert text.count('LLAMA_ADMIN_ALLOWED_ORIGINS=http://lab.example:3000"') == 1
     assert text.index("ALLOWED_ORIGINS") < text.index("[Install]") and "PYTHONDONTWRITEBYTECODE=1" in text
+    assert "[Install]" in text.splitlines()  # on a line of its own: glued to the line before, systemd loses the section
     assert "ExecStart=new" in text
 
 
