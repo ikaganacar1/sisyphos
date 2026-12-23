@@ -44,6 +44,7 @@ Kurulum betikleri `sudo` ile, yani root olarak çalışır. Kurulacak sürümü 
 1. Çalışan gateway durdurulur.
 2. Veritabanı (`gateway.sqlite`) ve değişecek dosyalar `/opt/sisyphos-gateway/rollback` altına kopyalanır.
 3. Yeni sürüm başlatılır ve gateway'in soketi en çok 30 saniye boyunca yoklanır.
+4. Yanıt gelirse, bu sürüm ve geri alma yedeğinin gösterdiği sürüm dışındaki eski sürümler silinir.
 
 Yoklama gateway'in `/api/v1/hello` adresine sertifika başlığı olmadan istek atar ve 401 ile kendi `unauthorized` kodunu bekler (500 veren bozuk bir sürüm geçmez); edge için sertifikasız istemciye 400 beklenir. Gateway yanıt vermezse betik hata ile çıkar; `journalctl -u sisyphos-gateway -n 50` komutunu ve geri alma komutunu yazar. Kurulumdan önce kapalı olan gateway kapalı kalır. Aynı sürümü yeniden kurmak mevcut yedeği silmez. Yedek her zaman çalıştığı bilinen son sürüme aittir: değiştirilen sürüm, kurulumundan sonra yoklamayı geçip `.good` işareti aldıysa veya gateway değiştirilmeden hemen önce yoklamaya yanıt veriyorsa yedek yenilenir; aksi halde (örneğin yoklamayı geçemeyen bir sürümün üzerine yenisi kurulurken) eski yedek korunur ve betik bunu yazar. Edge'in servis dosyası değiştiyse ve edge çalışıyorsa, betik edge'i `reload` ile değil, yeniden başlatarak devreye alır; çünkü `reload` eski sandbox ayarlarını korur ve yeni ayarın hatası ancak bir sonraki açılışta ortaya çıkar. Ardından `127.0.0.1:25565` adresine TLS bağlantısı kurulabildiğini denetler. Edge açılmazsa önceki servis dosyasını geri koyar, bunu açıkça yazar ve hata ile çıkar; sürümün geri kalanı kurulu kalır.
 
@@ -129,11 +130,10 @@ Sohbetler, ekler, sertifikalar, panel ve router ayarları ve Android imza anahta
 | Ses servisi | `gateway/.venv/bin/python -m pytest -q -p no:cacheprovider speech/tests` | depo kökünden; model gerekmez. Gerçek modelleri her kurulumda kurucu dener. |
 | Panel | `python -m pytest -q -p no:cacheprovider admin/tests` | depo kökünden; `admin/requirements.txt` paketleri ve `pytest` olan bir Python ortamı gerekir; sahte bir llama-swap kullanır |
 | Android | `cd android && ./gradlew testDebugUnitTest assembleDebug` | JDK ve Android SDK 36 gerekir. |
-| Panel: yükleme ayrıştırıcısı | `python3 test_loading.py` | `admin/tests/data/agent-live.log` kaydını okur. |
 | Panel: bağlantı yükü | `bash run_connections.sh` | Panelin geçici bir kopyasını `18435` portunda açar ve 100 canlı akış dener. Her dizinden çalışır. |
 | Canlı doğrulamalar | `verify_vllm.py`, `verify_router.py`, `smoke_11435.py` | Gerçek modelleri yükler; yalnızca kurulum sırasında veya bilerek çalıştırın. |
 
-`.github/workflows/tests.yml` her push ve pull request'te gateway ve panel testlerini (Python 3.12) ve Android birim testlerini, ardından `assembleDebug` derlemesini çalıştırır.
+`.github/workflows/tests.yml` her push ve pull request'te gateway ve panel testlerini (Python 3.12) ve Android birim testlerini, ardından `assembleDebug` derlemesini çalıştırır. `.github/workflows/audit.yml` haftada bir, sabitlenmiş Python paketlerinde yayımlanmış bir güvenlik açığı olup olmadığına bakar; bulursa GitHub e-posta gönderir.
 
 ## Panelde sohbet ve geçmiş
 
@@ -167,6 +167,14 @@ Yönetim paneline Tailscale, sunucunun loopback adresi ve serviste `LLAMA_ADMIN_
 ## Yönetim paneli
 
 Model kitaplığı llama.cpp ve vLLM modellerini ayrı gösterir. Sağ çekmecede başlangıç ayarları görsel form veya modele ait YAML ile düzenlenir. Başlangıç ayarlarının kaydı router’ın yapılandırmayı yeniden yüklemesini tetikler. Canlı istek sekmesi, :11435 üzerinden gelen yeni chat ve completion isteklerinde seçili örnekleme parametrelerini süreç yeniden başlatmadan uygular. :11345’e doğrudan gönderilen istekler kendi parametreleriyle çalışır.
+
+Formdaki seçenek listesi motorların kendi yardım metninden üretilir (`admin/backend-options.json`). vLLM ya da llama.cpp güncellenince yeniden üretip paneli kurun:
+
+```bash
+/mnt/2tb_ssd/gguf_models/llama-config/llama.cpp-v0.7.0/build/bin/llama-server --help > /tmp/llama.txt
+/home/ika/vllm_/venv/bin/vllm serve --help=all > /tmp/vllm.txt
+python3 generate_options.py /tmp/llama.txt /tmp/vllm.txt --reasoning-registry /home/ika/vllm_/venv/lib/python3.13/site-packages/vllm/reasoning/__init__.py
+```
 
 İndirmeler sayfası Hugging Face’teki genel repoları sorgular. GGUF seçildiğinde ilgili parçaları, vLLM seçildiğinde safetensors ve yapılandırma dosyalarını doğrulanan repo sürümünden indirir. Dosyalar `/mnt/2tb_ssd/gguf_models/huggingface` dizininde kalır. İndirme geçmişi, canlı ayarlar ve yedi günlük GPU örnekleri `/var/lib/llama-swap-admin/observations.sqlite` dosyasında saklanır.
 

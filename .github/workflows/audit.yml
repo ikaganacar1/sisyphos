@@ -1,0 +1,36 @@
+# Once a week: does a pinned Python package have a published vulnerability? A failed run is mailed to the owner. GitHub
+# switches the schedule off after 60 days without a commit; "Run workflow" on the Actions page switches it on again.
+name: audit
+
+on:
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+  push:
+    paths: ["**/requirements.lock", "admin/requirements.txt", ".github/workflows/audit.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  python-packages:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - run: python -m pip install "pip-audit==2.10.1"
+      - name: Look up every pinned version
+        run: |
+          # The CPU build of torch is not on PyPI under its own name; the version is the same.
+          sed -i 's/+cpu / /' speech/requirements.lock
+          # GHSA-rr9w-vmjp-9cg9: Pillow's ImageMath, which nothing here uses; no fixed version on 2026-12-23.
+          for file in gateway/requirements.lock admin/requirements.txt speech/requirements.lock; do
+            echo "== $file"
+            pip-audit --disable-pip --no-deps --ignore-vuln GHSA-rr9w-vmjp-9cg9 -r "$file" || failed=1
+          done
+          exit "${failed:-0}"
