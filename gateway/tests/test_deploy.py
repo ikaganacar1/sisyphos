@@ -1377,3 +1377,38 @@ def test_a_searxng_install_that_loses_the_lock_leaves_the_winners_staged_setting
     drive(tmp_path, body)
     staged = next(tmp_path.rglob("settings.yml.stage"), None)
     assert staged is not None and staged.read_text() == "winner\n"
+
+
+OLDER = "c" * 40
+LEFTOVERS = f'''setup; echo active > "$T/gw-state"
+mkdir -p "$PREFIX/releases/{OLDER}/bin" "$PREFIX/releases/not-a-release"; touch "$PREFIX/releases/{OLDER}/.good"
+'''
+
+
+def releases(root: Path) -> set[str]:
+    return {path.name for path in (root / "opt/releases").iterdir()}
+
+
+def test_a_release_that_works_leaves_only_itself_and_the_way_back(tmp_path):
+    result, root = gateway(tmp_path, LEFTOVERS + 'switch_release "$SHA_NEW"')
+    assert result.returncode == 0, result.stderr
+    assert releases(root) == {SHA_OLD, SHA_NEW, "not-a-release"}  # it only ever removes what it made
+
+
+def test_the_way_back_stays_also_when_it_is_older_than_the_release_before(tmp_path):
+    """C is installed over a B that never worked: the bundle goes back to A, so A must still be there."""
+    body = LEFTOVERS + f'''switch_release "$SHA_NEW" > /dev/null; rm "$PREFIX/releases/$SHA_NEW/.good"; touch "$T/gw-500"
+mkdir -p "$PREFIX/releases/{OLDER}"; touch "$PREFIX/releases/{OLDER}/.complete"
+for name in host.env capabilities.yaml edge/nginx.conf; do echo new > "$ETC/$name.new"; done
+PROBES=0; gateway_answers() {{ ((++PROBES > 1)); }}
+switch_release {OLDER}'''
+    result, root = gateway(tmp_path, body)
+    assert result.returncode == 0, result.stderr
+    assert (root / "opt/rollback/release").read_text().strip() == f"releases/{SHA_OLD}"
+    assert releases(root) == {SHA_OLD, OLDER, "not-a-release"}
+
+
+@pytest.mark.parametrize("trouble", ['touch "$T/gw-dead"', 'echo inactive > "$T/gw-state"'])
+def test_nothing_is_removed_while_the_new_release_is_not_known_to_work(tmp_path, trouble):
+    _, root = gateway(tmp_path, LEFTOVERS + trouble + '; (switch_release "$SHA_NEW")')
+    assert releases(root) == {SHA_OLD, SHA_NEW, OLDER, "not-a-release"}

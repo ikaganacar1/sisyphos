@@ -25,6 +25,7 @@
 # replaced only when the release being replaced is known to have worked; otherwise the older bundle is kept and the
 # script says so (a failed release B must not overwrite the bundle of the working release A when C is installed).
 # `--rollback` puts the bundle back and probes again, and refuses to run twice for the same release; it loses what the gateway stored since the upgrade, so it asks.
+# Once the new release has answered, every release but it and the one the bundle goes back to is deleted.
 # It never touches the firewall, containers or the 25565 listener: the cutover is a separate, explicit step.
 set -euo pipefail
 umask 022
@@ -367,6 +368,16 @@ release_is_good() {  # $1 = release link (releases/<sha>): see the header for ho
     return 1
 }
 
+remove_old_releases() {  # what is neither current nor where --rollback goes back to; each is about 140 MB
+    local entry back=""
+    if [[ -f $PREFIX/rollback/release ]]; then back="$(<"$PREFIX/rollback/release")"; fi
+    for entry in "$PREFIX"/releases/*; do
+        entry="releases/${entry##*/}"
+        [[ $entry =~ ^releases/[0-9a-f]{40}$ && $entry != "$back" && $entry != "$(readlink "$PREFIX/current")" ]] || continue
+        rm -rf "${PREFIX:?}/$entry" || say "install-gateway: $PREFIX/$entry could not be removed"
+    done
+}
+
 switch_release() {  # $1 = sha; the release, PKI and staged configuration are ready
     local sha="$1" name previous running=false switching=false edge_changed=false edge_prev="" edge_ok=true
     local keep="" older="" doctor_ok=true backup_ok=true repairs_ok=true
@@ -412,6 +423,7 @@ switch_release() {  # $1 = sha; the release, PKI and staged configuration are re
     if [[ $running == true ]]; then
         probe_or_die
         touch "$PREFIX/releases/$sha/.good"  # only now: its probe passed
+        remove_old_releases
     else
         note "The gateway was not running and stays stopped."
     fi
