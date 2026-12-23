@@ -133,6 +133,7 @@ main() {
     as_owner git -C "$REPO" show "$sha:deploy/install-router.sh" | cmp -s - "$SCRIPT" \
         || die "this script differs from deploy/install-router.sh in $sha; run the committed version"
     SRC="$(mktemp -d)"
+    chmod 0711 "$SRC"  # the router's own account tries the new binary on the configuration below
     as_owner git -C "$REPO" show "$sha:llama-swap.service" > "$SRC/llama-swap.service"
     user="$(sed -n 's/^User=//p' "$SRC/llama-swap.service")"
     id "$user" >/dev/null 2>&1 || die "the router runs as $user, and there is no such account"
