@@ -55,17 +55,6 @@ object Citations {
 
     private fun escapeBlockStart(m: MatchResult): String = m.groupValues[1] + "\\<"
 
-    private fun plainParts(text: String): List<String> {
-        val parts = mutableListOf<String>()
-        var last = 0
-        for (code in FENCE.findAll(text)) {
-            parts += text.substring(last, code.range.first)
-            last = code.range.last + 1
-        }
-        parts += text.substring(last)
-        return parts
-    }
-
     /** Only web pages are opened from the app; anything else (intent:, file:, javascript:) is refused. */
     fun isWebUrl(url: String): Boolean {
         val lower = url.trim().lowercase(Locale.ROOT)

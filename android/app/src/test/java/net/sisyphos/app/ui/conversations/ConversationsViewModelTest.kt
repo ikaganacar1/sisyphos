@@ -1,8 +1,6 @@
 package net.sisyphos.app.ui.conversations
 
 import java.io.IOException
-import java.time.Instant
-import java.time.ZoneId
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -18,7 +16,6 @@ import net.sisyphos.app.data.db.RunEntity
 import net.sisyphos.app.net.api.RunStage
 import org.junit.After
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 
@@ -57,7 +54,6 @@ private class FakeConversationsBackend : ConversationsBackend {
 @OptIn(ExperimentalCoroutinesApi::class)
 class ConversationsViewModelTest {
     private val backend = FakeConversationsBackend()
-    private val now = Instant.parse("2026-12-22T11:00:00Z")
 
     @Before
     fun setUp() = Dispatchers.setMain(UnconfinedTestDispatcher())
@@ -65,22 +61,17 @@ class ConversationsViewModelTest {
     @After
     fun tearDown() = Dispatchers.resetMain()
 
-    private fun vm() = ConversationsViewModel(backend, { now }, ZoneId.of("UTC"))
+    private fun vm() = ConversationsViewModel(backend)
 
     private fun conv(id: String, title: String, updated: String) =
         ConversationEntity(id, title, "muse-fast", updated, updated)
 
     @Test
-    fun rowsGroupByDayAndCarryThePreview() {
-        backend.list.value = listOf(
-            conv("a", "Bugün", "2026-12-22T10:00:00Z"),
-            conv("b", "Dün", "2026-12-21T10:00:00Z"),
-        )
+    fun rowsCarryThePreviewOfTheLastMessage() {
+        backend.list.value = listOf(conv("a", "Bugün", "2026-12-22T10:00:00Z"))
         backend.last.value = listOf(LastMessage("a", "assistant", "**Kalın** [1] cevap\nikinci satır", "done", null))
         val rows = vm().state.value.rows
-        assertTrue(rows[0].today)
         assertEquals("Kalın cevap ikinci satır", rows[0].preview)
-        assertEquals(false, rows[1].today)
     }
 
     @Test

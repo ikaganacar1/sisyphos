@@ -97,6 +97,7 @@ import net.sisyphos.app.ui.components.News
 import net.sisyphos.app.ui.components.PageBar
 import net.sisyphos.app.ui.components.PageTitle
 import net.sisyphos.app.ui.components.pastTitle
+import net.sisyphos.app.ui.components.rememberNow
 import net.sisyphos.app.ui.components.sinks
 import net.sisyphos.app.ui.stone.ClimbingStone
 import net.sisyphos.app.ui.stone.Hillside
@@ -305,10 +306,10 @@ private fun RowList(
         }
         return
     }
-    val today = state.rows.filter { it.today }
-    val earlier = state.rows.filterNot { it.today }
-    val now = remember(state.rows) { Instant.now() }
+    val nowMs by rememberNow(everyMs = 30_000)
+    val now = Instant.ofEpochMilli(nowMs)
     val zone = remember { ZoneId.systemDefault() }
+    val (today, earlier) = state.rows.partition { TimeLabels.isToday(it.updatedAt, now, zone) }
     val words = TimeWords(
         stringResource(R.string.time_now),
         stringResource(R.string.time_minutes),

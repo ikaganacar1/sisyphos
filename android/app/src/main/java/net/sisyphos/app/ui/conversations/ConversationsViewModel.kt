@@ -3,8 +3,6 @@ package net.sisyphos.app.ui.conversations
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
-import java.time.Instant
-import java.time.ZoneId
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.Channel
@@ -77,7 +75,6 @@ data class ConversationRow(
     val title: String,
     val model: String?,
     val updatedAt: String,
-    val today: Boolean,
     val preview: String,
     val status: RowStatus,
 )
@@ -96,11 +93,7 @@ data class ConversationsUiState(
 
 enum class ListError { REFRESH, RENAME, DELETE }
 
-class ConversationsViewModel(
-    private val backend: ConversationsBackend,
-    private val clock: () -> Instant = { Instant.now() },
-    private val zone: ZoneId = ZoneId.systemDefault(),
-) : ViewModel() {
+class ConversationsViewModel(private val backend: ConversationsBackend) : ViewModel() {
     private val query = MutableStateFlow("")
     private val searching = MutableStateFlow(false)
     private val refreshing = MutableStateFlow(false)
@@ -185,7 +178,6 @@ class ConversationsViewModel(
         last: List<LastMessage>,
         runs: List<RunEntity>,
     ): List<ConversationRow> {
-        val now = clock()
         val lastBy = last.associateBy { it.conversationId }
         val runBy = runs.groupBy { it.conversationId }.mapValues { (_, list) -> list.last() }
         return conversations.map { c ->
@@ -195,7 +187,6 @@ class ConversationsViewModel(
                 title = c.title,
                 model = c.model,
                 updatedAt = c.updatedAt,
-                today = TimeLabels.isToday(c.updatedAt, now, zone),
                 preview = message?.text?.let(::previewOf).orEmpty(),
                 status = statusOf(message, runBy[c.id]),
             )

@@ -34,7 +34,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -58,7 +57,6 @@ import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import java.util.Locale
 import kotlin.math.roundToInt
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import net.sisyphos.app.AppContainer
 import net.sisyphos.app.R
@@ -82,6 +80,7 @@ import net.sisyphos.app.ui.components.RollingNumber
 import net.sisyphos.app.ui.components.StatusDot
 import net.sisyphos.app.ui.components.StoneButton
 import net.sisyphos.app.ui.components.pastTitle
+import net.sisyphos.app.ui.components.rememberNow
 import net.sisyphos.app.ui.components.settings.CertificateWarning
 import net.sisyphos.app.ui.conversations.TimeLabels
 import net.sisyphos.app.ui.stone.ClimbingStone
@@ -111,13 +110,7 @@ fun ServerTab(container: AppContainer) {
     LaunchedEffect(vm, lifecycle) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { vm.poll() }
     }
-    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(Unit) {
-        while (true) {
-            delay(1_000)
-            now = System.currentTimeMillis()
-        }
-    }
+    val now by rememberNow(everyMs = 1_000)
     val expiry by container.certificateExpiry.collectAsState()
     // Measured when the screen is opened (or as soon as there is a connection) and with the button, never in between.
     var opened by remember { mutableStateOf(false) }

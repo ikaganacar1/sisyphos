@@ -146,6 +146,3 @@ fun ClimbingStone(modifier: Modifier = Modifier, height: Dp = 18.dp, color: Colo
         drawStone(from + run * at + normal, radius, turnAfter(length * at, radius), color, Color.White.copy(alpha = 0.28f))
     }
 }
-
-/** The angle of a line in degrees. */
-internal fun angleOf(run: Offset): Float = atan2(run.y, run.x) * 180f / PI.toFloat()
