@@ -788,9 +788,30 @@ def test_a_new_python_file_that_does_not_parse_is_refused_before_anything_change
     assert not (root / "backup" / "panel-previous").exists() and "systemctl restart llama-swap-admin" not in calls(root)
 
 
-def test_a_panel_update_without_an_installed_panel_points_to_install_sh(tmp_path):
-    result, root = panel(tmp_path, 'setup; rm -rf "$PANEL/venv"; update_panel "$T/new"')
-    assert result.returncode != 0 and "install.sh" in result.stderr
+FIRST = r'''setup; rm -rf "$PANEL" "$UNIT" "$T/running"; ROUTER_ETC="$T/etc"; RULE="$T/rule"; DOWNLOADS="$T/downloads"
+echo rule > "$T/new/49-llama-swap-admin.rules"
+install() { local arguments=(); while (($#)); do case $1 in -o|-g) shift 2 ;; *) arguments+=("$1"); shift ;; esac; done; command install "${arguments[@]}"; }
+'''
+
+
+def test_the_first_panel_on_a_machine(tmp_path):
+    """The venv is a real one; only its pip would need the network."""
+    fake_pip = r'''pip_of() { :; }; eval "$(declare -f first_install | sed '1s/first_install/really_first/')"
+first_install() { really_first "$1"; printf '#!/bin/bash\necho "pip $*" >> "%s/calls"\n' "$T" > "$PANEL/venv/bin/pip"; }
+'''
+    result, root = panel(tmp_path, FIRST + fake_pip + 'mkdir "$ROUTER_ETC"; update_panel "$T/new"')
+    assert result.returncode == 0, result.stderr
+    assert (root / "opt/app.py").read_text() == 'x = "good-new"\n' and (root / "rule").read_text() == "rule\n"
+    done = calls(root)
+    assert "systemctl enable llama-swap-admin" in done and "systemctl restart llama-swap-admin" in done
+    assert any(call.startswith("pip install") for call in done)  # the pins: there were none before
+    assert "placeholder.example" in (root / "llama-swap-admin.service").read_text() and "placeholders" in result.stdout
+
+
+def test_a_panel_without_a_router_points_to_its_installer(tmp_path):
+    result, root = panel(tmp_path, FIRST + 'update_panel "$T/new"')
+    assert result.returncode != 0 and "deploy/install-router.sh" in result.stderr
+    assert not (root / "opt").exists() and calls(root) == []
 
 
 def test_a_panel_update_creates_the_doctors_group_before_the_panel_needs_it(tmp_path):
@@ -806,20 +827,13 @@ def test_a_panel_update_leaves_an_existing_doctors_group_alone(tmp_path):
     assert not [c for c in calls(root) if c.startswith("groupadd")]
 
 
-def test_the_panel_may_open_the_doctors_socket_and_every_installer_can_come_first():
+def test_the_panel_may_open_the_doctors_socket_whichever_installer_makes_its_group():
     lines = (ROOT / "llama-swap-admin.service").read_text().splitlines()
     assert [l for l in lines if l.startswith("SupplementaryGroups=")] == ["SupplementaryGroups=sisyphos-doctor"]
-    # systemd starts nothing whose group is missing, and useradd --user-group refuses a group that is there already
-    first = (ROOT / "install.sh").read_text()
-    assert first.index("groupadd --system sisyphos-doctor") < first.index("systemctl start llama-swap.service")
+    # useradd --user-group refuses a group that is there already
     gateway = SCRIPT.read_text()
     assert "if getent group sisyphos-doctor >/dev/null; then group=(--gid sisyphos-doctor); fi" in gateway
     assert 'useradd --system "${group[@]}" --home-dir /nonexistent' in gateway
-
-
-def test_a_fresh_install_copies_every_file_of_the_panel():
-    listed = re.search(r'"\$source_dir/admin/"\{([^}]*)\}', (ROOT / "install.sh").read_text())[1].split(",")
-    assert sorted(listed) == sorted(p.name for p in (ROOT / "admin").iterdir() if p.is_file() and not p.name.startswith("."))
 
 
 def test_the_panel_installer_has_the_standard_shape_and_never_touches_the_router():
@@ -844,23 +858,6 @@ def test_run_connections_does_not_depend_on_the_working_directory():
     assert '--app-dir "$here/admin"' in script and '"$here/test_connections.py"' in script
     assert (ROOT / "test_connections.py").is_file()
     subprocess.run(["bash", "-n", str(ROOT / "run_connections.sh")], check=True)
-
-
-def test_install_sh_removes_what_it_installed_when_it_fails_before_the_cutover():
-    text = (ROOT / "install.sh").read_text()
-    finish = text[text.index("finish() {"):text.index("trap finish EXIT")]
-    assert "created && ! changed && result != 0" in finish
-    for path in ("/usr/local/bin/llama-swap", "/etc/llama-swap", "/opt/llama-swap-admin",
-                 "/etc/systemd/system/llama-swap.service", "/etc/systemd/system/llama-swap-admin.service",
-                 "/etc/polkit-1/rules.d/49-llama-swap-admin.rules"):
-        assert path in finish, path
-    head = text[:text.index("exec 9>")]
-    for path in ("/usr/local/bin/llama-swap", "/etc/llama-swap", "/opt/llama-swap-admin",
-                 "/etc/systemd/system/llama-swap{,-admin}.service", "/etc/polkit-1/rules.d/49-llama-swap-admin.rules"):
-        assert path in head, path  # the paths the run refuses to start over
-    assert text.index("created=1") < text.index("install -m 0755 \"$stage/llama-swap\"")
-    assert text.index("created=1") > text.index("exec 9>") and text.index("created=1") < text.index("changed=1")
-    subprocess.run(["bash", "-n", str(ROOT / "install.sh")], check=True)
 
 
 def test_the_ci_workflow_is_read_only_and_pins_every_action_to_a_commit():
@@ -1029,13 +1026,9 @@ def test_a_hangup_while_the_panel_is_half_updated_puts_the_previous_panel_back(t
 
 
 def test_every_installer_handles_hup_like_int_and_term():
-    for path in (SCRIPT, PANEL_SCRIPT, SEARXNG):
+    for path in (SCRIPT, PANEL_SCRIPT, SEARXNG, ROOT / "deploy/install-router.sh"):
         text = path.read_text()
         assert "HUP" in text and "129" in text, path.name
-    text = (ROOT / "install.sh").read_text()
-    assert "trap 'exit 129' HUP" in text
-    finish = text[text.index("finish() {"):text.index("trap finish EXIT")]
-    assert "|| true" in finish.split("Cutover failed")[1].split("\n")[0]  # the message cannot stop the restore
 
 
 def test_a_release_is_marked_good_only_after_its_probe_passed(tmp_path):

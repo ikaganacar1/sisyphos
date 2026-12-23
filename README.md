@@ -1,15 +1,16 @@
 # Sisyphos AI sunucusu
 
-Tek kullanıcılı, kendi sunucunuzda çalışan bir yapay zekâ sunucusu. Yedi parçadan oluşur:
+Tek kullanıcılı, kendi sunucunuzda çalışan bir yapay zekâ sunucusu. Sekiz parçadan oluşur:
 
 | Parça | Ne yapar | Nerede çalışır | Kod |
 |---|---|---|---|
-| Router (llama-swap) | Modelleri istek geldikçe yükler ve boşaltır; OpenAI uyumlu `/v1/...` yollarını sunar | `:11345` | `config.legacy.yaml`, `generate.py`, `llama-swap.service` |
+| Router (llama-swap) | Modelleri istek geldikçe yükler ve boşaltır; OpenAI uyumlu `/v1/...` yollarını sunar | `:11345` | `deploy/install-router.sh`, `llama-swap.service` |
 | Yönetim paneli | Model, ayar, indirme, aktivite ve sohbet ekranları; `/v1/` isteklerini router'a iletir | `:11435`, parola yoktur | `admin/`, `llama-swap-admin.service` |
 | Gateway | Android uygulamasının API'si: sohbet, web araması, dosya, telefon araçları | unix soketi, doğrudan erişilmez | `gateway/` |
 | Edge | Gateway'in önündeki nginx; geçerli sertifikası olmayan istemciyi kabul etmez (mTLS) | `:25565` | `deploy/edge/`, `deploy/systemd/` |
 | SearXNG | Gateway'in web araması için kullandığı arama motoru (Docker konteyneri) | `127.0.0.1:8890` | `deploy/install-searxng.sh` |
 | Doktor | Sunucunun sağlık raporu ve yerel modelle teşhis; yalnızca okur | unix soketi, `sisyphos-doctor` komutu | `gateway/sisyphos_gateway/doctor/` |
+| Ses | Söyleneni yazıya çevirir, cevabı okur; yalnız işlemcide, yerel modellerle | unix soketi, yalnız gateway | `speech/` |
 | Android uygulaması | Telefondaki istemci | telefon | `android/` ([android/README.md](android/README.md)) |
 
 Tasarım belgeleri: [mobil v1 tasarımı](docs/superpowers/specs/2026-12-21-sisyphos-mobile-v1-design.md), [P4 telefon araçları tasarımı](docs/superpowers/specs/2026-12-22-p4-phone-tools-design.md), [mobil arayüz tasarımı](docs/superpowers/specs/2026-12-22-mobile-ui-yokus-design.md). Uygulama planları `docs/superpowers/plans/` altındadır. Uzun vadeli kararlar [Sisyphos-Deep-Research.md](Sisyphos-Deep-Research.md) ve [Sisyphos-Mobile-Voice-Agents.md](Sisyphos-Mobile-Voice-Agents.md) dosyalarında.
@@ -34,7 +35,8 @@ Kurulum betikleri `sudo` ile, yani root olarak çalışır. Kurulacak sürümü 
 
 | | İlk kurulum | Güncelleme | Geri alma |
 |---|---|---|---|
-| Router ve panel | `sudo ./install.sh verified-vllm.json` (aşağıda "İlk kurulum") | panel: `sudo deploy/install-panel.sh <commit>`; router: aşağıya bakın | panel: başarısız olursa kendiliğinden; elle: `/var/backups/llama-swap/panel-previous` |
+| Router | `sudo deploy/install-router.sh <commit>` | aynı komut; değişen bir şey varsa sorar | yeni sürüm yanıt vermezse kendiliğinden |
+| Panel | router'dan sonra `sudo deploy/install-panel.sh <commit>` | aynı komut | başarısız olursa kendiliğinden; elle: `/var/backups/llama-swap/panel-previous` |
 | Gateway ve edge | önce `deploy/host.env` dosyasını oluşturun (örnek: `deploy/host.env.example`), sonra `sudo deploy/install-gateway.sh <commit>` | aynı komut, yeni commit ile | `sudo deploy/install-gateway.sh --rollback` |
 | SearXNG | `sudo deploy/install-searxng.sh` | aynı komut | sağlık denetimi başarısız olursa kendiliğinden |
 | Ses | gateway'den sonra `sudo deploy/install-speech.sh <commit>` | aynı komut | sesli deneme başarısız olursa kendiliğinden |
@@ -120,7 +122,7 @@ sudo sisyphos-backup restore <yedek> <bölüm>      # gateway, panel, router ya 
 
 Sohbetler, ekler, sertifikalar, panel ve router ayarları ve Android imza anahtarı tek dosyada `/mnt/2tb_ssd/sisyphos-backup` altına gider; içinde özel anahtarlar olduğu için yalnız root okuyabilir. Bir yedek ancak yeniden okunup doğrulanınca "alındı" sayılır. 14 günlük, 8 haftalık ve 12 aylık yedek saklanır; silinen bir sohbet de eski yedeklerde bu süre boyunca kalır. Modeller yedeklenmez, yeniden indirilir.
 
-`restore` önce yedeği doğrular ve onay ister. Bugünkü dosyaları silmez, `/var/backups/sisyphos-restore/` altına taşır; yarıda kalırsa geri koyar. Yeni bir makinede önce router, panel ve gateway kurulur, sonra bölümler geri yüklenir. İki disk aynı makinede olduğundan yangın ya da hırsızlığa karşı arada bir dosyayı başka bir yere de kopyalayın.
+`restore` önce yedeği doğrular ve onay ister. Bugünkü dosyaları silmez, `/var/backups/sisyphos-restore/` altına taşır; yarıda kalırsa geri koyar. Yeni bir makinede sıra aşağıdaki "Yeni makine" bölümündedir. İki disk aynı makinede olduğundan yangın ya da hırsızlığa karşı arada bir dosyayı başka bir yere de kopyalayın.
 
 ## Testler
 
@@ -131,7 +133,7 @@ Sohbetler, ekler, sertifikalar, panel ve router ayarları ve Android imza anahta
 | Panel | `python -m pytest -q -p no:cacheprovider admin/tests` | depo kökünden; `admin/requirements.txt` paketleri ve `pytest` olan bir Python ortamı gerekir; sahte bir llama-swap kullanır |
 | Android | `cd android && ./gradlew testDebugUnitTest assembleDebug` | JDK ve Android SDK 36 gerekir. |
 | Panel: bağlantı yükü | `bash run_connections.sh` | Panelin geçici bir kopyasını `18435` portunda açar ve 100 canlı akış dener. Her dizinden çalışır. |
-| Canlı doğrulamalar | `verify_vllm.py`, `verify_router.py`, `smoke_11435.py` | Gerçek modelleri yükler; yalnızca kurulum sırasında veya bilerek çalıştırın. |
+| Canlı doğrulama | `smoke_11435.py` | Gerçek modelleri yükler; bilerek çalıştırın. |
 
 `.github/workflows/tests.yml` her push ve pull request'te gateway ve panel testlerini (Python 3.12) ve Android birim testlerini, ardından `assembleDebug` derlemesini çalıştırır. `.github/workflows/audit.yml` haftada bir, sabitlenmiş Python paketlerinde yayımlanmış bir güvenlik açığı olup olmadığına bakar; bulursa GitHub e-posta gönderir.
 
@@ -139,28 +141,29 @@ Sohbetler, ekler, sertifikalar, panel ve router ayarları ve Android imza anahta
 
 Panelin **Sohbet** sayfası router'daki modellerle konuşmak içindir; sohbet geçmişi tarayıcıda saklanır. **Geçmiş** sayfası günlük istek ve GPU ölçümlerini gösterir (İstanbul saati). Bir `selector` modelinin `metadata` bölümüne `sisyphos_round_robin: <N>` yazılırsa panel, gelen istekleri o selector'ın hedef modelleri arasında sırayla dağıtır ve her hedefe aynı anda en çok N istek verir. Bunun için en az iki, birbirinden farklı hedef gerekir.
 
-## İlk kurulum: router ve panel
+## Yeni makine
 
-Sunucu oturumu NVIDIA aygıtlarına, systemd'ye ve indirme ağına erişebilmelidir. Keşifte iki RTX 3090 ve ayrıca GPU 0'ı kullanabilen ayrı bir `llama-qwen36-3090.service` bulundu. Başlatmadan önce `nvidia-smi` ile GPU'ların boş olduğuna bakın.
-
-Aşağıdaki komutları paket dizininden, model ve vLLM'e erişebilen `ika` hesabıyla çalıştırın.
+Sistem diski bozulursa ya da makine değişirse sıra budur. Gerekenler: Ubuntu 24.04 tabanlı bir sistem, NVIDIA sürücüsü, `ika` adlı kullanıcı, `/mnt/2tb_ssd` altında veri diski ve `nginx git curl python3-venv docker.io` paketleri. Komutlar deponun kökünden çalışır; veri diski de gittiyse önce depoyu GitHub'dan alın ve modelleri yeniden indirin.
 
 ```bash
-vllm=/home/ika/vllm_/venv/bin/vllm
-model=/mnt/2tb_ssd/gguf_models/Qwen3.8-27B-INT8-W8A16-MTP
-repo=lued/Qwen3.8-27B-INT8-W8A16-MTP
+sha=$(git rev-parse HEAD)
+sudo deploy/install-router.sh "$sha"
+sudo deploy/install-panel.sh "$sha"
+cp deploy/host.env.example deploy/host.env     # iki IP adresini yazın
+sudo deploy/install-gateway.sh "$sha"
+sudo deploy/install-searxng.sh
+sudo deploy/install-speech.sh "$sha"
+sudo systemctl enable --now sisyphos-gateway sisyphos-edge
 
-"$vllm" --version
-"$vllm" serve --help=all
-hf download "$repo" --local-dir "$model"
-hf cache verify "$repo" --local-dir "$model"
-python3 verify_vllm.py --output "$PWD/verified-vllm.json"
-sudo ./install.sh "$PWD/verified-vllm.json"
+sudo sisyphos-backup list                      # kurulum da bir yedek alır: ondan öncekini seçin
+sudo sisyphos-backup restore <yedek> router
+sudo sisyphos-backup restore <yedek> panel
+sudo sisyphos-backup restore <yedek> gateway   # sohbetler, eşleşmiş telefonlar ve sertifikalar
 ```
 
-`verify_vllm.py` geçici bir loopback portu kullanır. Önce istenen FP8 ve 262144 bağlamla FLASHINFER dener. Bellek hatasında KV türünü ve bağlamı sırayla değiştirir. Dikkat backend'i uyumsuzsa FLASH_ATTN dener. Başarılı bir reasoning yanıtı ve GPU temizliği gördüğünde kesin komutu JSON'a yazar. Model kartındaki Mamba, prefix caching veya PCIe ayarları gerekirse önce logu inceleyin ve `--env AD=DEĞER` veya sondaki `--` aracılığıyla ek seçenekleri doğrulama komutuna ekleyin. [Model kartı](https://huggingface.co/lued/Qwen3.8-27B-INT8-W8A16-MTP)
+Router modelsiz başlar; model listesi ve ayarları yedekle ya da panelden gelir. Yedekte olmayanlar: modeller ve onları çalıştıran motorlar. Model ayarları vLLM'i `/home/ika/vllm_/venv`, llama.cpp'yi `/mnt/2tb_ssd/gguf_models/llama-config` altında arar; ilki sistem diskindedir ve elle yeniden kurulur.
 
-Kurucu GitHub Linux amd64 varlığının SHA-256 değerini denetler, eski dosyaları `/var/backups/llama-swap/` altına yedekler ve yeni YAML'ı llama-swap ikilisiyle doğrular. Canlı geçişte önceki model kataloğunu, Qwen reasoning yanıtını, embedding modeline otomatik takası, unload sonrası GPU taban değerine dönüşü ve panel erişimini kontrol eder. Geçiş denetimi başarısız olursa önceki servisi geri başlatır. Kurulum dosyaları teşhis için diskte kalır.
+`install-router.sh` llama-swap'ın betikte yazan sürümünü SHA-256 özetiyle indirir. Yükseltmek için betikteki sürümü ve özeti değiştirip aynı komutu yeni commit ile çalıştırın: yalnız bir şey değiştiyse ve siz `yes` yazınca yeniden başlatır, yeni sürüm yanıt vermezse öncekini geri koyar. Var olan `/etc/llama-swap/config.yaml` dosyasına dokunmaz.
 
 Yönetim paneline Tailscale, sunucunun loopback adresi ve serviste `LLAMA_ADMIN_LAN_NETWORKS` ile belirtilen yerel ağlar üzerinden doğrudan erişilir. Yerel ağ adresi `http://10.10.10.10:11435/`, Tailscale adresi `http://<TAILSCALE_ADRESİ>:11435/`. `/v1/` API yolları yerel ağ ve Tailscale üzerinden parolasız çalışır. Başka bir sitenin tarayıcıdan yaptığı istekler (yabancı `Origin`) reddedilir; tarayıcıda çalışan başka bir arayüz kullanacaksanız adresini servis dosyasında `LLAMA_ADMIN_ALLOWED_ORIGINS` ile (virgülle ayırarak) tanıtın. `Origin` göndermeyen istemciler (betikler, SDK'lar) etkilenmez. Panel değişikliklerinden önceki yapılandırmalar `/etc/llama-swap/backups/` içinde tutulur. Panel ve servis başlangıç betikleri `/opt/llama-swap-admin`, `/etc/llama-swap/config.yaml`, `/usr/local/bin/llama-swap`, `/etc/systemd/system/llama-swap.service`, `/etc/systemd/system/llama-swap-admin.service` ve `/etc/polkit-1/rules.d/49-llama-swap-admin.rules` yollarını kullanır.
 

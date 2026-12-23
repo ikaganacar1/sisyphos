@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Update the admin panel in /opt/llama-swap-admin to a commit (the first installation is install.sh):
+# Install the admin panel in /opt/llama-swap-admin, or update it to a commit; deploy/install-router.sh comes first:
 #   sudo deploy/install-panel.sh <full 40-character commit sha>
 #
 # Same trust model as install-gateway.sh: root never runs git or Python inside the checkout, installs exactly the
@@ -25,6 +25,9 @@ cd /
 PANEL=/opt/llama-swap-admin
 UNIT=/etc/systemd/system/llama-swap-admin.service
 BACKUP=/var/backups/llama-swap/panel-previous
+ROUTER_ETC=/etc/llama-swap
+RULE=/etc/polkit-1/rules.d/49-llama-swap-admin.rules  # lets the panel restart llama-swap, and nothing else
+DOWNLOADS=/mnt/2tb_ssd/gguf_models/huggingface
 LOCK=/run/sisyphos-panel-install.lock
 # A path the panel answers by itself (a static file): /api/status needs llama-swap, and a good update must not be rolled
 # back because the router happens to be down.
@@ -168,11 +171,24 @@ set_traps() {  # HUP is a dropped terminal (ssh): it must end the run through cl
     trap 'exit 129' HUP
 }
 
+first_install() {  # $1 = exported tree: makes what an update expects to find
+    [[ -d $ROUTER_ETC ]] || die "there is no router here yet: run deploy/install-router.sh first"
+    step "First installation of the panel"
+    install -d -m 0755 "$PANEL"
+    install -d -m 0755 -o llama-swap-admin -g llama-swap-admin "$DOWNLOADS"
+    install -m 0644 "$1/49-llama-swap-admin.rules" "$RULE"
+    /usr/bin/python3 -I -m venv "$PANEL/venv"
+    install -m 0644 "$1/llama-swap-admin.service" "$UNIT"
+    systemctl enable llama-swap-admin
+    note "TAILSCALE_IP and TAILNET_NAME in $UNIT are placeholders: write this machine's own, or restore them with"
+    note "  sudo sisyphos-backup restore <backup> panel"
+}
+
 update_panel() {  # $1 = exported tree with admin/ and llama-swap-admin.service
     local name
     [[ -f $1/admin/app.py && -f $1/admin/requirements.txt && -f $1/llama-swap-admin.service ]] \
         || die "the commit has no admin/app.py, admin/requirements.txt or llama-swap-admin.service"
-    [[ -x $PANEL/venv/bin/pip && -f $UNIT ]] || die "$PANEL or its unit is missing: run install.sh first"
+    if [[ ! -x $PANEL/venv/bin/pip || ! -f $UNIT ]]; then first_install "$1"; fi
     step "Check the new files"
     while IFS= read -r name; do
         if [[ $name == *.py ]]; then
@@ -224,7 +240,7 @@ main() {
     as_owner git -C "$REPO" show "$sha:deploy/install-panel.sh" | cmp -s - "$SCRIPT" \
         || die "this script differs from deploy/install-panel.sh in $sha; run the committed version"
     SRC="$(mktemp -d)"
-    as_owner git -C "$REPO" archive --format=tar "$sha" admin llama-swap-admin.service \
+    as_owner git -C "$REPO" archive --format=tar "$sha" admin llama-swap-admin.service 49-llama-swap-admin.rules \
         | tar -x --no-same-owner --no-same-permissions -C "$SRC"
     if find "$SRC" ! -type f ! -type d -print -quit | grep -q .; then
         die "the exported tree contains links or special files"
