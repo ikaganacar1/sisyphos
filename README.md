@@ -143,7 +143,7 @@ Panelin **Sohbet** sayfası router'daki modellerle konuşmak içindir; sohbet ge
 
 ## Yeni makine
 
-Sistem diski bozulursa ya da makine değişirse sıra budur. Gerekenler: Ubuntu 24.04 tabanlı bir sistem, NVIDIA sürücüsü, `ika` adlı kullanıcı, `/mnt/2tb_ssd` altında veri diski ve `nginx git curl python3-venv docker.io` paketleri. Komutlar deponun kökünden çalışır; veri diski de gittiyse önce depoyu GitHub'dan alın ve modelleri yeniden indirin.
+Sistem diski bozulursa ya da makine değişirse sıra budur. Gerekenler: Ubuntu 24.04 tabanlı bir sistem, NVIDIA sürücüsü, `ika` adlı kullanıcı, `/mnt/2tb_ssd` altında veri diski ve `nginx git curl python3-venv polkitd docker.io` paketleri. Komutlar deponun kökünden çalışır; veri diski de gittiyse önce depoyu GitHub'dan alın ve modelleri yeniden indirin.
 
 ```bash
 sha=$(git rev-parse HEAD)
