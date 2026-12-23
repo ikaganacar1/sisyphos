@@ -98,7 +98,7 @@
     <string name="chats_rename">Yeniden adlandır</string>
     <string name="chats_delete">Sil</string>
     <string name="chats_delete_title">Sohbet silinsin mi?</string>
-    <string name="chats_delete_body">“%1$s” sunucudan da silinir. Bu geri alınamaz.</string>
+    <string name="chats_delete_body">“%1$s” sunucudan da silinir. Bu geri alınamaz. Gecelik yedeklerdeki kopyası bir yıl kadar daha kalır.</string>
     <string name="chats_rename_title">Sohbet adı</string>
     <string name="chats_save">Kaydet</string>
     <string name="chats_cancel">Vazgeç</string>

@@ -16,6 +16,7 @@
     <string name="models_busy_error">Model meşgul: üzerinde çalışan bir yanıt var. Bitince tekrar deneyin.</string>
     <string name="models_network_error">Sunucuya ulaşılamadı.</string>
     <string name="models_generic_error">İşlem yapılamadı.</string>
+    <string name="models_notice_close">Uyarıyı kapat</string>
 
     <!-- Server -->
     <string name="server_title">Sunucu</string>

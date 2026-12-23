@@ -9,9 +9,3 @@ interface ToolNotifier {
     /** Every open tool notification (the pairing was removed). */
     fun cancelAll()
 }
-
-object NoopToolNotifier : ToolNotifier {
-    override fun show(proposalId: String, conversationId: String, timeoutMs: Long) = Unit
-    override fun cancel(proposalId: String) = Unit
-    override fun cancelAll() = Unit
-}

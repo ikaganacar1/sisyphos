@@ -96,12 +96,6 @@ class FakeMessageDao : MessageDao {
 
     override suspend fun unsentIn(conversationId: String) =
         sorted(rows.value.values.filter { it.conversationId == conversationId && LocalStatus.isLocalOnly(it.status) })
-
-    override suspend fun deleteAcceptedByConversation(conversationId: String) {
-        rows.value = rows.value.filterValues {
-            it.conversationId != conversationId || LocalStatus.isLocalOnly(it.status)
-        }
-    }
 }
 
 class FakeRunDao : RunDao {

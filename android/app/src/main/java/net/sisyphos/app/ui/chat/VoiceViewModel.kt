@@ -12,11 +12,11 @@ import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
 import net.sisyphos.app.net.api.Speech
 import net.sisyphos.app.voice.Dictation
-import net.sisyphos.app.voice.DictationNews
 import net.sisyphos.app.voice.DictationState
 import net.sisyphos.app.voice.SoundPlayer
 import net.sisyphos.app.voice.SoundSource
 import net.sisyphos.app.voice.Speaker
+import net.sisyphos.app.voice.VoiceNews
 
 /** What the voice needs from the app; a test gives its own. */
 class VoiceBackend(
@@ -31,8 +31,6 @@ class VoiceBackend(
     val microphone: SoundSource,
     val player: SoundPlayer,
 )
-
-enum class VoiceNews { NOTHING_HEARD, NO_MICROPHONE, CANNOT_READ }
 
 /** The microphone and the reading voice of one chat screen. One of them at a time: the phone would hear itself. */
 class VoiceViewModel(private val backend: VoiceBackend) : ViewModel() {
@@ -49,8 +47,7 @@ class VoiceViewModel(private val backend: VoiceBackend) : ViewModel() {
         onFailed = { messages.trySend(VoiceNews.CANNOT_READ) },
     )
     private val dictation = Dictation(
-        viewModelScope, backend.microphone, backend.transcribe, onText = { texts.trySend(it) },
-        onNews = { messages.trySend(if (it == DictationNews.NOTHING_HEARD) VoiceNews.NOTHING_HEARD else VoiceNews.NO_MICROPHONE) },
+        viewModelScope, backend.microphone, backend.transcribe, onText = { texts.trySend(it) }, onNews = { messages.trySend(it) },
     )
     val listening: StateFlow<DictationState> = dictation.state
     val reading: StateFlow<String?> = speaker.reading

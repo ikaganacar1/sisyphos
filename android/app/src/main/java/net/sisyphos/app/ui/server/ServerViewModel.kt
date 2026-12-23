@@ -59,20 +59,13 @@ data class ServerUiState(
     val samples: Int = 0,
     val sampleSeconds: Double = 5.0,
     val health: HealthUi = HealthUi(),
-) {
-    /** The gateway reported no sample yet (`sampled_at` is null). */
-    val sampleUnknown: Boolean get() = snapshot != null && snapshot.sampledAt == null
-}
+)
 
 /** Whole seconds since [sampledAt] (ISO-8601), or null when it is missing or unparsable; never negative. */
 fun sampleAgeSeconds(sampledAt: String?, nowMs: Long): Long? {
     val sampled = sampledAt?.let { runCatching { Instant.parse(it) }.getOrNull() } ?: return null
     return ((nowMs - sampled.toEpochMilli()) / 1000).coerceAtLeast(0)
 }
-
-/** Whole seconds since the epoch millisecond [lastSeenMs], or null when never seen; never negative. */
-fun lastSeenAgeSeconds(lastSeenMs: Long?, nowMs: Long): Long? =
-    lastSeenMs?.let { ((nowMs - it) / 1000).coerceAtLeast(0) }
 
 class ServerViewModel(
     private val fetch: suspend () -> MonitorSnapshot,

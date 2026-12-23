@@ -30,7 +30,8 @@ sealed interface DictationState {
     data object Failed : DictationState
 }
 
-enum class DictationNews { NOTHING_HEARD, NO_MICROPHONE }
+/** What the owner is told about the voice; the last one is about reading aloud. */
+enum class VoiceNews { NOTHING_HEARD, NO_MICROPHONE, CANNOT_READ }
 
 /** Tap, speak, tap: the recording stays in memory and goes to the server's recogniser; the text comes back once. */
 class Dictation(
@@ -38,7 +39,7 @@ class Dictation(
     private val source: SoundSource,
     private val transcribe: suspend (ByteArray) -> String,
     private val onText: (String) -> Unit,
-    private val onNews: (DictationNews) -> Unit,
+    private val onNews: (VoiceNews) -> Unit,
 ) {
     private val _state = MutableStateFlow<DictationState>(DictationState.Off)
     val state: StateFlow<DictationState> = _state.asStateFlow()
@@ -56,7 +57,7 @@ class Dictation(
                 throw e
             } catch (_: Exception) {
                 _state.value = DictationState.Off
-                onNews(DictationNews.NO_MICROPHONE)
+                onNews(VoiceNews.NO_MICROPHONE)
             }
         }
     }
@@ -80,7 +81,7 @@ class Dictation(
         job?.cancel()
         if (pcm.size() < MIN_BYTES) {
             _state.value = DictationState.Off
-            onNews(DictationNews.NOTHING_HEARD)
+            onNews(VoiceNews.NOTHING_HEARD)
         } else {
             send()
         }
@@ -103,7 +104,7 @@ class Dictation(
             }
             pcm.reset()
             _state.value = DictationState.Off
-            if (text.isBlank()) onNews(DictationNews.NOTHING_HEARD) else onText(text.trim())
+            if (text.isBlank()) onNews(VoiceNews.NOTHING_HEARD) else onText(text.trim())
         }
     }
 

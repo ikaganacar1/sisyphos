@@ -91,16 +91,6 @@ class ServerViewModelTest {
     private lateinit var vmRef: ServerViewModel
 
     @Test
-    fun nullSampledAtMeansNotKnownYet() = runTest(dispatcher) {
-        val vm = vm()
-        val collector = launch { vm.state.collect { } }
-        assertFalse(vm.state.value.sampleUnknown)
-        vm.pollOnce()
-        assertTrue(vm.state.value.sampleUnknown)
-        collector.cancel()
-    }
-
-    @Test
     fun alertsAndConnectionFlowThrough() = runTest(dispatcher) {
         val vm = vm()
         val collector = launch { vm.state.collect { } }
@@ -118,8 +108,6 @@ class ServerViewModelTest {
         assertEquals(0L, sampleAgeSeconds("2026-12-22T10:00:30Z", now))
         assertNull(sampleAgeSeconds(null, now))
         assertNull(sampleAgeSeconds("garbage", now))
-        assertEquals(4L, lastSeenAgeSeconds(now - 4_500, now))
-        assertNull(lastSeenAgeSeconds(null, now))
     }
 
     private fun loads(vararg values: MonitorSnapshot): ServerViewModel {

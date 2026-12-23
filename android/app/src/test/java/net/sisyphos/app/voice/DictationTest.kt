@@ -20,7 +20,7 @@ class DictationTest {
     private var open = 0
     private val sent = mutableListOf<ByteArray>()
     private val texts = mutableListOf<String>()
-    private val news = mutableListOf<DictationNews>()
+    private val news = mutableListOf<VoiceNews>()
     private var answer: suspend () -> String = { "Merhaba. " }
 
     private fun TestScope.dictation() = Dictation(
@@ -63,7 +63,7 @@ class DictationTest {
         d.start()
         sound.send(ShortArray(SOUND_RATE / 10))
         d.finish()
-        assertEquals(listOf(DictationNews.NOTHING_HEARD), news)
+        assertEquals(listOf(VoiceNews.NOTHING_HEARD), news)
         assertTrue(sent.isEmpty() && texts.isEmpty() && open == 0)
     }
 
@@ -74,7 +74,7 @@ class DictationTest {
         d.start()
         sound.send(second(0))
         d.finish()
-        assertEquals(listOf(DictationNews.NOTHING_HEARD), news)
+        assertEquals(listOf(VoiceNews.NOTHING_HEARD), news)
         assertTrue(texts.isEmpty())
     }
 
@@ -125,7 +125,7 @@ class DictationTest {
     fun aMicrophoneThatDoesNotOpenIsSaid() = runTest(UnconfinedTestDispatcher()) {
         val d = Dictation(backgroundScope, { flow { throw IOException("busy") } }, { "" }, { texts += it }, { news += it })
         d.start()
-        assertEquals(listOf(DictationNews.NO_MICROPHONE), news)
+        assertEquals(listOf(VoiceNews.NO_MICROPHONE), news)
         assertEquals(DictationState.Off, d.state.value)
     }
 

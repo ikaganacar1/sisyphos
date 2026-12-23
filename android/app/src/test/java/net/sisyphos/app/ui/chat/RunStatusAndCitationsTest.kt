@@ -122,11 +122,6 @@ class RunStatusAndCitationsTest {
     }
 
     @Test
-    fun citedListsKnownNumbersOnceInOrder() {
-        assertEquals(listOf(2, 1), Citations.cited("a [2] b [1] c [2] d [7] `[3]`", sources))
-    }
-
-    @Test
     fun onlyWebUrlsOpen() {
         assertTrue(Citations.isWebUrl("https://a.example"))
         assertFalse(Citations.isWebUrl("intent://x"))

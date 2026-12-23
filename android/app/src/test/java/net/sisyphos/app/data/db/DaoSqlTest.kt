@@ -235,18 +235,7 @@ class DaoSqlTest {
     }
 
     @Test
-    fun aDeletedConversationKeepsOnlyWhatTheServerHasNotAccepted() = runBlocking {
-        val dao = db.messages()
-        dao.upsertAll(
-            listOf(
-                message("done", status = "done"), message("pending", status = "pending"),
-                message("sending", status = "sending"), message("failed", status = "send_failed"),
-                message("other", conversation = "c2"),
-            ),
-        )
-        dao.deleteAcceptedByConversation("c1")
-        assertEquals(listOf("sending", "failed").sorted(), dao.observe("c1").first().map { it.id }.sorted())
-        assertEquals(1, dao.countIn("c2"))
+    fun theProposalsOfAConversationAreFoundByIt() = runBlocking {
         db.journal().insertIgnore(journal("p1"))
         assertEquals(listOf("p1"), db.journal().proposalIdsIn("c1"))
         assertEquals(emptyList<String>(), db.journal().proposalIdsIn("c2"))

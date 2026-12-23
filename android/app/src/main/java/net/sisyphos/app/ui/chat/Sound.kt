@@ -15,6 +15,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LifecycleStartEffect
 import net.sisyphos.app.R
+import net.sisyphos.app.voice.VoiceNews
 
 class Sound(val mic: MicControls, val aloud: ReadAloud)
 

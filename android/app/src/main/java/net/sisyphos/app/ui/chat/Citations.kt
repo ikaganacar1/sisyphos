@@ -12,13 +12,6 @@ object Citations {
     private val MARKER = Regex("""\[(\d{1,3})](?!\()""")
     internal val FENCE = Regex("""(?s)```.*?(?:```|\z)|`[^`\n]*`""")
 
-    /** The source numbers the text cites, in order of first use, only those that exist in [sources]. */
-    fun cited(text: String, sources: List<SourceDto>): List<Int> {
-        val known = sources.map { it.n }.toSet()
-        return plainParts(text).flatMap { MARKER.findAll(it).map { m -> m.groupValues[1].toInt() }.toList() }
-            .filter { it in known }.distinct()
-    }
-
     /**
      * Rewrites every `[n]` that names a known source with an http(s) URL into a markdown link to that URL, so a
      * tap opens the page. Markers inside code, unknown numbers and unsafe URLs stay plain text.

@@ -13,12 +13,17 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -82,6 +87,7 @@ fun ModelsTab(container: AppContainer) {
         onUnload = vm::requestUnload,
         onConfirmUnload = vm::confirmUnload,
         onDismissUnload = vm::dismissUnload,
+        onDismissNotice = vm::dismissNotice,
     )
 }
 
@@ -93,6 +99,7 @@ internal fun ModelsContent(
     onUnload: (String) -> Unit,
     onConfirmUnload: () -> Unit,
     onDismissUnload: () -> Unit,
+    onDismissNotice: () -> Unit = {},
 ) {
     val list = rememberLazyListState()
     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
@@ -103,16 +110,21 @@ internal fun ModelsContent(
                 Modifier.statusBarsPadding().padding(horizontal = 16.dp, vertical = 8.dp).fillMaxWidth(), MaterialTheme.shapes.medium,
                 MaterialTheme.colorScheme.errorContainer,
             ) {
-                Text(
-                    stringResource(
-                        when (notice) {
-                            ModelsNotice.BUSY -> R.string.models_busy_error
-                            ModelsNotice.NETWORK -> R.string.models_network_error
-                            ModelsNotice.GENERIC -> R.string.models_generic_error
-                        },
-                    ),
-                    Modifier.padding(16.dp), color = MaterialTheme.colorScheme.onErrorContainer, style = MaterialTheme.typography.bodyMedium,
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        stringResource(
+                            when (notice) {
+                                ModelsNotice.BUSY -> R.string.models_busy_error
+                                ModelsNotice.NETWORK -> R.string.models_network_error
+                                ModelsNotice.GENERIC -> R.string.models_generic_error
+                            },
+                        ),
+                        Modifier.weight(1f).padding(16.dp), color = MaterialTheme.colorScheme.onErrorContainer, style = MaterialTheme.typography.bodyMedium,
+                    )
+                    IconButton(onDismissNotice) {
+                        Icon(Icons.Outlined.Close, stringResource(R.string.models_notice_close), Modifier.size(20.dp), MaterialTheme.colorScheme.onErrorContainer)
+                    }
+                }
             }
         }
         LazyColumn(Modifier.fillMaxSize(), list, contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp)) {

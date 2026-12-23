@@ -118,7 +118,7 @@ sudo sisyphos-backup check                        # en yenisini baştan sona oku
 sudo sisyphos-backup restore <yedek> <bölüm>      # gateway, panel, router ya da phone-key
 ```
 
-Sohbetler, ekler, sertifikalar, panel ve router ayarları ve Android imza anahtarı tek dosyada `/mnt/2tb_ssd/sisyphos-backup` altına gider; içinde özel anahtarlar olduğu için yalnız root okuyabilir. Bir yedek ancak yeniden okunup doğrulanınca "alındı" sayılır. 14 günlük, 8 haftalık ve 12 aylık yedek saklanır. Modeller yedeklenmez, yeniden indirilir.
+Sohbetler, ekler, sertifikalar, panel ve router ayarları ve Android imza anahtarı tek dosyada `/mnt/2tb_ssd/sisyphos-backup` altına gider; içinde özel anahtarlar olduğu için yalnız root okuyabilir. Bir yedek ancak yeniden okunup doğrulanınca "alındı" sayılır. 14 günlük, 8 haftalık ve 12 aylık yedek saklanır; silinen bir sohbet de eski yedeklerde bu süre boyunca kalır. Modeller yedeklenmez, yeniden indirilir.
 
 `restore` önce yedeği doğrular ve onay ister. Bugünkü dosyaları silmez, `/var/backups/sisyphos-restore/` altına taşır; yarıda kalırsa geri koyar. Yeni bir makinede önce router, panel ve gateway kurulur, sonra bölümler geri yüklenir. İki disk aynı makinede olduğundan yangın ya da hırsızlığa karşı arada bir dosyayı başka bir yere de kopyalayın.
 

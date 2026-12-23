@@ -44,8 +44,6 @@ interface EventNotifier {
     fun onRunFinished(conversationId: String?, assistantMessageId: String, error: RunErrorData?) {}
 }
 
-object NoopEventNotifier : EventNotifier
-
 /**
  * Applies server events to Room (A9, A10, spec §5.2). Each event and the advance of `last_seq` are written in
  * one transaction. REST reads that an event needs happen outside it: a delta resync before the transaction,

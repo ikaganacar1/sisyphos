@@ -125,12 +125,6 @@ interface MessageDao {
             "ORDER BY created_at ASC, id ASC",
     )
     suspend fun unsentIn(conversationId: String): List<MessageEntity>
-
-    /** Everything of the conversation except what the server has not accepted yet (those exist only here). */
-    @Query(
-        "DELETE FROM messages WHERE conversation_id = :conversationId AND status NOT IN ('sending', 'send_failed')",
-    )
-    suspend fun deleteAcceptedByConversation(conversationId: String)
 }
 
 @Dao
