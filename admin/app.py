@@ -307,10 +307,10 @@ def apply_change(change, store):
             new = (change.payload["text"] if change.action == "raw" else
                    mutate_config(old, change.action, change.payload))
             # Render before writing: a file the panel cannot show must never be saved.
-            describe(new)
+            view = describe(new)
             if new != old:
                 atomic_save(CONFIG, old, new)
-                follow_tuning(store, change)
+                follow_tuning(store, change, {model["name"] for model in view["models"]})
             return describe(new, tuned_models(store)), new != old
     except (YAMLError, ValueError, TypeError, KeyError) as exc:
         raise HTTPException(422, str(exc)) from exc
@@ -699,15 +699,14 @@ def tuned_models(store):
         return {row[0] for row in db.execute("SELECT model FROM tuning")}
 
 
-def follow_tuning(store, change):
-    """Live tuning is keyed by model name: move it on a rename, drop it on a delete."""
+def follow_tuning(store, change, models):
+    """Live tuning is keyed by model name: move it on a rename, drop it when no such model is left."""
     old, name = change.payload.get("old"), change.payload.get("name")
     with closing(store.connect()) as db, db:
-        if change.action == "delete" and old:
-            db.execute("DELETE FROM tuning WHERE model = ?", (old,))
-        elif change.action in {"model", "model_yaml"} and old and name and name != old:
-            db.execute("DELETE FROM tuning WHERE model = ?", (name,))
-            db.execute("UPDATE tuning SET model = ? WHERE model = ?", (name, old))
+        if change.action in {"model", "model_yaml"} and old and name and name != old:
+            db.execute("UPDATE OR REPLACE tuning SET model = ? WHERE model = ?", (name, old))
+        gone = [row for row in db.execute("SELECT model FROM tuning").fetchall() if row["model"] not in models]
+        db.executemany("DELETE FROM tuning WHERE model = ?", [tuple(row) for row in gone])
 
 
 def tuning_for(store, name):

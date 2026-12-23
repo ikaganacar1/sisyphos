@@ -49,6 +49,24 @@ def test_delete_removes_the_tuning_so_a_reused_name_starts_clean(panel):
     assert tuning(panel, "gamma") == {}
 
 
+def test_a_model_taken_out_of_the_whole_file_takes_its_tuning_along(panel):
+    panel.module.CONFIG.write_text(THREE)
+    tune(panel, "gamma", {"top_k": 5})
+    tune(panel, "beta", {"top_k": 7})
+    change(panel, "raw", {"text": THREE.replace("  gamma:", "  delta:")})
+    change(panel, "raw", {"text": THREE})
+    assert tuning(panel, "gamma") == {} and tuning(panel, "beta") == {"top_k": 7}
+
+
+def test_a_rename_replaces_the_tuning_an_earlier_model_of_that_name_left(panel):
+    panel.module.CONFIG.write_text(THREE)
+    tune(panel, "beta", {"top_k": 7})
+    tune(panel, "gamma", {"top_k": 5})
+    panel.module.CONFIG.write_text("models:\n  gamma:\n    cmd: /usr/bin/llama-server --model /m/g.gguf --port ${PORT}\n")
+    change(panel, "model_yaml", {"old": "gamma", "name": "beta", "yaml": "cmd: /usr/bin/llama-server --model /m/g.gguf --port ${PORT}\n"})
+    assert tuning(panel, "beta") == {"top_k": 5}
+
+
 def test_config_view_marks_models_with_live_tuning(panel):
     panel.module.CONFIG.write_text(THREE)
     tune(panel, "gamma", {"top_p": 0.5})
