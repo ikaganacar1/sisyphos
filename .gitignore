@@ -14,7 +14,7 @@ admin/.superdesign/
 
 # Measurement logs and raw benchmark output
 *.log
-# Fixture used by test_loading.py
+# Fixture of admin/tests/test_loading.py
 !admin/tests/data/agent-live.log
 
 # Secrets and host-specific material: never commit

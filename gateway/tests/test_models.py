@@ -39,7 +39,7 @@ def test_load_capabilities(tmp_path):
 
 @pytest.mark.anyio
 async def test_list_hides_embeddings_and_marks_vision(catalog, fake):
-    fake.tuning["muse-fast"] = {"temperature": 0.3}
+    fake.models[0]["tuned"] = True
     fake.loading_items = [job("starting", "Ağırlıklar okunuyor", time.time())]
     items = {item["name"]: item for item in await catalog.list()}
     assert set(items) == {"muse-fast", "qwen3.8-27b"}
@@ -156,3 +156,20 @@ async def test_settle_publishes_a_settled_state_at_once(catalog, fake, tmp_path)
     bus = EventBus(Store(tmp_path / "db.sqlite"))
     await catalog.settle(bus, "qwen3.8-27b", timeout_s=1, interval_s=0.01)
     assert state_events(bus) == ["unloaded"]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("fields,context", [
+    ({"max-model-len": "65536"}, 65536), ({"context": "32768"}, 32768), ({"context": "32768", "parallel": "4"}, 8192),
+    ({"max-model-len": "auto"}, None), ({"context": "0"}, None), ({}, None), (None, None)])
+async def test_the_context_of_a_model_is_what_one_request_may_use(catalog, fake, fields, context):
+    fake.models[0]["fields"] = fields
+    assert await catalog.context("muse-fast") == context
+
+
+@pytest.mark.anyio
+async def test_a_context_that_cannot_be_read_is_not_known(catalog, fake):
+    assert await catalog.context("gone") is None
+    fake.online = False
+    fake.fail_paths.add("/api/config")
+    assert await catalog.context("muse-fast") is None

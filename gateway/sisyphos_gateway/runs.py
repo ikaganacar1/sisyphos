@@ -17,7 +17,7 @@ from .doctor.ask import chat_section, chat_section_without_report
 from .errors import ApiError
 from .gate import ModelGate
 from .ids import new_id
-from .prompt import MAX_IMAGES, Attachment, build_messages, fit_sources, source_budget
+from .prompt import MAX_IMAGES, Attachment, budget_for, build_messages, fit_sources, source_budget
 from .serverrun import NO_SERVER_TOOLS, READING, describe, health, no_health
 from .store import DEFAULT_TITLE, TERMINAL_RUN_STATES, iso, utcnow
 from .toolcalls import ToolCallAssembler, assistant_echo
@@ -404,12 +404,13 @@ class RunManager:
         if run["server"]:  # after the search: what the doctor says never enters a query (doctor spec §6.3)
             server = (chat_section(report, tools=session is not None and session.has("server")) if report is not None
                       else chat_section_without_report(progress["health"]["error"]))
+        budget = budget_for(await self._catalog.context(run["model"]), tools=session is not None)
         if sources:
             documents = [f for m in remembered for f in m.get("files", ()) if f.kind != "image"]
-            sources = fit_sources(sources, source_budget(user["text"], attachments, history_documents=documents,
+            sources = fit_sources(sources, source_budget(user["text"], attachments, budget, history_documents=documents,
                                                          server=server))
         def build(files: bool = True) -> list[dict]:
-            return build_messages(remembered, user["text"], attachments, sources, tools=phone,
+            return build_messages(remembered, user["text"], attachments, sources, budget, tools=phone,
                                   history_files=files, server=server)
 
         messages = build()

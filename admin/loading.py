@@ -117,10 +117,10 @@ class Startup:
         line = ANSI.sub("", line[:2048])
         if self.backend == "vllm" and (stamp := STAMP.search(line)):
             try:
-                now = time.localtime(self.start)
-                at = time.mktime(
-                    time.strptime(f"{now.tm_year}-" + stamp[1], "%Y-%m-%d %H:%M:%S")
-                )
+                start = time.localtime(self.start)
+                # The lines name no year: in a start of December, a line of January is of the next one.
+                year = start.tm_year + (start.tm_mon == 12 and stamp[1].startswith("01"))
+                at = time.mktime(time.strptime(f"{year}-{stamp[1]}", "%Y-%m-%d %H:%M:%S"))
                 if at < self.start - 3 or at > time.time() + 5:
                     self.replay = True
                     return

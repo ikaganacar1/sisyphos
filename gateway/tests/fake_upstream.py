@@ -19,7 +19,6 @@ class FakeUpstream:
             {"name": "embedding-gemma2", "backend": "llama-server", "embeddings": True},
         ]
         self.states = {"muse-fast": "ready", "qwen3.8-27b": "unloaded", "embedding-gemma2": "unloaded"}
-        self.tuning: dict[str, dict] = {}
         self.reasoning: list[str] = []
         self.reply = ["Mer", "haba", "!"]
         self.cut_after: int | None = None  # end the stream after this many content pieces, with no finish
@@ -69,11 +68,9 @@ class FakeUpstream:
 
         @app.get("/api/config")
         async def config():
+            if "/api/config" in self.fail_paths:
+                return JSONResponse({"detail": "down"}, 503)
             return {"models": self.models}
-
-        @app.get("/api/tuning")
-        async def tuning(model: str):
-            return self.tuning.get(model, {})
 
         @app.post("/api/models/{action}")
         async def model_action(action: str, request: Request):

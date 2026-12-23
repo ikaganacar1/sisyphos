@@ -11,6 +11,8 @@ CHARS_PER_TOKEN = 3
 IMAGE_TOKEN_ALLOWANCE = 1000
 MIN_SHARE_TOKENS = 200
 MAX_IMAGES = 8  # in one request, the current message's first
+BUDGET_TOKENS = 24_000  # of a prompt, when nobody knows the model's context
+LARGEST_BUDGET = 45_000  # more would only make every answer start later
 HISTORY_DOCUMENTS_RESERVE = 8_000  # at most, on top of the history reserve, for web sources to leave to old documents
 DOCUMENT_DROPPED = "(Bu dosya bağlam sınırı nedeniyle artık gönderilmiyor.)"
 SYSTEM_PROMPT = ("Sen Sisyphos'sun: Kağan'ın kendi sunucusunda çalışan yerel bir asistansın. "
@@ -138,7 +140,14 @@ def _text_with_documents(user_text: str, documents) -> str:
     return _defuse(user_text) + "".join(_block(document) for document in documents)
 
 
-def source_budget(user_text: str, attachments=(), budget_tokens: int = 24_000, history_reserve: int = 4_000,
+def budget_for(context: int | None, tools: bool) -> int:
+    """How long a prompt may be. The rest of the context is for thinking and the answer, and for what estimate_tokens
+    misses: measured on both local models, prose and code take 0.7 to 0.95 of the estimate, dense logs up to 1.27."""
+    budget = min(LARGEST_BUDGET, context * 7 // 10) if context else BUDGET_TOKENS
+    return min(budget, BUDGET_TOKENS) if tools else budget  # up to five tool results of 16 KiB come on top
+
+
+def source_budget(user_text: str, attachments=(), budget_tokens: int = BUDGET_TOKENS, history_reserve: int = 4_000,
                   today: date | None = None, history_documents=(), server: str = "") -> int:
     """Tokens left for source blocks after the system prompt, the user text, documents, images and a history reserve.
 
@@ -237,7 +246,7 @@ def _image_parts(images) -> list[dict]:
 
 
 def build_messages(history: list[dict], user_text: str, attachments=(), sources=(),
-                   budget_tokens: int = 24_000, today: date | None = None, tools: bool = False,
+                   budget_tokens: int = BUDGET_TOKENS, today: date | None = None, tools: bool = False,
                    history_files: bool = True, server: str = "") -> list[dict]:
     """The chat messages of a run. A history entry may carry `files` (Attachments of its turn): they come back in the
     same user turn, with what the budget leaves after the history texts, newest turn first (documents that do not fit

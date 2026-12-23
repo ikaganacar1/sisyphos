@@ -83,9 +83,8 @@ class ModelCatalog:
             self._upstream.config_models(), self._upstream.status(), self._upstream.loading())
         jobs = {item["model"]: item for item in loading.get("items", [])}
         visible = [model for model in models if not model["embeddings"]]
-        tunings = await asyncio.gather(*(self._upstream.tuning(m["name"]) for m in visible), return_exceptions=True)
         items = []
-        for model, tuning in zip(visible, tunings):
+        for model in visible:
             name = model["name"]
             job = jobs.get(name)
             items.append({
@@ -96,11 +95,21 @@ class ModelCatalog:
                 "verified": self.capabilities.vision.get(name, False),
                 "tools_verified": self.capabilities.tools.get(name, False),
                 "state": states.get(name, "unknown"),
-                "tuning_active": isinstance(tuning, dict) and bool(tuning),
+                "tuning_active": model["tuned"],
                 "loading": {"stage": job["stage"], "elapsed_s": job["elapsed_s"]}
                 if job and job["state"] == "starting" else None,
             })
         return items
+
+    async def context(self, name: str) -> int | None:
+        """How many tokens one request may use, prompt and answer together; None when the model's settings do not say."""
+        try:
+            fields = next((m["fields"] for m in await self._upstream.config_models() if m["name"] == name), {})
+            # llama-server shares its context out among the requests it can answer at once.
+            tokens = int(fields.get("max-model-len") or int(fields["context"]) // int(fields.get("parallel") or 1))
+        except (UpstreamError, KeyError, ValueError, ZeroDivisionError):
+            return None
+        return tokens if tokens > 0 else None
 
     async def state_of(self, name: str) -> str:
         """The panel's current state of a model (ready, unloaded, ...); "unknown" if it cannot be read."""

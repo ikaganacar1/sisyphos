@@ -22,6 +22,7 @@ PDF_TIMEOUT_SECONDS = 22.0
 PDF_MAX_OUTPUT = MAX_TEXT_CHARS * 12 + 4096  # `ensure_ascii` JSON: a surrogate pair takes 12 bytes
 PDF_SLOTS = 4  # children at once
 PDF_WAIT_SECONDS = 5.0  # for a free slot; with the time limit above still under the phone's 30 s
+IMAGE_FORMATS = ("JPEG", "PNG", "WEBP")  # what sniff() lets through; Pillow would also try forty others
 TEXT_EXTENSIONS = (".txt", ".md", ".markdown", ".csv", ".log", ".json")
 Image.MAX_IMAGE_PIXELS = 50_000_000
 LOG = logging.getLogger(__name__)
@@ -65,7 +66,7 @@ def process(data: bytes, declared_mime: str, filename: str) -> Processed:
 
 def _image(data: bytes, filename: str) -> Processed:
     try:
-        with Image.open(io.BytesIO(data)) as source:
+        with Image.open(io.BytesIO(data), formats=IMAGE_FORMATS) as source:
             if source.width * source.height > MAX_IMAGE_PIXELS:
                 raise ApiError(413, "image_too_large", "Görsel çok büyük (en fazla 40 megapiksel).")
             if source.format == "JPEG":

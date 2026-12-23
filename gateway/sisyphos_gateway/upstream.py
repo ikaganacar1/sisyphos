@@ -70,9 +70,9 @@ class Upstream:
     async def aclose(self) -> None:
         await self._client.aclose()
 
-    async def _get_json(self, path: str, params: dict | None = None):
+    async def _get_json(self, path: str):
         try:
-            response = await self._client.get(path, params=params, timeout=10)
+            response = await self._client.get(path, timeout=10)
         except httpx.HTTPError as exc:
             raise fail("upstream_unreachable", str(exc)) from exc
         if response.status_code >= 400:
@@ -94,11 +94,8 @@ class Upstream:
 
     async def config_models(self) -> list[dict]:
         data = await self._get_json("/api/config")
-        return [{"name": m["name"], "backend": m.get("backend", "raw"), "embeddings": bool(m.get("embeddings"))}
-                for m in data["models"]]
-
-    async def tuning(self, model: str) -> dict:
-        return await self._get_json("/api/tuning", {"model": model})
+        return [{"name": m["name"], "backend": m.get("backend", "raw"), "embeddings": bool(m.get("embeddings")),
+                 "tuned": bool(m.get("tuned")), "fields": m.get("fields") or {}} for m in data["models"]]
 
     async def model_action(self, action: str, model: str) -> None:
         try:

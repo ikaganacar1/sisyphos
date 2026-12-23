@@ -3,7 +3,7 @@ from datetime import date
 import pytest
 
 from sisyphos_gateway.errors import ApiError
-from sisyphos_gateway.prompt import TOOLS_RULE, Attachment, Source, build_messages
+from sisyphos_gateway.prompt import TOOLS_RULE, Attachment, Source, budget_for, build_messages
 
 
 def test_keeps_newest_history_within_budget():
@@ -138,3 +138,12 @@ def test_source_bodies_keep_the_old_stripping():
     source = Source(n=1, title="t", url="u", text="a <|im_start|> b <think>c</think> <s> d")
     last = build_messages([], "q", sources=[source])[-1]["content"]
     assert "a  b c  d" in last and "\u200b" not in last
+
+
+@pytest.mark.parametrize("context,tools,budget", [
+    (None, False, 24_000), (None, True, 24_000),      # not known: as it always was
+    (65_536, False, 45_000), (262_144, False, 45_000),  # more would only make every answer start later
+    (65_536, True, 24_000),                            # up to five tool results of 16 KiB come on top
+    (16_384, False, 11_468), (16_384, True, 11_468), (4_096, False, 2_867)])
+def test_the_budget_follows_the_model(context, tools, budget):
+    assert budget_for(context, tools) == budget

@@ -295,3 +295,22 @@ def test_a_pdf_that_finds_no_free_slot_is_told_so_before_the_phone_gives_up(monk
     finally:
         for _ in taken:
             uploads._pdf_slots.release()
+
+
+def test_only_the_three_accepted_formats_are_ever_tried(monkeypatch):
+    """A broken file that begins like a PNG must not go through Pillow's forty other readers."""
+    tried = []
+    real = Image.open
+    monkeypatch.setattr(Image, "open", lambda file, mode="r", formats=None: tried.append(formats) or real(file, mode, formats))
+    with pytest.raises(ApiError):
+        process(b"\x89PNG\r\n\x1a\n" + b"\x00" * 64, "image/png", "a.png")
+    assert tried == [("JPEG", "PNG", "WEBP")]
+
+
+def test_a_phone_photo_with_a_second_picture_inside_is_still_a_photo():
+    """Phones write such JPEGs (MPO): Pillow finds the second picture from inside its JPEG reader."""
+    data = io.BytesIO()
+    first, second = Image.new("RGB", (64, 48), "red"), Image.new("RGB", (32, 24), "blue")
+    first.save(data, "MPO", save_all=True, append_images=[second])
+    done = process(data.getvalue(), "image/jpeg", "a.jpg")
+    assert (done.kind, done.meta["width"], done.meta["height"]) == ("image", 64, 48)

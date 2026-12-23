@@ -940,3 +940,18 @@ def test_shutdown_cancels_a_pending_settle(settings, fake, monkeypatch):
 
 async def _loading():
     return "loading"
+
+
+@pytest.mark.parametrize("context,first_kept", [("65536", True), ("16384", False)])
+def test_a_long_conversation_fills_the_context_of_its_model(client, device, ctx, fake, context, first_kept):
+    """60 questions, about 42,000 tokens: all of them fit muse-fast, and a small model is not sent too much."""
+    fake.models[0]["fields"] = {"max-model-len": context}
+    created = new_conversation(client, device["headers"])
+    for number in range(60):
+        ctx.store.add_message(created["id"], "user", f"Soru {number}: " + "kısa bir soru metni " * 8)
+        ctx.store.add_message(created["id"], "assistant", f"Cevap {number}: " + "yaklaşık iki yüz kelimelik bir cevap metni " * 45)
+    run = wait_run(client, device["headers"], send(client, device["headers"], created["id"]).json()["run_id"])
+    sent = fake.requests[-1]["messages"]
+    assert run["state"] == "done"
+    assert any(str(m["content"]).startswith("Soru 0:") for m in sent) is first_kept
+    assert sum(len(m["content"]) for m in sent) / 3 < int(context) * 0.75
