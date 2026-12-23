@@ -815,7 +815,7 @@ def test_the_first_panel_on_a_machine(tmp_path):
 
 
 def test_a_first_panel_that_was_cut_short_starts_over(tmp_path):
-    body = FIRST + MAKES_VENV + 'touch "$T/no-network"; (update_panel "$T/new") || true; rm -r "$T/no-network" "$PANEL/venv"; update_panel "$T/new"'
+    body = FIRST + MAKES_VENV + 'touch "$T/no-network"; (update_panel "$T/new") || true; rm -rf "$T/no-network" "$PANEL/venv" "$T/new/verify"; update_panel "$T/new"'
     result, root = panel(tmp_path, body)
     assert result.returncode == 0, result.stderr
     assert (root / "opt/app.py").read_text() == 'x = "good-new"\n'
