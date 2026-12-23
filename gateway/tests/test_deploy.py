@@ -794,18 +794,31 @@ install() { local arguments=(); while (($#)); do case $1 in -o|-g) shift 2 ;; *)
 '''
 
 
-def test_the_first_panel_on_a_machine(tmp_path):
-    """The venv is a real one; only its pip would need the network."""
-    fake_pip = r'''pip_of() { :; }; eval "$(declare -f first_install | sed '1s/first_install/really_first/')"
-first_install() { really_first "$1"; printf '#!/bin/bash\necho "pip $*" >> "%s/calls"\n' "$T" > "$PANEL/venv/bin/pip"; }
+MAKES_VENV = r'''mkdir "$ROUTER_ETC"
+/usr/bin/python3() {  # -I -m venv <folder>
+    mkdir -p "$4/bin"; ln -s "$(type -P python3)" "$4/bin/python"
+    printf '#!/bin/bash\necho "pip $*" >> "%s/calls"; [[ ! -e %s/no-network ]]\n' "$T" "$T" > "$4/bin/pip"; chmod +x "$4/bin/pip"
+}
 '''
-    result, root = panel(tmp_path, FIRST + fake_pip + 'mkdir "$ROUTER_ETC"; update_panel "$T/new"')
+
+
+def test_the_first_panel_on_a_machine(tmp_path):
+    result, root = panel(tmp_path, FIRST + MAKES_VENV + 'update_panel "$T/new"')
     assert result.returncode == 0, result.stderr
     assert (root / "opt/app.py").read_text() == 'x = "good-new"\n' and (root / "rule").read_text() == "rule\n"
     done = calls(root)
-    assert "systemctl enable llama-swap-admin" in done and "systemctl restart llama-swap-admin" in done
-    assert any(call.startswith("pip install") for call in done)  # the pins: there were none before
-    assert "placeholder.example" in (root / "llama-swap-admin.service").read_text() and "placeholders" in result.stdout
+    pins = next(i for i, call in enumerate(done) if call.startswith("pip install"))
+    verified = next(i for i, call in enumerate(done) if call.startswith("systemd-analyze verify"))
+    assert pins < verified < done.index("systemctl restart llama-swap-admin")  # the check wants the unit's program there
+    assert "systemctl enable llama-swap-admin" in done and "placeholders" in result.stdout
+    assert "placeholder.example" in (root / "llama-swap-admin.service").read_text()
+
+
+def test_a_first_panel_that_was_cut_short_starts_over(tmp_path):
+    body = FIRST + MAKES_VENV + 'touch "$T/no-network"; (update_panel "$T/new") || true; rm -r "$T/no-network" "$PANEL/venv"; update_panel "$T/new"'
+    result, root = panel(tmp_path, body)
+    assert result.returncode == 0, result.stderr
+    assert (root / "opt/app.py").read_text() == 'x = "good-new"\n'
 
 
 def test_a_panel_without_a_router_points_to_its_installer(tmp_path):

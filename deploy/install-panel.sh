@@ -178,7 +178,9 @@ first_install() {  # $1 = exported tree: makes what an update expects to find
     install -d -m 0755 -o llama-swap-admin -g llama-swap-admin "$DOWNLOADS"
     install -m 0644 "$1/49-llama-swap-admin.rules" "$RULE"
     /usr/bin/python3 -I -m venv "$PANEL/venv"
-    install -m 0644 "$1/llama-swap-admin.service" "$UNIT"
+    "$PANEL/venv/bin/pip" install --quiet --disable-pip-version-check -r "$1/admin/requirements.txt"  # the unit's check looks for uvicorn
+    install -m 0644 "$1/admin/requirements.txt" "$PANEL/"
+    install -m 0644 "$1/llama-swap-admin.service" "$UNIT"  # last: without it the next run starts here again
     systemctl enable llama-swap-admin
     note "TAILSCALE_IP and TAILNET_NAME in $UNIT are placeholders: write this machine's own, or restore them with"
     note "  sudo sisyphos-backup restore <backup> panel"
