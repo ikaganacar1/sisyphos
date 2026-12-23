@@ -2,7 +2,6 @@ import fcntl
 import threading
 import time
 
-from conftest import CONFIG_TEXT
 
 
 def revision(panel):

@@ -1,4 +1,4 @@
-"""Search providers: the interface, the placeholder and the SearXNG-backed WebSearch (spec §7)."""
+"""Search providers: the placeholder and the SearXNG-backed WebSearch (spec §7)."""
 
 import asyncio
 import contextlib
@@ -6,18 +6,12 @@ import logging
 import time
 from collections.abc import Callable
 from datetime import date
-from typing import Protocol
 
 from .prompt import Source
 from .reader import Page, PolicyError, ReadError
 from .searxng import _host
 
 StageCallback = Callable[..., None]
-
-
-class SearchProvider(Protocol):
-    async def gather(self, text: str, history: list[dict], model: str, on_stage: StageCallback) -> list[Source]:
-        ...
 
 
 class NullSearch:

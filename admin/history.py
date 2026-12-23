@@ -73,16 +73,6 @@ class DailyHistory:
                     key TEXT PRIMARY KEY, value INTEGER NOT NULL
                 ) WITHOUT ROWID;
             """)
-            db.execute("BEGIN IMMEDIATE")
-            if not db.execute("SELECT 1 FROM daily_state WHERE key = 'model_backfill'").fetchone():
-                rollup = {}
-                for at, model, *values in db.execute("""
-                    SELECT at, model, memory, temperature, kv, weights, kv_per_rank, weights_per_rank
-                    FROM samples
-                """):
-                    add_sample(rollup, daily_date(at).isoformat(), "model", model, dict(zip(MODEL_SAMPLES, values)))
-                write_rollup(db, rollup)
-                db.execute("INSERT INTO daily_state VALUES ('model_backfill', 1)")
 
     def save_gauges(self, db, now, boards, models):
         if not boards and not models:

@@ -1,4 +1,3 @@
-import pytest
 
 ADMIN = {"X-Llama-Swap-Admin": "1"}
 

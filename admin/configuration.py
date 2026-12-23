@@ -97,7 +97,7 @@ def command_view(entry):
     option_names.update({alias: option_names[flag] for flag in tuple(option_names)
                          for alias in lookup.get(flag, {}).get("aliases", ())})
     reserved = ROUTER_FLAGS - {"--model", "-m"}
-    values, options, extras, unlisted = {}, [], [], []
+    values, options, unlisted = {}, [], []
     while rest:
         token, *rest = rest
         flag, equals, value = token.partition("=")
@@ -110,7 +110,6 @@ def command_view(entry):
         else:
             option = lookup.get(flag)
             if not option:
-                extras.append(token)
                 unlisted.append(token)
                 continue
             args = [value] if equals else []
@@ -121,10 +120,8 @@ def command_view(entry):
                 while len(args) < option["arity"] and rest:
                     args.append(rest.pop(0))
             if option["kind"] == "switch" and equals:
-                extras.append(token)
                 unlisted.append(token)
             else:
-                extras.extend((flag, *args))
                 options.append({"flag": flag, "args": args})
             continue
         if not equals and not rest:
@@ -137,7 +134,7 @@ def command_view(entry):
             values[name] = value
 
     return {**result, "backend": backend, "path": path, "program": argv[0],
-            "fields": values, "extras": shlex.join(extras), "options": options, "unlisted": unlisted}
+            "fields": values, "options": options, "unlisted": unlisted}
 
 
 def values_equal(previous, submitted):
@@ -189,32 +186,24 @@ def model_entry(model_id, form, previous):
         lookup = OPTION_LOOKUP[backend]
         managed = ROUTER_FLAGS | {flag for flags in FIELDS[backend].values() for flag in flags}
         managed |= {alias for flag in tuple(managed) for alias in lookup.get(flag, {}).get("aliases", ())}
-        if "options" in form:
-            # Keep unrecognized arguments in the saved command. Their editor is the YAML tab.
-            extras = current.get("unlisted", []) if current["backend"] == backend else []
-            for row in form["options"]:
-                flag, args = row["flag"], row["args"]
-                option = lookup.get(flag)
-                if not option or flag in managed or not isinstance(args, list) or not all(
-                    isinstance(arg, str) and "\x00" not in arg for arg in args
-                ):
-                    raise ValueError("Geçersiz gelişmiş seçenek.")
-                expected = 0 if option["kind"] == "switch" else option["arity"]
-                if option["kind"] != "many" and len(args) != expected:
-                    raise ValueError(f"{flag} için {expected} değer gerekiyor.")
-                if any(arg.split("=")[0] in managed for arg in args):
-                    raise ValueError("Forma ait bayrakları kendi alanında düzenleyin.")
-                extras = [*extras, flag, *args]
-        else:
-            extras = shlex.split(form.get("extras", ""))
-            if any(arg.split("=")[0] in managed for arg in extras):
+        # Keep unrecognized arguments in the saved command. Their editor is the YAML tab.
+        extras = current.get("unlisted", []) if current["backend"] == backend else []
+        for row in form["options"]:
+            flag, args = row["flag"], row["args"]
+            option = lookup.get(flag)
+            if not option or flag in managed or not isinstance(args, list) or not all(
+                isinstance(arg, str) and "\x00" not in arg for arg in args
+            ):
+                raise ValueError("Geçersiz gelişmiş seçenek.")
+            expected = 0 if option["kind"] == "switch" else option["arity"]
+            if option["kind"] != "many" and len(args) != expected:
+                raise ValueError(f"{flag} için {expected} değer gerekiyor.")
+            if any(arg.split("=")[0] in managed for arg in args):
                 raise ValueError("Forma ait bayrakları kendi alanında düzenleyin.")
+            extras = [*extras, flag, *args]
         if backend == "llama-server" and current["backend"] != backend and "--metrics" not in extras:
             extras.append("--metrics")
-        same_flags = values_equal(current.get("fields", {}), form["fields"]) and (
-            current.get("options") == form["options"] if "options" in form
-            else current.get("extras") == shlex.join(extras)
-        )
+        same_flags = values_equal(current.get("fields", {}), form["fields"]) and current.get("options") == form["options"]
         if model_id != form.get("previous_name") or current.get("path") != str(path) or not same_flags:
             entry["cmd"] = shlex.join(argv + extras)
     if ttl == -1:

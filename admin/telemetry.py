@@ -120,10 +120,6 @@ class Telemetry:
                 CREATE TABLE IF NOT EXISTS tuning (model TEXT PRIMARY KEY, payload TEXT);
                 CREATE TABLE IF NOT EXISTS downloads (id TEXT PRIMARY KEY, payload TEXT);
             """)
-            columns = {row["name"] for row in db.execute("PRAGMA table_info(samples)")}
-            for column in ("kv_per_rank", "weights_per_rank"):
-                if column not in columns:
-                    db.execute("ALTER TABLE samples ADD COLUMN " + column + " REAL")
         self.daily = DailyHistory(self.connect)
 
     def connect(self):
