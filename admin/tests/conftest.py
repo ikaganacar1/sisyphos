@@ -10,6 +10,7 @@ server on a loopback port and its config, state and model root are temporary.
 """
 
 import asyncio
+import contextlib
 import json
 import os
 import socket
@@ -65,6 +66,8 @@ class Fake:
         self.reload_delay = 0.0
         self.events_status = 200
         self.activity = []
+        self.hold = False  # a model that is still thinking: no headers until the caller leaves
+        self.left = threading.Event()
 
 
 fake = Fake()
@@ -113,6 +116,11 @@ async def events():
 async def anything(request: Request, path: str):
     body = await request.body()
     fake.requests.append((request.method, "/" + path, dict(request.headers), body))
+    while fake.hold:
+        if await request.is_disconnected():
+            fake.left.set()
+            break
+        await asyncio.sleep(0.02)
     return JSONResponse({"ok": True, "path": path}, headers={"Access-Control-Allow-Origin": "*"})
 
 
@@ -129,17 +137,36 @@ os.environ.update({
 (SCRATCH / "models").mkdir()
 
 
-@pytest.fixture(scope="session", autouse=True)
-def fake_llama_swap():
-    server = uvicorn.Server(uvicorn.Config(upstream, host="127.0.0.1", port=UPSTREAM_PORT, log_level="error"))
+@contextlib.contextmanager
+def serving(application, port):
+    server = uvicorn.Server(uvicorn.Config(application, host="127.0.0.1", port=port, log_level="error"))
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()
     deadline = time.monotonic() + 10
     while not server.started and time.monotonic() < deadline:
         time.sleep(0.02)
-    yield fake
+    yield
     server.should_exit = True
     thread.join(5)
+
+
+@pytest.fixture(scope="session", autouse=True)
+def fake_llama_swap():
+    with serving(upstream, UPSTREAM_PORT):
+        yield fake
+
+
+@pytest.fixture
+def served_panel():
+    """The panel behind a real server: only there a caller can hang up."""
+    import app as panel_app
+
+    fake.reset()
+    panel_app.CONFIG.write_text(CONFIG_TEXT)
+    port = free_port()
+    with serving(panel_app.app, port):
+        yield f"http://127.0.0.1:{port}"
+    fake.hold = False
 
 
 @pytest.fixture

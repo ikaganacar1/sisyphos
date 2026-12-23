@@ -874,6 +874,25 @@ async def release_pool_slot(request: Request):
             await upstream.aclose()
 
 
+async def hang_up(request):
+    """Returns when the caller is gone. The body has to be read before."""
+    while (await request.receive())["type"] != "http.disconnect":
+        pass
+
+
+async def send_unless_gone(client, outgoing, request):
+    """The answer once its headers are there, or None when the caller hung up first: closing the request then stops
+    the model, which would otherwise finish an answer that nobody reads while the next request waits for its slot."""
+    sending, gone = asyncio.create_task(client.send(outgoing, stream=True)), asyncio.create_task(hang_up(request))
+    try:
+        await asyncio.wait({sending, gone}, return_when=asyncio.FIRST_COMPLETED)
+        return sending.result() if sending.done() else None
+    finally:
+        for task in (sending, gone):
+            task.cancel()
+        await asyncio.gather(sending, gone, return_exceptions=True)
+
+
 @app.api_route("/{path:path}", methods=["GET", "POST", "HEAD", "OPTIONS"], include_in_schema=False,
                dependencies=[Depends(release_pool_slot, scope="request")])
 async def legacy_api(request: Request, path: str):
@@ -886,7 +905,7 @@ async def legacy_api(request: Request, path: str):
         headers.pop("authorization")
     client = request.app.state.inference
     destination = httpx.URL("/" + path).copy_with(query=request.scope["query_string"])
-    body = request.stream() if request.method == "POST" else None
+    body = await request.body()
     if (request.method == "POST" and path in POOLED_PATHS and
             "application/json" in request.headers.get("content-type", "").lower()):
         state = request.app.state
@@ -894,10 +913,8 @@ async def legacy_api(request: Request, path: str):
         pools = inference_pools(state)
         tune = path in TUNING_PATHS and await asyncio.to_thread(tuning_enabled, store)
         if pools or tune:
-            original = await request.body()
-            body = original
             try:
-                data = json.loads(original)
+                data = json.loads(body)
             except (ValueError, UnicodeError):
                 data = None
             if isinstance(data, dict) and isinstance(model := data.get("model"), str):
@@ -920,11 +937,13 @@ async def legacy_api(request: Request, path: str):
                             data["n_predict"] = data.pop("max_tokens")
                 if values or pool is not None:
                     body = json.dumps(data).encode()
-    outgoing = client.build_request(request.method, destination, headers=headers, content=body)
+    outgoing = client.build_request(request.method, destination, headers=headers, content=body or None)
     # Do not forward a cookie inherited from another legacy API request.
     outgoing.headers.pop("cookie", None)
     try:
-        upstream = await client.send(outgoing, stream=True)
+        upstream = await send_unless_gone(client, outgoing, request)
+        if upstream is None:
+            return Response(status_code=499)
         request.state.inference_response = upstream
     except httpx.PoolTimeout:
         return JSONResponse({"error": {"message": "İstek kapasitesi dolu."}}, 503,
