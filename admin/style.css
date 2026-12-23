@@ -119,13 +119,6 @@ button.danger, .error { color: var(--error); }
 .signal { display: inline-flex; align-items: center; gap: .36rem; color: var(--soft); font: .69rem var(--mono); }
 .signal.pending { color: var(--warning); }
 .signal.pending i { background: var(--warning); }
-.preview-banner {
-  max-width: var(--width);
-  padding: .37rem var(--gutter) 0;
-  margin: 0 auto;
-  color: var(--dim);
-  font-size: .73rem;
-}
 .content { padding-top: 1.1rem; padding-bottom: 2.4rem; }
 
 .overview-title { margin-bottom: .95rem; }
@@ -517,7 +510,7 @@ button, #navigation a, #palette-menu > summary { transition: color .15s ease, ba
 }
 
 .activity-table { table-layout: fixed; min-width: 752px; }
-.activity-table col:nth-child(1) { width: 90px; }
+.activity-table col:nth-child(1) { width: 104px; }
 .activity-table col:nth-child(3) { width: 65px; }
 .activity-table col:nth-child(4),
 .activity-table col:nth-child(5) { width: 75px; }

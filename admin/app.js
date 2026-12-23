@@ -9,7 +9,6 @@ const colors = {llama: "#f1b65a", vllm: "#86d3b5"};
 const drawer = $("drawer");
 const modelForm = $("model-form");
 const codeForm = $("code-form");
-const isPreview = document.body.dataset.preview === "true";
 let config, paths = {}, statuses = {}, active = {}, page = "", selection = {}, modelTab = "", activityPage = 1;
 let locks = new Set(), logController, catalog, toastTimer;
 let rawBase, configSaving = false;
@@ -183,6 +182,7 @@ function paletteColors() {
 }
 const gpuPlot = $("gpu-plot");
 const timeFormat = new Intl.DateTimeFormat("tr-TR", {hour: "2-digit", minute: "2-digit", second: "2-digit"});
+const dayTimeFormat = new Intl.DateTimeFormat("tr-TR", {day: "numeric", month: "short", hour: "2-digit", minute: "2-digit"});
 
 function plotValue(sample, board) {
   if (!sample) return null;
@@ -349,20 +349,12 @@ $("load-picked").onclick = async function() {
   try { await modelAction($("picker").value, "load"); }
   finally { this.disabled = $("picker").disabled = false; this.textContent = "Yükle"; }
 };
-$("copy-api").onclick = async () => {
+$("copy-api").onclick = () => {
   const url = location.origin + "/v1";
-  try {
-    if(navigator.clipboard) await navigator.clipboard.writeText(url);
-    else {
-      const input = document.createElement("input");
-      input.value=url; document.body.append(input); input.select();
-      try { if(!document.execCommand("copy")) throw Error(); } finally { input.remove(); $("copy-api").focus(); }
-    }
-    tell("Kopyalandı · " + url);
-  } catch { window.prompt("API adresi",url); }
+  copyText(url, "Kopyalandı · " + url);
 };
 function renderActive(rows) {
-  $("quick").hidden = rows.length > 0 || isPreview;
+  $("quick").hidden = rows.length > 0;
   active = Object.fromEntries(rows.map((item) => [item.model, item]));
   $("active-models").replaceChildren(...(rows.length ? rows.map((item) => {
     const model = config?.models.find((m) => m.name === item.model);
@@ -392,7 +384,7 @@ function renderActive(rows) {
     if (model) {
       const controls = node("div", null, "controls active-actions");
       if (!model.embeddings) {
-        if (!isPreview && loadedStates.has(item.state)) controls.append(button("Sohbet et", () => openChat(model.name)));
+        if (loadedStates.has(item.state)) controls.append(button("Sohbet et", () => openChat(model.name)));
         controls.append(button("Test et", () => openLab(model.name)));
       }
       controls.append(button("Telemetri", () => openDrawer(model, {tab: "stats"})));
@@ -443,7 +435,7 @@ function renderLibrary() {
       const running = loadedStates.has(state);
       const changing = ["starting", "stopping", "loading"].includes(state);
       const loading = !running && (locks.has(model.name) || ["starting", "loading"].includes(state));
-      const toggle = button(loading ? "Yükleniyor…" : running ? "Boşalt" : "Yükle", () => modelAction(model.name, running ? "unload" : "load"), {disabled: isPreview || changing || locks.has(model.name)});
+      const toggle = button(loading ? "Yükleniyor…" : running ? "Boşalt" : "Yükle", () => modelAction(model.name, running ? "unload" : "load"), {disabled: changing || locks.has(model.name)});
       if (!running) toggle.dataset.task = "load";
       controls.append(
         toggle,
@@ -452,7 +444,7 @@ function renderLibrary() {
       );
       if (!model.embeddings) {
         controls.prepend(button("Test et", () => openLab(model.name)));
-        if (!isPreview && running) controls.prepend(button("Sohbet et", () => openChat(model.name)));
+        if (running) controls.prepend(button("Sohbet et", () => openChat(model.name)));
       }
       row.append(text, controls);
       list.append(row);
@@ -530,7 +522,7 @@ function syncRawEditor() {
     : "Bu YAML taslağında kaydedilmemiş değişiklikler var.";
   status.hidden = !dirty;
   editor.readOnly = !config || configSaving;
-  $("raw-save").disabled = isPreview || !dirty || stale || configSaving;
+  $("raw-save").disabled = !dirty || stale || configSaving;
   $("raw-discard").hidden = !dirty;
   $("raw-discard").disabled = configSaving;
 }
@@ -874,7 +866,6 @@ function openDrawer(model, options = {}) {
   $("drawer-title").textContent = clone ? "Model klonla" : model?.name || "Model ekle";
   $("drawer-eyebrow").textContent = families[model?.backend || backend || "llama-server"];
   $("delete-model").hidden = !model || !!clone;
-  $("delete-model").disabled = isPreview;
   const fields = modelForm.elements;
   fields.name.value = initialName;
   fields.backend.value = model?.backend || backend || "llama-server";
@@ -1064,6 +1055,12 @@ async function setTuning(values) {
   } catch (error) { $("drawer-error").textContent = error.message; }
 }
 
+/** The time of an older request without its day would look like one of today. */
+function activityTime(timestamp) {
+  const at = new Date(timestamp);
+  return at.toDateString() === new Date().toDateString() ? timeFormat.format(at) : dayTimeFormat.format(at);
+}
+
 function activityTable(rows) {
   if (!rows?.length) return empty("Henüz istek kaydı yok.");
   const wrap = node("div", null, "table-wrap");
@@ -1086,7 +1083,7 @@ function activityTable(rows) {
   for (const item of rows) {
     const tokens = item.tokens || {};
     const count = (n, unit, digits) => format(n >= 0 ? n : null, unit, digits);
-    const cells = [new Date(item.timestamp).toLocaleTimeString("tr-TR"), item.model, item.resp_status_code,
+    const cells = [activityTime(item.timestamp), item.model, item.resp_status_code,
       count(tokens.input_tokens), count(tokens.output_tokens), count(tokens.prompt_per_second, " tok/sn", 1),
       count(tokens.tokens_per_second, " tok/sn", 1), format(item.duration_ms, " ms")];
     const line = node("tr");
@@ -1205,7 +1202,7 @@ function catalogView() {
   const valid = gguf ? relevant.length > 0 : relevant.some((f) => f.path === "config.json") && relevant.some((f) => f.path.endsWith(".safetensors"));
   const estimate = downloadEstimate(relevant);
   const deficit = valid && catalog?.free_bytes < estimate;
-  hf.querySelector('[type="submit"]').disabled = isPreview || !valid;
+  hf.querySelector('[type="submit"]').disabled = !valid;
   $("hf-summary").textContent = !catalog ? "" : !valid ? "Bu backend için uygun ağırlık yok."
     : bytes(estimate) + " seçili · " + bytes(catalog.free_bytes) + " boş disk"
       + (deficit ? " · İlk indirme için yetersiz alan" : "") + " · " + catalog.revision.slice(0, 8);
@@ -1266,10 +1263,10 @@ async function refreshDownloads() {
         location.hash = "#models";
         openDrawer(null, {backend: job.backend, path: job.path});
       }));
-      if (!isPreview && ["queued", "running"].includes(job.status)) action.append(button("İptal et", async () => {
+      if (["queued", "running"].includes(job.status)) action.append(button("İptal et", async () => {
         try { await api("downloads/" + job.id, "DELETE"); await refreshDownloads(); } catch (error) { tell(error.message); }
       }));
-      if (!isPreview && ["interrupted", "cancelled", "failed"].includes(job.status)) action.append(button("Sürdür", async () => {
+      if (["interrupted", "cancelled", "failed"].includes(job.status)) action.append(button("Sürdür", async () => {
         try {
           await api("downloads", "POST", {repo: job.repo, revision: job.revision, backend: job.backend, file: job.file});
           await refreshDownloads();
@@ -1328,7 +1325,7 @@ function renderRouting() {
       if (!confirm("Bu eşzamanlı model kümesi kaldırılsın mı?")) return;
       try { await save("routing", {sets: sets.filter((_, i) => i !== index)}); }
       catch (error) { tell(error.message); }
-    }, {disabled: isPreview}));
+    }));
     return row;
   }));
   const container = $("routing-choices");
@@ -1343,7 +1340,6 @@ function renderRouting() {
     label.append(input, node("span", model.name), familyTag(model.backend));
     return label;
   }));
-  $("routing-form").querySelector('[type="submit"]').disabled = isPreview;
 }
 
 $("routing-form").onsubmit = async (event) => {
@@ -1380,8 +1376,8 @@ async function updatePaths() {
 
 function connectInflight() {
   const box = $("inflight");
-  box.replaceChildren(empty(isPreview ? "Canlı router devreye alındığında süren istekler burada görünecek." : "Süren istek yok."));
-  if (isPreview || eventSource) return;
+  box.replaceChildren(empty("Süren istek yok."));
+  if (eventSource) return;
   eventSource = new EventSource("/api/inflight");
   eventSource.onmessage = (message) => {
     const event = JSON.parse(message.data);
@@ -1440,8 +1436,6 @@ $("model-search").oninput = renderLibrary;
 $("top-download").onclick = () => { location.hash = "#downloads"; };
 $("add-model").onclick = () => openDrawer(null, {backend: family === "raw" ? "llama-server" : family});
 $("close-drawer").onclick = () => drawer.close();
-$("preview-banner").hidden = !isPreview;
-if (isPreview) $("router-port").textContent = ":11435";
 $("drawer-tabs").querySelectorAll("button").forEach((el) => { el.onclick = () => switchTab(el.dataset.tab); });
 modelForm.elements.backend.onchange = () => {
   fieldDrafts[selection.backend] = activeFields();
@@ -1534,17 +1528,11 @@ $("activity-prev").onclick = () => { activityPage -= 1; refreshActivity(); };
 $("activity-next").onclick = () => { activityPage += 1; refreshActivity(); };
 $("profiles").onchange = (event) => confirmed("", "router/profile", "PUT", {name: event.target.value || null});
 document.querySelectorAll("[data-router-action]").forEach((el) => {
-  el.disabled = isPreview;
   el.onclick = () => confirmed(el.textContent.trim() + "?", "router/" + el.dataset.routerAction);
 });
-$("restart").disabled = isPreview;
 $("restart").onclick = () => confirmed("llama-swap yeniden başlatılsın mı?", "restart");
 $("log-toggle").onclick = toggleLogs;
 $("log-source").onchange = () => { if (logController) { stopLogs(); toggleLogs(); } };
-if (isPreview) {
-  ["profiles", "apply-tuning", "reset-tuning"].forEach((id) => { $(id).disabled = true; });
-  document.querySelectorAll('#drawer-controls [type="submit"], #globals [type="submit"], #raw [type="submit"]').forEach((el) => { el.disabled = true; });
-}
 const themeButton = $("theme-toggle");
 function loadTheme() {
   try { return localStorage.getItem("llama-admin-theme") === "light" ? "light" : "dark"; }
@@ -1710,7 +1698,7 @@ const loadMonitor = (() => {
       setTimeout(poll, 2000);
     }
   }
-  if (!isPreview) poll();
+  poll();
   return {
     begin(model) {
       pending.add(model);

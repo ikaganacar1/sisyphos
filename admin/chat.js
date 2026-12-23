@@ -204,7 +204,7 @@
   function messages() { return thread()?.messages || []; }
 
   function isReady(model) {
-    return !isPreview && routerOnline === true && loadedStates.has(stateOf(model));
+    return routerOnline === true && loadedStates.has(stateOf(model));
   }
 
   function status(label, tone = "") {
@@ -233,8 +233,7 @@
 
   function availability() {
     if (request) return;
-    if (isPreview) status("Salt okunur önizleme");
-    else if (routerOnline === false) status("Router erişilemiyor", "pending");
+    if (routerOnline === false) status("Router erişilemiyor", "pending");
     else if (!config || routerOnline === undefined) status("Model durumu alınıyor", "pending");
     else if (isReady(selected)) status(stateOf(selected) === "sleeping" ? "Model uyuyor" : "Model hazır", "ready");
     else status(selected ? "Model yüklü değil" : "Yüklü sohbet modeli yok");

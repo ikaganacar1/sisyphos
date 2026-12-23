@@ -33,17 +33,10 @@ for (const button of labForm.querySelectorAll("[data-preset]")) {
   };
 }
 
-if (isPreview) {
-  $("lab-run").textContent = "Örneği çalıştır";
-  $("lab-mode").textContent = "Önizlemede örnek yanıt ve ölçümler gösterilir.";
-  labForm.elements.prompt.value = labPresets.reason;
-} else {
-  $("lab-mode").textContent = "Seçili model yüklü değilse ilk çıktı süresine model yüklemesi de girer.";
-}
+$("lab-mode").textContent = "Seçili model yüklü değilse ilk çıktı süresine model yüklemesi de girer.";
 
 function labMetrics(run = {}) {
-  const label = run.source === "engine" ? "Motor üretimi"
-    : run.source === "sample" ? "Örnek üretim" : "Akış hızı (tahmini)";
+  const label = run.source === "engine" ? "Motor üretimi" : "Akış hızı (tahmini)";
   $("lab-metrics").replaceChildren(
     metric("İlk çıktı", format(run.first, " ms")),
     metric("Toplam süre", format(run.duration, " ms")),
@@ -89,7 +82,7 @@ function labHistory() {
   for (const run of labRuns) {
     const row = node("tr");
     const same = baseline && run !== baseline && run.prompt === baseline.prompt
-      && run.sample === baseline.sample && run.max_tokens === baseline.max_tokens;
+      && run.max_tokens === baseline.max_tokens;
     const difference = same
       ? relative(run.first, baseline.first, " ms") + " ilk çıktı" +
         (run.source === baseline.source && run.rate != null && baseline.rate != null
@@ -108,7 +101,7 @@ function labHistory() {
       labOutput(run.answer || "Model metin yanıtı döndürmedi.", run.reasoning);
       if (!run.answer) $("lab-copy").disabled = true;
       labMetrics(run);
-      labStatus(run.sample ? "Örnek veri" : "Geçmiş test", "ready");
+      labStatus("Geçmiş test", "ready");
       $("lab-output").focus({preventScroll: true});
       $("lab-output").scrollIntoView({block: "nearest", behavior: "auto"});
     }, {disabled: Boolean(labAbort)}));
@@ -125,27 +118,6 @@ function labHistory() {
   box.replaceChildren(wrapper);
 }
 
-async function simulateTrial(run, signal) {
-  if (run.prompt === labPresets.reason) {
-    run.reasoning = "19 = 20 − 1. 17 × 20 = 340, ardından 17 çıkarılır.";
-    run.answer = "17 × 19 = 323. Kontrol: 340 − 17 = 323.";
-  } else if (run.prompt === labPresets.code) {
-    run.answer = "const unique = (items) => [...new Set(items)];";
-  } else if (run.prompt === labPresets.summary) {
-    run.answer = "• Önbellek sonrası yanıt süresi 2,4 saniyeden 1,3 saniyeye indi.\n• GPU kullanımı değişmedi.";
-  } else {
-    run.answer = "Bu örnek akış, istemi işlemek için bir model başlatmadan test alanını gösterir.";
-  }
-  await new Promise(resolve => setTimeout(resolve, 180));
-  if (signal.aborted) throw new DOMException("Aborted", "AbortError");
-  run.first = 280;
-  run.duration = 1320;
-  run.tokens = 42;
-  run.rate = 39.4;
-  run.source = "sample";
-  labOutput(run.answer, run.reasoning);
-}
-
 async function startLab(event) {
   event.preventDefault();
   if (labAbort) return;
@@ -154,7 +126,7 @@ async function startLab(event) {
   if (!prompt) return fields.prompt.focus();
   const params = {model: fields.model.value, prompt, max_tokens: Number(fields.max_tokens.value),
                   temperature: Number(fields.temperature.value), use_tuning: fields.use_tuning.checked};
-  const run = {id: ++labSequence, ...params, sample: isPreview, first: null, tokens: null,
+  const run = {id: ++labSequence, ...params, first: null, tokens: null,
                reasoning: "", answer: "", rate: null};
   const aborter = new AbortController();
   labAbort = aborter;
@@ -163,60 +135,55 @@ async function startLab(event) {
   $("lab-run").disabled = true;
   $("lab-stop").disabled = false;
   $("lab-output-model").textContent = run.model;
-  labStatus(isPreview ? "Örnek" : "Bekleniyor", "pending");
+  labStatus("Bekleniyor", "pending");
   labOutput("", "");
   labMetrics();
   const start = performance.now();
   let last, complete = false;
   try {
-    if (isPreview) {
-      await simulateTrial(run, aborter.signal);
-      complete = true;
-    } else {
-      const response = await fetch("/api/lab", {
-        method: "POST", headers: {"Content-Type": "application/json", "X-Llama-Swap-Admin": "1"},
-        signal: aborter.signal, body: JSON.stringify(params),
-      });
-      await readServerEvents(response, data => {
-        if (!data) { complete = true; return; }
-        if (data.error) throw new Error(data.error.message || "Motor test isteğini reddetti.");
-        const choice = data.choices?.[0];
-        const content = choice?.delta || choice?.message;
-        const reasoning = content?.reasoning_content || content?.reasoning || "";
-        const text = typeof content?.content === "string" ? content.content : "";
-        if (text || reasoning) {
-          const now = performance.now() - start;
-          if (choice.delta) {
-            if (run.first == null) {
-              run.first = now;
-              labMetrics(run);
-            }
-            last = now;
+    const response = await fetch("/api/lab", {
+      method: "POST", headers: {"Content-Type": "application/json", "X-Llama-Swap-Admin": "1"},
+      signal: aborter.signal, body: JSON.stringify(params),
+    });
+    await readServerEvents(response, data => {
+      if (!data) { complete = true; return; }
+      if (data.error) throw new Error(data.error.message || "Motor test isteğini reddetti.");
+      const choice = data.choices?.[0];
+      const content = choice?.delta || choice?.message;
+      const reasoning = content?.reasoning_content || content?.reasoning || "";
+      const text = typeof content?.content === "string" ? content.content : "";
+      if (text || reasoning) {
+        const now = performance.now() - start;
+        if (choice.delta) {
+          if (run.first == null) {
+            run.first = now;
+            labMetrics(run);
           }
-          run.answer += text;
-          run.reasoning += reasoning;
-          labStatus("Akıyor", "ready");
-          labOutput(run.answer, run.reasoning);
+          last = now;
         }
-        if (choice?.finish_reason) complete = true;
-        if (Number.isInteger(data.usage?.completion_tokens)) run.tokens = data.usage.completion_tokens;
-        const measured = engineRate(data);
-        if (measured) {
-          run.rate = measured.value;
-          run.source = "engine";
-        }
-      });
-      if (!complete) throw new Error("Model akışı sonlandırılmadan kesildi.");
-      run.duration = performance.now() - start;
-      if (run.rate == null && run.tokens > 1 && run.first != null && last > run.first) {
-        run.rate = 1000 * (run.tokens - 1) / (last - run.first);
-        run.source = "stream";
+        run.answer += text;
+        run.reasoning += reasoning;
+        labStatus("Akıyor", "ready");
+        labOutput(run.answer, run.reasoning);
       }
+      if (choice?.finish_reason) complete = true;
+      if (Number.isInteger(data.usage?.completion_tokens)) run.tokens = data.usage.completion_tokens;
+      const measured = engineRate(data);
+      if (measured) {
+        run.rate = measured.value;
+        run.source = "engine";
+      }
+    });
+    if (!complete) throw new Error("Model akışı sonlandırılmadan kesildi.");
+    run.duration = performance.now() - start;
+    if (run.rate == null && run.tokens > 1 && run.first != null && last > run.first) {
+      run.rate = 1000 * (run.tokens - 1) / (last - run.first);
+      run.source = "stream";
     }
     labOutput(run.answer || "Model metin yanıtı döndürmedi.", run.reasoning);
     if (!run.answer) $("lab-copy").disabled = true;
     labMetrics(run);
-    labStatus(isPreview ? "Örnek veri" : "Tamamlandı", "ready");
+    labStatus("Tamamlandı", "ready");
     labRuns.unshift(run);
     labRuns.length = Math.min(labRuns.length, 8);
   } catch (error) {
