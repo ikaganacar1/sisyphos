@@ -121,6 +121,18 @@ def test_gpus_the_panel_cannot_read_are_unknown_and_not_fine(monkeypatch, change
     assert [u["check"] for u in found["unknown"]] == ["gpus"]
 
 
+def test_cards_are_counted_on_the_bus_where_a_dead_one_still_shows(monkeypatch, tmp_path):
+    monkeypatch.setattr(facts, "PCI_DEVICES", tmp_path / "pci")
+    with pytest.raises(Unreadable):
+        facts.gpu_slots()
+    for name, vendor, kind in [("0000:01:00.0", "0x10de", "0x030000"), ("0000:01:00.1", "0x10de", "0x040300"),  # its sound
+                               ("0000:0d:00.0", "0x10de", "0x030200"), ("0000:10:00.0", "0x1002", "0x030000")]:
+        (tmp_path / "pci" / name).mkdir(parents=True)
+        (tmp_path / "pci" / name / "vendor").write_text(vendor + "\n")
+        (tmp_path / "pci" / name / "class").write_text(kind + "\n")
+    assert facts.gpu_slots() == 2
+
+
 def kernel(monkeypatch, *lines, seen=None):
     def fake(*argv, **_):
         if seen is not None:

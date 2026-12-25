@@ -133,6 +133,12 @@ def _gpus(facts) -> list[Finding]:
     found = [Finding(f"gpu_hot:{g['index']}", "warning", f"GPU{g['index']} çok sıcak", f"{g['temp_c']:.0f} °C.",
                      "Kasanın hava akışına ve fanlara bak.")
              for g in facts.get("gpus") or () if g["temp_c"] is not None and g["temp_c"] >= HOT_CELSIUS]
+    working, slots = len(facts.get("gpus") or ()), facts.get("gpu_slots") or 0
+    if working and slots > working:
+        found.append(Finding(
+            "gpu_missing", "critical", f"{slots - working} ekran kartı çalışmıyor",
+            f"Takılı {slots} karttan {working} tanesi çalışıyor.",
+            "Sunucunun yanındaysan kapat, elektriğini 2-3 dakika kes ve aç. Uzaktaysan kapatma: geri açamazsın."))
     errors = facts.get("gpu_errors") or {}
     if errors.get("codes"):
         serious = not set(errors["codes"]) <= PROGRAM_XIDS

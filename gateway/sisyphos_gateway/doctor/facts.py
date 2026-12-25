@@ -15,6 +15,8 @@ from .system import TimedOut, Unreadable, read, run
 PANEL = "http://127.0.0.1:11435"
 PROBE_FILE = Path("/run/sisyphos-doctor-probe/docker.json")
 BACKUP_STATUS = Path("/var/lib/sisyphos-backup/status.json")
+PCI_DEVICES = Path("/sys/bus/pci/devices")
+NVIDIA, DISPLAY = "0x10de", "0x03"
 PROBE_MAX_AGE = 15 * 60
 OVERVIEW_MAX_AGE = 2 * 60
 OWN_UNITS = ("llama-swap.service", "llama-swap-admin.service", "sisyphos-gateway.service", "sisyphos-edge.service")
@@ -232,6 +234,15 @@ def gpus() -> list[dict]:
     return [{"index": row.get("index"), "name": clean(row.get("name") or "?", 60), "temp_c": number(row.get("temperature")),
              "used_mb": number(row.get("used")), "total_mb": number(row.get("total")),
              "load_pct": number(row.get("utilization"))} for row in overview["gpus"]]
+
+
+def gpu_slots() -> int:
+    """NVIDIA cards that are plugged in. The bus still shows a card its driver could not start; nvidia-smi leaves it out."""
+    try:
+        devices = list(PCI_DEVICES.iterdir())
+    except OSError as exc:
+        raise Unreadable("takılı kartların listesi okunamadı") from exc
+    return sum(read(device / "vendor").strip() == NVIDIA and read(device / "class").startswith(DISPLAY) for device in devices)
 
 
 def models() -> dict:

@@ -54,6 +54,19 @@ async def test_a_serious_finding_is_told_once_after_it_was_seen_twice(rig, store
     assert rig.events() == [("monitor.alert", "disk_health:SSD"), ("monitor.alert", "service_failed:x.service")]
 
 
+async def test_a_dead_card_is_told_and_stays_open_while_the_cards_cannot_be_read(rig):
+    rig.reports = [report(finding("gpu_missing", "critical"))]
+    await rig.watch.look()
+    assert rig.alerts() == {"gpu_missing": "critical"}
+    for check in ("gpus", "gpu_slots"):
+        rig.reports = [report(unknown=[check])]
+        await rig.watch.look()
+        assert rig.alerts() == {"gpu_missing": "critical"}
+    rig.reports = [report()]
+    await rig.watch.look()
+    assert rig.alerts() == {}
+
+
 async def test_what_is_gone_a_minute_later_is_not_told(rig):
     rig.reports = [report(finding("container_bad:web")), report()]
     await rig.watch.look()

@@ -25,7 +25,7 @@ CHECK_NAMES = {"machine": "genel durum", "disks": "diskler", "disk_health": "dis
                "pressure": "yoğunluk", "processes": "süreçler", "failed_units": "servisler",
                "own_units": "Sisyphos servisleri", "panel": "panel", "restarts": "yeniden başlamalar",
                "links": "ağ kartları", "network_manager": "ağ yöneticisi", "routing": "ağ yolu", "names": "ad çözme",
-               "driver_errors": "ağ sürücüleri", "gpus": "ekran kartları", "models": "modeller",
+               "driver_errors": "ağ sürücüleri", "gpus": "ekran kartları", "gpu_slots": "takılı ekran kartları", "models": "modeller",
                "containers": "konteynerler", "updates": "güncellemeler", "clock": "saat", "backup": "yedek", "oom_kills": "bellek taşması",
                "disk_errors": "disk hataları", "gpu_errors": "ekran kartı hataları"}
 
@@ -69,7 +69,8 @@ READERS = {
     "pressure": facts.pressure, "processes": facts.processes, "failed_units": facts.failed_units,
     "own_units": facts.own_units, "panel": facts.panel, "restarts": journal.restarts, "links": facts.links,
     "network_manager": facts.manager_states, "routing": facts.routing, "names": facts.names,
-    "driver_errors": _driver_errors, "gpus": facts.gpus, "models": facts.models, "containers": facts.containers,
+    "driver_errors": _driver_errors, "gpus": facts.gpus, "gpu_slots": facts.gpu_slots, "models": facts.models,
+    "containers": facts.containers,
     "updates": facts.updates, "clock": facts.clock, "backup": facts.backup, "oom_kills": _kernel_count(KILLED),
     "disk_errors": _kernel_count(DISK_TROUBLE, "warning"), "gpu_errors": _gpu_errors,
 }

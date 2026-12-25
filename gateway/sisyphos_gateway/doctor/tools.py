@@ -74,7 +74,7 @@ CHECKS = {
                "killed": _kernel(KILLED)},
     "disk": {"disks": facts.disks, "health": facts.disk_health, "pressure": facts.pressure,
              "errors": _kernel(re.compile(r"\bnvme\d+: |ext4-fs|i/o error|medium error|\bata\d", re.IGNORECASE), "warning")},
-    "gpu": {"gpus": facts.gpus, "models": facts.models, "errors": _kernel(re.compile("NVRM"), "warning")},
+    "gpu": {"gpus": facts.gpus, "cards_plugged_in": facts.gpu_slots, "models": facts.models, "errors": _kernel(re.compile("NVRM"), "warning")},
     "network": {"cards": facts.links, "routing": facts.routing, "names": facts.names, "network_manager": facts.manager_states,
                 "driver_errors": _network_errors,
                 "manager_log": lambda: journal.search("--unit=NetworkManager.service", hours=24, level="warning", keep=6)},

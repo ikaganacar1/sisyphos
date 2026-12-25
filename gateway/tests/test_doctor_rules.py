@@ -18,7 +18,7 @@ HEALTHY = {
                    "hours": 9.0, "memory_mb": 9000, "own": True}],
     "failed_units": [], "panel": {"answers": True}, "own_units": {"llama-swap.service": "active"}, "restarts": {"x.service": 2}, "links": [CARD],
     "routing": {"default_via": ["enp1s0"]}, "names": {"resolve": True}, "driver_errors": [], "disk_errors": 0,
-    "gpus": [{"index": "0", "temp_c": 84.0}, {"index": "1", "temp_c": None}],
+    "gpus": [{"index": "0", "temp_c": 84.0}, {"index": "1", "temp_c": None}], "gpu_slots": 2,
     "containers": [{"name": "web", "state": "running", "status": "Up 2 days (healthy)"},
                    {"name": "old", "state": "exited", "status": "Exited (143) 4 months ago"}],
     "updates": {"packages": 0, "reboot_since": None}, "clock": {"synchronized": True}, "oom_kills": 0,
@@ -118,8 +118,16 @@ def test_services():
     assert ids(restarts={"x.service": 3}) == {"service_flapping:x.service": "warning"}
 
 
+def test_a_card_that_is_plugged_in_but_does_not_work():
+    one = [{"index": "0", "temp_c": 40.0}]
+    found = judge({**copy.deepcopy(HEALTHY), "gpus": one})
+    assert [(f["id"], f["severity"]) for f in found] == [("gpu_missing", "critical")]
+    assert found[0]["evidence"] == "Takılı 2 karttan 1 tanesi çalışıyor."
+    assert ids(gpus=one, gpu_slots=None) == {} and ids(gpus=None) == {}  # one of the two is unknown: no guess
+
+
 def test_gpu():
-    assert ids(gpus=[{"index": "0", "temp_c": 85.0}]) == {"gpu_hot:0": "warning"}
+    assert ids(gpus=[{"index": "0", "temp_c": 85.0}], gpu_slots=1) == {"gpu_hot:0": "warning"}
 
 
 @pytest.mark.parametrize("codes, severity", [
