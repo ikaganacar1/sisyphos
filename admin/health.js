@@ -89,7 +89,7 @@ function healthLevel(findings, blind) {
     if (measuring) return;
     measuring = true;
     refresh.disabled = true;
-    refresh.textContent = "Ölçülüyor";
+    refresh.replaceChildren(Hill.waiting("Ölçülüyor"));
     report.setAttribute("aria-busy", "true");
     trouble.hidden = true;
     if (!shown) {

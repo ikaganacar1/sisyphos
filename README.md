@@ -145,6 +145,10 @@ Panelin **Sohbet** sayfası router'daki modellerle konuşmak içindir; sohbet ge
 
 **NOC** sayfası (`#noc`) duvara ya da ikinci ekrana açılacak tam ekran görünümdür: iki kartın son bir saati, doktorun bulguları, modeller, süren ve son istekler, servisler, diskler ve dış kapıda son 24 saatte reddedilen sertifikasız bağlantıların sayısı. Her şey yolundayken gri kalır; renk yalnız bir sorun olduğunda çıkar ve yeni ölçüm gelmiyorsa bunu yazar. Model yükleme ve kaldırma, istek iptali ve router'ı yeniden başlatma oradan yapılır; geri dönüşü olmayan düğmeler ikinci bir basış ister. Adres ve istek satırı göstermez.
 
+Aynı sayfadaki **Manzara** düğmesi ekranı canlı bir manzaraya çevirir: öndeki dağlar GPU 0'ın, arkadakiler GPU 1'in son bir saatlik yüküdür, taş "şimdi"de durur, bir model yazarken üstünden üretim hızı kadar kıvılcım kalkar. Gökyüzü sunucunun bulunduğu yerin o anki gökyüzüdür (güneş, ay ve ayın evresi hesaplanır, hiçbir yere sorulmaz). Yalnız sorun yokken açılır, tam ekranda üç dakika dokunulmazsa kendiliğinden gelir; bir bulgu çıkınca ya da bir tuşa basınca NOC geri döner.
+
+Panelin hareketleri `admin/motion.js`, taşı `admin/hill.js`, gökyüzü ve arazisi `admin/scene.js` içindedir (WebGL2; yoksa manzarasız çalışır). İşletim sisteminde "hareketi azalt" açıksa hiçbir şey yer değiştirmez.
+
 ## Yeni makine
 
 Sistem diski bozulursa ya da makine değişirse sıra budur. Gerekenler: Ubuntu 24.04 tabanlı bir sistem, NVIDIA sürücüsü, `ika` adlı kullanıcı, `/mnt/2tb_ssd` altında veri diski ve `nginx git curl python3-venv polkitd docker.io` paketleri. Komutlar deponun kökünden çalışır; veri diski de gittiyse önce depoyu GitHub'dan alın ve modelleri yeniden indirin.

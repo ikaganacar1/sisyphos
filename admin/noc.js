@@ -23,7 +23,7 @@
   function armed(label, action, className) {
     const el = button(label, async () => {
       if (!el.dataset.armed) {
-        el.dataset.armed = "1";
+        el.dataset.armed = "1";  // its colour runs out with the four seconds (style.css)
         el.textContent = "Emin misin?";
         el.timer = setTimeout(rest, 4000);
         return;
@@ -53,7 +53,7 @@
       return el;
     });
     if (!rows.length) rows.push(node("p", none, "noc-none"));
-    if (rows.length !== box.children.length || rows.some((el, index) => el !== box.children[index])) box.replaceChildren(...rows);
+    if (rows.length !== box.children.length || rows.some((el, index) => el !== box.children[index])) Motion.glide(box, () => box.replaceChildren(...rows));
   }
 
   function meter(used, label) {
@@ -96,9 +96,12 @@
     const plots = node("div", null, "noc-plots"), readout = node("p", "", "noc-readout");
     plots.tabIndex = 0;
     plots.setAttribute("role", "img");
-    const card = {root, title, state, values, plots, readout, points: [], cursor: null};
+    const card = {root, title, state, values, plots, readout, points: [], cursor: null, stone: document.createElement("canvas")};
     card.load = plot(plots, "Yük", "%100", 0, 100);
     card.heat = plot(plots, "Sıcaklık", "sınır 85 °C", 20, 95, 85);
+    card.stone.className = "noc-stone";
+    card.load.box.append(card.stone);
+    card.place = Motion.follow(1, Motion.roll, () => lay(card));
     root.append(head, figures, plots, readout);
     const move = (at) => { card.cursor = at; draw(card); };
     plots.addEventListener("pointermove", (event) => {
@@ -132,6 +135,23 @@
     return {box, svg, area, line, cursor, edge, low, high, limit};
   }
 
+  /** The stone lies on the load where "now" is, and rolls over the land to the place that is being read. */
+  function lay(card) {
+    const {svg, low, high} = card.load, width = svg.clientWidth, height = svg.clientHeight, now = Date.now() / 1000;
+    const points = card.points.filter((point) => point.load != null);
+    card.stone.hidden = !points.length || !width;
+    if (card.stone.hidden) return;
+    const size = card.stone.clientWidth, r = size * 0.44, x = width * card.place.value, at = now - HOUR + HOUR * card.place.value;
+    const after = points.findIndex((point) => point.at >= at), b = points[after < 0 ? points.length - 1 : after], a = points[Math.max(0, (after < 0 ? points.length : after) - 1)];
+    const load = b.at === a.at ? b.load : a.load + (b.load - a.load) * Math.min(1, Math.max(0, (at - a.at) / (b.at - a.at)));
+    const y = height - 1 - (height - 2) * (load - low) / (high - low), scale = Math.min(2, devicePixelRatio || 1), c = card.stone.getContext("2d");
+    if (card.stone.width !== size * scale) card.stone.width = card.stone.height = size * scale;
+    c.setTransform(scale, 0, 0, scale, 0, 0);
+    c.clearRect(0, 0, size, size);
+    Scene.drawStone(c, size / 2, size / 2, r, Scene.turnAfter(x, r), getComputedStyle(card.stone).color, "255,255,255", 0.42);
+    card.stone.style.transform = `translate(${Math.min(x, width - r) - size / 2}px, ${card.load.box.clientHeight - height + y - r - size / 2}px)`;
+  }
+
   function draw(card) {
     const now = Date.now() / 1000;
     for (const [key, view] of [["load", card.load], ["temperature", card.heat]]) {
@@ -158,6 +178,8 @@
       for (const [name, value] of [["x1", spot], ["x2", spot], ["y1", 0], ["y2", height]]) view.cursor.setAttribute(name, value);
       if (view.limit) for (const [name, value] of [["x1", 0], ["x2", width], ["y1", y(view.limit)], ["y2", y(view.limit)]]) view.edge.setAttribute(name, value);
     }
+    card.place.to(card.cursor === null ? 1 : (card.cursor - now + HOUR) / HOUR);
+    lay(card);
     const point = card.cursor === null ? null : card.points.find((row) => row.at === card.cursor);
     card.readout.textContent = point
       ? [short.format(new Date(point.at * 1000)), "yük " + percent(point.load), format(point.temperature, " °C"), gb(point.memory) + " GB"].join(" · ")
@@ -174,11 +196,9 @@
       card.root.dataset.level = finding ? finding.severity : "";
       card.state.textContent = finding ? finding.title.replace(/^GPU\d+ /, "").replace(/^./, (letter) => letter.toLocaleUpperCase("tr"))
         : gpu.utilization > 5 ? "Çalışıyor" : gpu.used > 1500 ? "Model yüklü, bekliyor" : "Boşta";
-      card.values.load.textContent = percent(gpu.utilization);
-      card.values.temperature.textContent = format(gpu.temperature, " °C");
-      card.values.memory.textContent = gb(gpu.used) + " / " + gb(gpu.total) + " GB";
-      card.values.power.textContent = format(gpu.power, " W");
-      card.values.fan.textContent = percent(gpu.fan);
+      card.figures = {load: percent(gpu.utilization), temperature: format(gpu.temperature, " °C"),
+        memory: gb(gpu.used) + " / " + gb(gpu.total) + " GB", power: format(gpu.power, " W"), fan: percent(gpu.fan)};
+      for (const [key, text] of Object.entries(card.figures)) Motion.digits(card.values[key], text);
       card.plots.setAttribute("aria-label", "GPU " + gpu.index + ", son bir saatin yükü ve sıcaklığı. Yön tuşlarıyla gez.");
       draw(card);
       return card.root;
@@ -229,6 +249,7 @@
     }, streaming ? "Süren istek yok." : "İstek akışı yeniden bağlanıyor.");
   }
 
+  let newest = "";
   async function renderRecent() {
     let rows;
     try { rows = (await api("activity?page=1")).data || []; }
@@ -254,8 +275,10 @@
         row.duration_ms < 1000 ? format(row.duration_ms, " ms") : format(row.duration_ms / 1000, " sn", 1)];
       line.append(...values.map((value) => node("td", value)));
       if (!fine(row)) line.dataset.level = "critical";
+      markFresh(line, row, newest);
       body.append(line);
     }
+    newest = rows.reduce((last, row) => row.timestamp > last ? row.timestamp : last, newest);
     top.append(head);
     table.append(top, body);
     const scroll = $("noc-recent").scrollTop;
@@ -265,11 +288,15 @@
 
   /* ---- the doctor's part ---- */
 
+  let shownFindings = null;
   function renderReport() {
     const list = $("noc-findings"), findings = report?.findings || [];
+    const before = shownFindings;
+    shownFindings = new Set(findings.map((row) => row.id));
     const rows = findings.map((row) => {
       const item = node("li"), level = Object.hasOwn(levels, row.severity) ? row.severity : "info";
       item.dataset.level = level;
+      if (before && !before.has(row.id)) item.className = "fresh";
       item.append(node("small", levels[level]), node("strong", row.title), node("p", row.evidence), node("p", row.advice));
       return item;
     });
@@ -352,12 +379,39 @@
       text = healthSentence(report.findings, blind);
     }
     if (report) detail.push("Doktor " + report.at.slice(11, 16) + " ölçtü");
-    $("noc-lamp").dataset.level = $("noc-verdict").dataset.level = level;
-    if ($("noc-verdict").textContent !== text) $("noc-verdict").textContent = text;  // a live region: only news is news
+    if ($("noc-lamp").dataset.level !== level) {
+      $("noc-lamp").dataset.level = $("noc-verdict").dataset.level = level;
+      if (!Motion.still.matches) $("noc-lamp").animate([{clipPath: "inset(0 50%)"}, {clipPath: "inset(0)"}], {duration: 700, easing: "cubic-bezier(.22,1,.36,1)"});
+    }
+    if ($("noc-verdict").textContent !== text) {  // a live region: only news is news
+      $("noc-verdict").textContent = text;
+      if (!Motion.still.matches) $("noc-verdict").animate([{opacity: 0, filter: "blur(6px)"}, {opacity: 1, filter: "none"}], {duration: 420, easing: "ease-out"});
+    }
+    if (vista.open && !calm(level)) vista.stop();
+    vista.show({
+      verdict: text, detail: detail.join(" · "),
+      points: [...cards.values()].map((card) => card.points),
+      boards: [...cards.values()].map((card) => ({name: card.title.firstChild.data, values: [card.figures.load, card.figures.temperature, card.figures.power]})),
+      live: writing(), tokens: inflight.size ? tokens || 40 : 0,
+    });
+    if (document.fullscreenElement && calm(level) && !vista.open && Date.now() - touched > QUIET) vista.start();
     $("noc-detail").textContent = detail.join(" · ");
     $("noc-grid").classList.toggle("noc-old", old);
     $("noc-clock").replaceChildren(node("strong", clock.format(now)), node("small", dayText.format(now)));
   }
+
+  /* ---- the landscape for when nothing is wrong ---- */
+
+  const QUIET = 180_000;  // in full screen the landscape comes by itself after three minutes without a touch
+  let touched = Date.now(), tokens = 0;
+  const calm = (level) => level === "good";
+  const vista = Vista($("noc-vista"), () => { touched = Date.now(); vista.stop(); });
+  for (const sign of ["pointermove", "pointerdown", "keydown"]) addEventListener(sign, () => { touched = Date.now(); }, {passive: true});
+  function writing() {
+    const names = [...new Set([...inflight.values()].map((item) => item.model))];
+    return names.length ? names.join(", ") + " yazıyor" + (inflight.size > 1 ? ", " + inflight.size + " istek" : "") : "";
+  }
+  $("noc-view").onclick = () => calm($("noc-lamp").dataset.level) ? vista.start() : tell("Manzara, her şey yolundayken açılır.");
 
   function tick() {
     renderVerdict();
@@ -368,10 +422,12 @@
     clearInterval(tickTimer);
     clearTimeout(doctorTimer);
     if (!open()) {
+      if (page !== "noc") vista.stop();
       if (page !== "noc" && document.fullscreenElement) document.exitFullscreen();
       return;
     }
     opened = Date.now();
+    overview();
     tickTimer = setInterval(tick, 1000);
     tick();
     measure();
@@ -399,6 +455,7 @@
       }
       renderCards(gpus);
       renderModels(event.detail.active || []);
+      tokens = (event.detail.active || []).reduce((sum, row) => sum + (row.engine_decode || 0), 0);
       renderRecent();
     }
     renderVerdict();

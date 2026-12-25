@@ -116,8 +116,12 @@ function tell(text) {
   const el = $("notice");
   el.textContent = text;
   el.hidden = false;
+  el.classList.remove("going");
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { el.hidden = true; }, 6500);
+  toastTimer = setTimeout(() => {
+    el.classList.add("going");
+    toastTimer = setTimeout(() => { el.hidden = true; }, 200);
+  }, 6500);
 }
 
 function metric(label, value) {
@@ -176,6 +180,8 @@ let gpuHistory = [];
 let gpuBoards = [];
 let gpuMetric = "memory";
 let gpuCursor = null;
+// The stone lies on the first card's line where "now" is and rolls to the place that is being read.
+const gpuStone = Motion.follow(1, Motion.roll, () => drawGpuPlot());
 function paletteColors() {
   const css = getComputedStyle(document.documentElement);
   return ["--accent", "--graph-second", "--good", "--error"].map((key) => css.getPropertyValue(key).trim());
@@ -257,6 +263,13 @@ function drawGpuPlot() {
   ctx.setLineDash([]);
 
   const selected = gpuCursor ?? gpuHistory.at(-1);
+  const line = (gpuBoards[0]?.history || []).map((point) => [toX(point.at), plotValue(point, gpuBoards[0])]).filter((point) => point[1] != null);
+  if (line.length > 1) {
+    gpuStone.to((toX(selected) - frame.left) / gridWidth);
+    const x = frame.left + gridWidth * gpuStone.value, after = Math.max(1, line.findIndex((point) => point[0] >= x)) || line.length - 1;
+    const [a, b] = [line[after - 1], line[after]], value = a[1] + (b[1] - a[1]) * Math.min(1, Math.max(0, (x - a[0]) / (b[0] - a[0] || 1)));
+    Scene.drawStone(ctx, x, toY(value) - 9, 8.5, Scene.turnAfter(x, 8.5), theme.getPropertyValue("--dim").trim(), "255,255,255", 0.45);
+  }
   const readout = $("gpu-plot-readout");
   if (selected == null) {
     readout.textContent = "Grafik için ölçüm bekleniyor.";
@@ -294,11 +307,11 @@ function renderGPUs(boards) {
     used += Number(board.used);
     capacity += Number(board.total);
   }
-  $("summary-memory").textContent = capacity ? format(used / 1024, " GiB", 1) : "—";
+  Motion.digits($("summary-memory"), capacity ? format(used / 1024, " GiB", 1) : "—");
   $("summary-memory-detail").textContent = capacity ? format(capacity / 1024, " GiB kapasite") + " · " + boards.length + " GPU" : "";
   const power = boards.map(b=>Number(b.power));
   const temps = boards.map(b=>Number(b.temperature)).filter(Number.isFinite);
-  $("watts").textContent = power.length && power.every(Number.isFinite) ? format(power.reduce((a,b)=>a+b), " W", 1) : "—";
+  Motion.digits($("watts"), power.length && power.every(Number.isFinite) ? format(power.reduce((a,b)=>a+b), " W", 1) : "—");
   $("degrees").textContent = temps.length ? "En sıcak GPU " + format(Math.max(...temps)," °C") : "";
   $("gpu-legend").replaceChildren(...boards.map((board, i) => {
     const label = node("span", "GPU " + board.index, i % 2 ? "trace trace-alt" : "trace");
@@ -480,11 +493,25 @@ async function overview() {
       renderGPUs(stats.value.gpus || []);
       updateSampleState(stats.value.sampled_at, stats.value.gpus || []);
       renderActive(stats.value.active || []);
+      sayState(stats.value.active || []);
     }
     window.dispatchEvent(new CustomEvent("panel-overview", {detail: stats.status === "fulfilled" ? stats.value : null}));
   } catch (error) {
     tell(error.message);
   }
+}
+
+/** One sentence about the server; the stone on the hill and the one in the corner stand for the same. */
+let hill;
+function sayState(rows) {
+  const starting = Object.keys(statuses).find((name) => ["starting", "loading"].includes(stateOf(name)));
+  const loaded = Object.keys(statuses).filter((name) => loadedStates.has(stateOf(name))), writing = rows.find((row) => row.processing > 0);
+  const text = !routerOnline ? "Yönlendirici cevap vermiyor" : starting ? starting + " yükleniyor" : writing ? writing.model + " yazıyor"
+    : loaded.length > 1 ? loaded.length + " model hazır" : loaded.length ? loaded[0] + " hazır" : "Yüklü model yok";
+  if ($("hill-says").textContent !== text) $("hill-says").textContent = text;
+  hill ||= Hill.scene($("hill"));
+  hill.show(!routerOnline ? 0 : loaded.length ? 1 : 0.3, Boolean(routerOnline && (starting || writing)));
+  $("brand-stone").setAttribute("state", !routerOnline ? "down" : starting || writing ? "busy" : "up");
 }
 
 async function modelAction(name, action) {
@@ -1062,8 +1089,16 @@ function activityTime(timestamp) {
   return at.toDateString() === new Date().toDateString() ? timeFormat.format(at) : dayTimeFormat.format(at);
 }
 
+let newestRequest = "";
+/** Marks a row that was not there at the last look: it lights up once. */
+function markFresh(line, item, newest) {
+  if (newest && item.timestamp > newest) line.className = "fresh";
+}
+
 function activityTable(rows) {
   if (!rows?.length) return empty("Henüz istek kaydı yok.");
+  const newest = newestRequest;
+  newestRequest = rows.reduce((last, item) => item.timestamp > last ? item.timestamp : last, newest);
   const wrap = node("div", null, "table-wrap");
   const table = node("table", null, "activity-table");
   const columns = node("colgroup");
@@ -1094,6 +1129,7 @@ function activityTable(rows) {
       if (index === 1) cell.title = text;
       line.append(cell);
     });
+    markFresh(line, item, newest);
     body.append(line);
   }
   table.append(columns, head, body);
@@ -1125,9 +1161,9 @@ async function refreshActivity(recent = false) {
       const ok = sample.filter(r=>r.resp_status_code>=200 && r.resp_status_code<300);
       const times = ok.map(r=>r.duration_ms).filter(Number.isFinite).sort((a,b)=>a-b);
       const middle = Math.floor(times.length/2);
-      $("success").textContent = sample.length ? format(100*ok.length/sample.length,"%",1) : "—";
+      Motion.digits($("success"), sample.length ? format(100*ok.length/sample.length,"%",1) : "—");
       $("sample-size").textContent = sample.length ? "Son " + sample.length + " istekte " + (sample.length-ok.length) + " hata" : "Henüz istek yok";
-      $("median").textContent = times.length ? format((times[middle]+times[Math.floor((times.length-1)/2)])/2," ms") : "—";
+      Motion.digits($("median"), times.length ? format((times[middle]+times[Math.floor((times.length-1)/2)])/2," ms") : "—");
     }
     const rows = recent ? result.data?.slice(0, 5) : result.data;
     output.replaceChildren(activityTable(rows));
@@ -1140,7 +1176,7 @@ async function refreshActivity(recent = false) {
     if (serial === requestSerial) {
       output.replaceChildren(empty("Aktivite kaynağı erişilemiyor."));
       if(recent) {
-        $("success").textContent = $("median").textContent = "—";
+        for (const id of ["success", "median"]) Motion.digits($(id), "—");
         $("sample-size").textContent = "Veri alınamadı";
         $("last-used").hidden = true;
         delete $("shortcuts").dataset.names;
@@ -1554,8 +1590,7 @@ function setTheme(theme) {
 setTheme(loadTheme());
 themeButton.onclick = () => {
   const theme = document.documentElement.dataset.theme === "light" ? "dark" : "light";
-  setTheme(theme);
-  drawGpuPlot();
+  Motion.spread(themeButton, () => { setTheme(theme); drawGpuPlot(); });
   try { localStorage.setItem("llama-admin-theme", theme); } catch { /* Session theme remains active. */ }
 };
 const paletteMenu = $("palette-menu");
@@ -1569,10 +1604,12 @@ paletteMenu.addEventListener("click", (event) => {
   const choice = event.target.closest("button[data-palette]");
   if (!choice) return;
   const palette = choice.dataset.palette;
-  setPalette(palette);
-  paletteMenu.open = false;
+  Motion.spread(choice, () => {
+    setPalette(palette);
+    paletteMenu.open = false;
+    drawGpuPlot();
+  });
   paletteMenu.querySelector("summary").focus();
-  drawGpuPlot();
   try { localStorage.setItem("sisyphos-palette", palette); } catch { /* Session palette remains active. */ }
 });
 document.addEventListener("click", (event) => {
@@ -1585,7 +1622,10 @@ document.addEventListener("keydown", (event) => {
   }
 });
 try { setPalette(localStorage.getItem("sisyphos-palette")); } catch { setPalette("iris"); }
-window.addEventListener("hashchange", navigate);
+window.addEventListener("hashchange", () => {
+  const links = Array.from(document.querySelectorAll("#navigation a"), (link) => link.hash.slice(1)), next = location.hash.slice(1);
+  Motion.change(navigate, page === "noc" || next === "noc" ? "wall" : "page", Math.sign(links.indexOf(next) - links.indexOf(page)));
+});
 Promise.all([api("config"), api("backend-options").catch((error) => { tell(error.message); return {}; })])
   .then(([data, options]) => { engineOptions = options; showConfig(data); if(page === "overview") refreshActivity(true); else if(page === "noc") overview(); })
   .catch((error) => tell(error.message));
@@ -1607,6 +1647,9 @@ refresh();
 const loadMonitor = (() => {
   const panel = $("loading-monitor"), list = $("loading-items");
   const cards = new Map(), pending = new Set(), dismissed = new Map();
+  const minutes = (seconds) => Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0");
+  let usually = {};  // model -> the seconds its last start took
+  try { usually = JSON.parse(localStorage.getItem("sisyphos-load-times")) || {}; } catch { /* It is only a nicety. */ }
   const labels = {starting: "Yükleniyor", ready: "Hazır", failed: "Yükleme başarısız", stopped: "Durduruldu"};
   const clock = new Intl.DateTimeFormat("tr-TR", {timeStyle:"medium"});
   function makeCard(name) {
@@ -1618,7 +1661,8 @@ const loadMonitor = (() => {
     const elapsed = node("time");
     const stage = node("span");
     stage.setAttribute("role", "status");
-    summary.append(title, elapsed, stage);
+    const stone = document.createElement("climbing-stone");
+    summary.append(stone, title, elapsed, stage);
     const meta = node("small");
     const events = node("ol");
     events.tabIndex = 0;
@@ -1631,7 +1675,7 @@ const loadMonitor = (() => {
     close.setAttribute("aria-label", name + " yükleme bildirimini kapat");
     card.append(details, close);
     list.prepend(card);
-    const view = {card, details, elapsed, stage, meta, events, close};
+    const view = {card, details, elapsed, stage, meta, events, close, stone};
     cards.set(name, view);
     return view;
   }
@@ -1655,10 +1699,28 @@ const loadMonitor = (() => {
     v.card.dataset.state = state;
     v.close.hidden = state === "starting";
     const seconds = Math.max(0, Math.floor(elapsed_s));
-    v.elapsed.textContent = Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0");
+    v.elapsed.textContent = minutes(seconds);
+    // The last time this model took so long: the stone is that far up the slope. Without it nobody knows, and it climbs and slips.
+    const usual = usually[model];
+    if (state === "ready") {
+      v.stone.setAttribute("state", "up");
+      v.stone.setAttribute("at", 1);
+      if (seconds > 2 && started_at && usual !== seconds) {
+        usually[model] = seconds;
+        try { localStorage.setItem("sisyphos-load-times", JSON.stringify(usually)); } catch { /* Known for this visit only. */ }
+      }
+    } else if (state === "starting") {
+      const part = usual ? seconds / usual : 0;
+      if (usual) v.stone.setAttribute("at", part < 0.85 ? part : 0.85 + 0.1 * (1 - Math.exp(-4 * (part - 0.85))));
+      else { v.stone.removeAttribute("at"); v.stone.setAttribute("state", "busy"); }
+    } else {
+      v.stone.removeAttribute("at");
+      v.stone.setAttribute("state", "down");
+    }
     const label = [labels[state], state === "starting" ? item.stage : "", state === "starting" && item.events?.at(-1)?.detail?.includes("safetensors") ? item.events.at(-1).detail : ""].filter((text,i,a)=>text && a.indexOf(text)===i).join(" · ");
     if (v.stage.textContent !== label) v.stage.textContent = label;
-    v.meta.textContent = [families[item.backend] || item.backend, started_at && "Başlangıç " + clock.format(started_at * 1000)].filter(Boolean).join(" · ");
+    v.meta.textContent = [families[item.backend] || item.backend, started_at && "Başlangıç " + clock.format(started_at * 1000),
+      state === "starting" && usual && "genelde " + minutes(usual) + " sürer"].filter(Boolean).join(" · ");
     const events = v.events;
     const follow = events.scrollHeight - events.clientHeight - events.scrollTop < 12 && document.activeElement !== events;
     const rows = item.events || [];

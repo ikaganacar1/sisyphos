@@ -278,6 +278,41 @@
     }
   }
 
+  /** Goes down to the end with the words, unless the reader takes over. */
+  let gliding = 0;
+  function glideToEnd() {
+    if (Motion.still.matches) return scrollToEnd();
+    const down = () => {
+      const left = transcript.scrollHeight - transcript.clientHeight - transcript.scrollTop;
+      if (left < 1) { gliding = 0; return; }
+      transcript.scrollTop += Math.max(1, left * 0.16);
+      gliding = requestAnimationFrame(down);
+    };
+    gliding ||= requestAnimationFrame(down);
+  }
+  for (const sign of ["wheel", "touchstart", "pointerdown", "keydown"]) {
+    transcript.addEventListener(sign, () => { cancelAnimationFrame(gliding); gliding = 0; }, {passive: true});
+  }
+
+  /** Shows an answer that is still being written: only the blocks that changed are rendered again. */
+  function renderGrowing(target) {
+    const blocks = [], paper = document.createElement("template");
+    if (markdown) target.style.whiteSpace = "normal";
+    return Motion.ink(target, (content) => {
+      const follow = gliding || transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight < 48;
+      if (markdown) {
+        paper.innerHTML = markdown.render(content);
+        const next = [...paper.content.children], from = next.findIndex((block, i) => block.outerHTML !== blocks[i]);
+        if (from >= 0) {
+          blocks.splice(from, blocks.length, ...next.slice(from).map((block) => block.outerHTML));
+          while (target.children.length > from) target.lastElementChild.remove();
+          target.append(...next.slice(from));
+        }
+      } else target.textContent = content;
+      if (follow) glideToEnd();
+    });
+  }
+
   function messageCard(entry, index, streaming = false) {
     const article = node("article", null, "chat-message " + entry.role + (streaming ? " streaming" : ""));
     article.append(node("h2", entry.role === "user" ? "Sen" : entry.model || selected));
@@ -294,10 +329,15 @@
       article.append(files);
     }
 
+    const grow = streaming && renderGrowing(content), stone = streaming && Hill.waiting("Yanıt bekleniyor");
+    if (stone) article.append(stone);
     function update() {
       details.hidden = !entry.reasoning;
       notes.textContent = entry.reasoning || "";
-      if (streaming || entry.role === "user") content.textContent = entry.content || (streaming ? "Yanıt bekleniyor…" : "");
+      if (streaming) {
+        stone.lastChild.textContent = entry.content ? "" : entry.reasoning ? "Düşünüyor" : "Yanıt bekleniyor";
+        if (entry.content) grow(entry.content);
+      } else if (entry.role === "user") content.textContent = entry.content || "";
       else renderAnswer(entry.content || "Model metin yanıtı döndürmedi.", content);
     }
     update();
@@ -409,7 +449,9 @@
     renderMessages(base);
     const card = messageCard(answer, base.length + 1, true);
     if (!base.length) transcript.replaceChildren();
-    transcript.append(messageCard(user, base.length).article, card.article);
+    const sent = messageCard(user, base.length).article;
+    sent.classList.add("sent");
+    transcript.append(sent, card.article);
     render();
     scrollToEnd();
 
@@ -433,12 +475,10 @@
         const raw = delta?.reasoning_content || delta?.reasoning;
         const reasoning = typeof raw === "string" ? raw : "";
         if (text || reasoning) {
-          const follow = transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight < 48;
           answer.content += text;
           answer.reasoning += reasoning;
           card.update();
           status("Yanıt üretiliyor", "ready");
-          if (follow) scrollToEnd();
         }
         if (Number.isInteger(data.usage?.completion_tokens)) answer.tokens = data.usage.completion_tokens;
         const measured = engineRate(data);

@@ -5,18 +5,22 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark light">
   <link rel="stylesheet" href="/assets/style.css">
+  <script src="/assets/scene.js" defer></script>
+  <script src="/assets/motion.js" defer></script>
   <script src="/assets/app.js" defer></script>
+  <script src="/assets/hill.js" defer></script>
   <script src="/assets/lab.js" defer></script>
   <script src="/assets/history.js" defer></script>
   <script src="/assets/markdown-it.min.js" defer></script>
   <script src="/assets/chat.js" defer></script>
   <script src="/assets/health.js" defer></script>
+  <script src="/assets/vista.js" defer></script>
   <script src="/assets/noc.js" defer></script>
   <title>Sisyphos AI Server</title>
 </head>
 <body>
   <header class="masthead">
-    <a class="brand" href="#overview"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span>Sisyphos <small>AI Server</small></span></a>
+    <a class="brand" href="#overview"><climbing-stone id="brand-stone" state="up"></climbing-stone><span>Sisyphos <small>AI Server</small></span></a>
     <nav aria-label="Ana menü" id="navigation">
       <a href="#overview" aria-current="page"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z"/></svg>Genel bakış</a>
       <a href="#models"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 7l10-5 10 5-10 5z M2 12l10 5 10-5 M2 17l10 5 10-5"/></svg>Modeller</a>
@@ -50,7 +54,7 @@
     </div>
     <div class="content">
       <section id="page-overview" class="page">
-        <div class="overview-title"><h1>Genel bakış</h1><a class="history-link" href="#history">Geçmiş istatistikler <span aria-hidden="true">↗</span></a></div>
+        <div class="overview-title"><div class="hill" id="hill" aria-hidden="true"></div><div><h1>Genel bakış</h1><p id="hill-says" role="status"></p></div><a class="history-link" href="#history">Geçmiş istatistikler <span aria-hidden="true">↗</span></a></div>
         <dl class="overview-summary" aria-label="Sunucu özeti">
           <div><dt>VRAM kullanımı</dt><dd id="summary-memory">—</dd><small id="summary-memory-detail"></small></div>
           <div><dt>Toplam GPU gücü</dt><dd id="watts">—</dd><small id="degrees"></small></div>
@@ -135,6 +139,7 @@
           <time id="noc-clock"></time>
           <div class="controls">
             <button type="button" id="noc-measure">Şimdi ölç</button>
+            <button type="button" id="noc-view" title="Her şey yolundayken: kartların son bir saati dağ, gökyüzü gerçek">Manzara</button>
             <button type="button" id="noc-full">Tam ekran</button>
             <a class="noc-back" href="#overview">Panele dön</a>
           </div>
@@ -171,6 +176,7 @@
             <div id="noc-gate"></div>
           </section>
         </div>
+        <div class="vista" id="noc-vista" hidden></div>
       </section>
 
       <section id="page-health" class="page" hidden>

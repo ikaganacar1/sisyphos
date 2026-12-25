@@ -258,7 +258,8 @@ def index():
 
 @app.get("/assets/{asset}")
 def assets(asset: str):
-    if asset not in {"style.css", "app.js", "lab.js", "history.js", "chat.js", "health.js", "noc.js", "markdown-it.min.js"}:
+    if asset not in {"style.css", "scene.js", "motion.js", "app.js", "hill.js", "lab.js", "history.js", "chat.js", "health.js", "vista.js", "noc.js",
+                     "markdown-it.min.js"}:
         raise HTTPException(404)
     return FileResponse(HERE / asset)
 

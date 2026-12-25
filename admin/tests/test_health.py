@@ -4,6 +4,7 @@ import ast
 import asyncio
 import json
 import os
+import re
 import socket
 import threading
 import time
@@ -186,6 +187,12 @@ def test_the_names_are_the_doctors_own():
     own = next(ast.literal_eval(line.value) for line in tree.body
                if isinstance(line, ast.Assign) and line.targets[0].id == "CHECK_NAMES")
     assert CHECK_NAMES == own
+
+
+def test_every_script_of_the_page_is_served(panel):
+    scripts = re.findall(r'<script src="([^"]+)"', panel.get("/").text)
+    assert len(scripts) > 8
+    assert {name: panel.get(name).status_code for name in scripts} == {name: 200 for name in scripts}
 
 
 def test_the_page_and_its_script_are_served(panel):
