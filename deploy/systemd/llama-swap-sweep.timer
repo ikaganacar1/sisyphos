@@ -1,0 +1,10 @@
+[Unit]
+Description=Look for leftovers of a crashed model
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=30s
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

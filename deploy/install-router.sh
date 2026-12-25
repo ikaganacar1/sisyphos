@@ -5,7 +5,9 @@
 # hash. An existing /etc/llama-swap/config.yaml is never touched: a new machine starts without models, and
 # `sisyphos-backup restore <backup> router` brings the owner's own configuration back. A router that is running is only
 # restarted when its binary or its unit changes, and only after the owner says yes: a restart drops the loaded model and
-# cuts running answers. A new router that does not answer gives way to the one before. Trust model: install-gateway.sh.
+# cuts running answers. A new router that does not answer gives way to the one before. With it comes the sweep, a timer
+# that ends what a crashed model leaves on the graphics cards; that one never restarts the router. Trust model:
+# install-gateway.sh.
 set -euo pipefail
 umask 022
 
@@ -19,6 +21,7 @@ BIN=/usr/local/bin/llama-swap
 ETC=/etc/llama-swap
 DATA=/var/lib/llama-swap
 UNIT=/etc/systemd/system/llama-swap.service
+SWEEP=/usr/local/bin/llama-swap-sweep
 LOCK=/run/sisyphos-router-install.lock
 HEALTH_URL=http://127.0.0.1:11345/health
 PROBE_SECONDS=30
@@ -115,10 +118,20 @@ put_router() {  # $1 = folder
     systemctl restart llama-swap || true  # answers() judges
 }
 
+put_sweep() {  # $1 = folder with sweep.py and its two units
+    install -m 0755 "$1/sweep.py" "$SWEEP"
+    install -m 0644 "$1/llama-swap-sweep.service" "$1/llama-swap-sweep.timer" "$(dirname "$UNIT")"
+    systemctl daemon-reload
+    systemctl enable --now llama-swap-sweep.timer
+    systemctl start llama-swap-sweep.service \
+        || die "the router is installed, but its sweep does not run; look at: journalctl -u llama-swap-sweep -n 50 --no-pager"
+    note "leftovers of a crashed model are now ended within a minute"
+}
+
 main() {
     [[ $EUID -eq 0 ]] || die "run it with sudo"
     [[ $# -eq 1 && $1 =~ ^[0-9a-f]{40}$ ]] || die "usage: sudo deploy/install-router.sh <full 40-character commit sha>"
-    local sha="$1" user
+    local sha="$1" user name
     OWNER="$(stat -c %U "$REPO")"
     [[ $OWNER != root ]] || die "$REPO belongs to root; run the developer's checkout"
     exec 9>"$LOCK"
@@ -135,6 +148,9 @@ main() {
     SRC="$(mktemp -d)"
     chmod 0711 "$SRC"  # the router's own account tries the new binary on the configuration below
     as_owner git -C "$REPO" show "$sha:llama-swap.service" > "$SRC/llama-swap.service"
+    for name in sweep.py systemd/llama-swap-sweep.service systemd/llama-swap-sweep.timer; do
+        as_owner git -C "$REPO" show "$sha:deploy/$name" > "$SRC/${name##*/}"
+    done
     user="$(sed -n 's/^User=//p' "$SRC/llama-swap.service")"
     id "$user" >/dev/null 2>&1 || die "the router runs as $user, and there is no such account"
 
@@ -148,6 +164,9 @@ main() {
 
     step "Switch"
     switch_router "$SRC"
+
+    step "Sweep"
+    put_sweep "$SRC"
 }
 
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then main "$@"; exit $?; fi

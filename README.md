@@ -21,7 +21,7 @@ Bu depo herkese açıktır. Gerçek IP adresleri, anahtarlar, sertifikalar, `dep
 
 | Parça | Dosyalar | Servis |
 |---|---|---|
-| Router | `/usr/local/bin/llama-swap`, `/etc/llama-swap/config.yaml` (yedekler `/etc/llama-swap/backups/`) | `llama-swap.service` |
+| Router | `/usr/local/bin/llama-swap`, `/etc/llama-swap/config.yaml` (yedekler `/etc/llama-swap/backups/`); temizlik `/usr/local/bin/llama-swap-sweep` | `llama-swap.service`, `llama-swap-sweep.timer` |
 | Panel | `/opt/llama-swap-admin` (kod ve `venv`); durum dosyaları `/var/lib/llama-swap-admin` | `llama-swap-admin.service`, `/etc/polkit-1/rules.d/49-llama-swap-admin.rules` |
 | Gateway | `/opt/sisyphos-gateway/releases/<commit>`, `current` bağlantısı, `rollback/`; ayarlar `/etc/sisyphos/` (`host.env`, `capabilities.yaml`, `pki/`); veritabanı `/var/lib/sisyphos-gateway/gateway.sqlite` | `sisyphos-gateway.service`, soket `/run/sisyphos-gateway/gateway.sock` |
 | Edge | `/etc/sisyphos/edge/nginx.conf`; günlükler `/var/log/sisyphos-edge/` (döndürme ayarı `/etc/logrotate.d/sisyphos-edge`) | `sisyphos-edge.service` |
@@ -61,7 +61,9 @@ Yoklama gateway'in `/api/v1/hello` adresine sertifika başlığı olmadan istek 
 
 Panel yanıt vermezse eski dosyaları, servis dosyasını ve paket sürümlerini geri koyar. `/etc/llama-swap`, panelin veritabanı ve llama-swap'e dokunmaz. Depodaki servis dosyasında gerçek Tailscale değerleri yoktur, yalnızca yer tutucular vardır: kurulu dosyadaki tüm `Environment="LLAMA_ADMIN_..."` satırları (`LLAMA_ADMIN_PANEL_HOSTS`, `LLAMA_ADMIN_LAN_NETWORKS`, `LLAMA_ADMIN_ALLOWED_ORIGINS` ve sizin eklediğiniz diğerleri) güncellemede olduğu gibi korunur; depodaki servis dosyasında olmayan bir satır da silinmez. İlk kurulumdan sonra `/etc/systemd/system/llama-swap-admin.service` içindeki `TAILSCALE_IP` ve `TAILNET_NAME` yer tutucularını bu makinenin değerleriyle değiştirin, ardından `sudo systemctl daemon-reload && sudo systemctl restart llama-swap-admin` çalıştırın.
 
-**Router.** llama-swap ikilisini ve `config.yaml` dosyasını güncelleyen bir betik yoktur. `config.yaml` panelin yapılandırma ekranından değişir. İkiliyi güncellemek için yeni sürümü elle indirip `/usr/local/bin/llama-swap` üzerine koyun; `config.yaml` yedekleri `/etc/llama-swap/backups/` altındadır.
+**Router.** `sudo deploy/install-router.sh <commit>` llama-swap'ı, servisini ve temizliği kurar; ikilisi ve servis dosyası değişmediyse router yeniden başlamaz (sürüm yükseltme: "Yeni makine" bölümü). `config.yaml` panelin yapılandırma ekranından değişir; yedekleri `/etc/llama-swap/backups/` altındadır.
+
+**Çöken modelin artıkları.** llama-swap yalnız kendi başlattığı işlemi tanır. İki kartlı bir vLLM modelinin ilk işlemi çökerse işçileri yaşamaya devam edip iki kartın belleğini de tutabilir; o zaman başka model açılmaz ve modeli panelden kaldırmak da işe yaramaz. `llama-swap-sweep.timer` 30 saniyede bir, router'ın servisinde ilk işlemi ölmüş süreç grubu arar, 10 saniye sonra hâlâ duruyorsa kapatır. Çalışan modellere dokunmaz. Ne yaptığı: `journalctl -u llama-swap-sweep`.
 
 **SearXNG.** Konteyner görüntüsü betiğin içinde karma değeriyle sabitlenmiştir. Betik önce yeni ayarları yanına hazırlar ve `docker pull` çalıştırır; ancak ondan sonra eski konteyneri ve ayarları saklayarak geçişi yapar. Aynı anda iki kurulum çalışmaz (kilit). Yeni konteyner sağlık denetimini geçene kadar eskisi saklanır. Denetim başarısız olursa, betik Ctrl-C ile veya bağlantı kopmasıyla kesilirse ya da kabuk bir hata verirse eskisini geri koyar ve geri konan konteynerin de gerçekten yanıt verdiğini denetler; vermiyorsa bunu açıkça yazar.
 

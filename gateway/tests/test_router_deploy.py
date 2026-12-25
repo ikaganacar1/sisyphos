@@ -27,6 +27,7 @@ systemctl() {
 curl() { [[ -e $T/active ]] && ! grep -q broken "$BIN"; }  # the installed binary answers, unless it is the broken one
 installed() { echo old > "$BIN"; echo old-unit > "$UNIT"; touch "$T/active"; }
 echo new > "$T/new/llama-swap"; echo new-unit > "$T/new/llama-swap.service"
+SWEEP="$T/llama-swap-sweep"; for name in sweep.py llama-swap-sweep.service llama-swap-sweep.timer; do echo "$name" > "$T/new/$name"; done
 '''
 
 
@@ -84,12 +85,26 @@ def test_a_download_with_another_hash_is_refused(tmp_path):
     assert result.returncode != 0 and "not the pinned release" in result.stderr and not (root / "fetched").exists()
 
 
+def test_the_sweep_comes_with_the_router_and_is_tried_right_away(tmp_path):
+    result, root = router(tmp_path, 'installed; put_sweep "$T/new"')
+    assert result.returncode == 0, result.stderr
+    assert (root / "llama-swap-sweep").read_text() == "sweep.py\n" and os.access(root / "llama-swap-sweep", os.X_OK)
+    assert (root / "units/llama-swap-sweep.timer").exists() and (root / "units/llama-swap-sweep.service").exists()
+    assert calls(root) == ["systemctl daemon-reload", "systemctl enable --now llama-swap-sweep.timer",
+                           "systemctl start llama-swap-sweep.service"]
+
+
+def test_a_sweep_that_does_not_run_is_said(tmp_path):
+    result, _ = router(tmp_path, 'systemctl() { [[ $1 != start ]]; }; put_sweep "$T/new"')
+    assert result.returncode != 0 and "journalctl -u llama-swap-sweep" in result.stderr
+
+
 def test_the_script_has_the_standard_shape():
     script = ROUTER.read_text()
     assert os.access(ROUTER, os.X_OK) and "set -euo pipefail" in script and "flock -n 9" in script
     assert script.rstrip().splitlines()[-1] == 'if [[ ${BASH_SOURCE[0]} == "$0" ]]; then main "$@"; exit $?; fi'
     assert re.search(r"(?m)^ARCHIVE_SHA256=[0-9a-f]{64}$", script) and "releases/latest" not in script
-    assert 'cmp -s - "$SCRIPT"' in script and script.count("as_owner git") == 3
+    assert 'cmp -s - "$SCRIPT"' in script and script.count("as_owner git") == 4
     result = subprocess.run(["bash", str(ROUTER)], capture_output=True, text=True, cwd="/")
     assert result.returncode != 0 and "sudo" in result.stderr
 
