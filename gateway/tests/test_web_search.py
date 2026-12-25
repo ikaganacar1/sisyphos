@@ -340,7 +340,8 @@ def test_the_shipped_capabilities_carry_the_quick_options():
     caps = load_capabilities(PROJECT_ROOT / "capabilities.yaml")
     assert caps.quick_options("muse-fast") == {"chat_template_kwargs": {"reasoning_effort": "low"}}
     assert caps.quick_options("qwen3.8-27b") == {"chat_template_kwargs": {"enable_thinking": False}}
-    assert caps.vision == {"qwen3.8-27b": True}
+    # Photos stay with the model that chats: it fits on one card, and no other model has to be loaded for them.
+    assert caps.vision == {"muse-fast": True, "qwen3.8-27b": True} and caps.default_vision == caps.default_text == "muse-fast"
 
 
 def test_configure_logging_quiets_httpx_and_httpcore():
