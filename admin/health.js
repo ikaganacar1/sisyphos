@@ -1,24 +1,28 @@
 "use strict";
 
 // The server doctor's report. It is measured when the page is opened and with "Yenile", never in the background.
+// Never "no problem" while a place could not be looked at.
+function healthSentence(findings, blind) {
+  const count = (level) => findings.filter((row) => row.severity === level).length;
+  const critical = count("critical"), warning = count("warning"), rest = findings.length - critical - warning;
+  const parts = [];
+  if (critical) parts.push(critical + " kritik sorun");
+  if (warning) parts.push(warning + " uyarı");
+  let text = parts.length ? parts.join(" ve ") + " var" : (blind ? "Bakılan yerlerde sorun yok" : "Sorun yok");
+  if (rest) text += parts.length ? ", ayrıca " + rest + " bilgi" : ", " + rest + " bilgi var";
+  return text + (blind ? "; " + blind + " yere bakılamadı" : "");
+}
+
+function healthLevel(findings, blind) {
+  return ["critical", "warning"].find((level) => findings.some((row) => row.severity === level)) || (blind ? "unknown" : "good");
+}
+
 (() => {
   const refresh = $("health-refresh"), report = $("health-report"), verdict = $("health-verdict"), trouble = $("health-error");
   const levels = {critical: "Kritik", warning: "Uyarı", info: "Bilgi"};
   const number = new Intl.NumberFormat("tr-TR", {maximumFractionDigits: 1});
   const moment = new Intl.DateTimeFormat("tr-TR", {day: "numeric", month: "long", hour: "2-digit", minute: "2-digit", second: "2-digit"});
   let measuring = false, shown = false;
-
-  // Never "no problem" while a place could not be looked at.
-  function sentence(findings, blind) {
-    const count = (level) => findings.filter((row) => row.severity === level).length;
-    const critical = count("critical"), warning = count("warning"), rest = findings.length - critical - warning;
-    const parts = [];
-    if (critical) parts.push(critical + " kritik sorun");
-    if (warning) parts.push(warning + " uyarı");
-    let text = parts.length ? parts.join(" ve ") + " var" : (blind ? "Bakılan yerlerde sorun yok" : "Sorun yok");
-    if (rest) text += parts.length ? ", ayrıca " + rest + " bilgi" : ", " + rest + " bilgi var";
-    return text + (blind ? "; " + blind + " yere bakılamadı" : "");
-  }
 
   function finding(row) {
     const item = node("li"), text = node("div");
@@ -66,8 +70,8 @@
 
   function show(data) {
     $("health-time").textContent = moment.format(new Date(data.at.replace(" ", "T"))) + " ölçüldü";
-    verdict.textContent = sentence(data.findings, data.unknown.length);
-    verdict.dataset.level = ["critical", "warning"].find((level) => data.findings.some((row) => row.severity === level)) || (data.unknown.length ? "unknown" : "good");
+    verdict.textContent = healthSentence(data.findings, data.unknown.length);
+    verdict.dataset.level = healthLevel(data.findings, data.unknown.length);
     $("health-findings").replaceChildren(...data.findings.map(finding));
     $("health-findings").hidden = !data.findings.length;
     $("health-unknown-list").replaceChildren(...data.unknown.map((row) => {

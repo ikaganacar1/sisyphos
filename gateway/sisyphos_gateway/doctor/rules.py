@@ -18,6 +18,7 @@ SWAP_FULL_PCT = 5.0
 BUSY_NOW, BUSY_AVERAGE, BUSY_HOURS = 0.9, 0.3, 1.0
 RESTARTS = 3
 DRIVER_ERRORS = 10
+SLOWED_SECONDS = 5.0  # in an hour; a card with working fans stayed at 0 under full load on this server (2026-12-25)
 BACKUP_HOURS = 3 * 24
 BACKUP_UNIT = "sisyphos-backup.service"  # when it fails, the finding about the backup says more
 SPEECH_UNIT = "sisyphos-speech.service"
@@ -133,6 +134,17 @@ def _gpus(facts) -> list[Finding]:
     found = [Finding(f"gpu_hot:{g['index']}", "warning", f"GPU{g['index']} çok sıcak", f"{g['temp_c']:.0f} °C.",
                      "Kasanın hava akışına ve fanlara bak.")
              for g in facts.get("gpus") or () if g["temp_c"] is not None and g["temp_c"] >= HOT_CELSIUS]
+    for card in facts.get("gpus") or ():
+        slowed = card.get("slowed_s")
+        if slowed is None or slowed < SLOWED_SECONDS:
+            continue
+        now = [f"{card['temp_c']:.0f} °C"] if card["temp_c"] is not None else []
+        if card.get("fan_pct") is not None:
+            now.append(f"fandan istenen hız %{card['fan_pct']:.0f}")
+        found.append(Finding(
+            f"gpu_slowed:{card['index']}", "warning", f"GPU{card['index']} ısıdan yavaşlıyor",
+            f"Son bir saatte {slowed:.0f} saniye kendini yavaşlattı." + (f" Şu an {', '.join(now)}." if now else ""),
+            "Kartın fanlarına gözünle bak: dönüyor mu, tozlu mu? Düzelene kadar o karta model yükleme."))
     working, slots = len(facts.get("gpus") or ()), facts.get("gpu_slots") or 0
     if working and slots > working:
         found.append(Finding(

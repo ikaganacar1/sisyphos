@@ -20,7 +20,7 @@ CONFIRM_SECONDS = 60.0
 RESTS_ON = {"own_service": ("own_units",), "service_failed": ("failed_units",), "service_flapping": ("restarts",),
             "disk_full": ("disks",), "disk_health": ("disk_health",), "disk_errors": ("disk_errors",),
             "oom_kill": ("oom_kills",), "gpu_error": ("gpu_errors",),
-            "gpu_missing": ("gpus", "gpu_slots"), "net_down": ("routing",),
+            "gpu_missing": ("gpus", "gpu_slots"), "gpu_slowed": ("gpus",), "net_down": ("routing",),
             "dns_down": ("routing", "names"), "container_bad": ("containers",), "clock": ("clock",), "backup": ("backup",)}
 # Left to the report: what the owner's own programs do (busy_process), what comes and goes (memory_low, io_stall), what
 # is a nuisance and not a danger (net_mismatch, driver_errors). gpu_hot and panel_down are the monitor's own alerts.

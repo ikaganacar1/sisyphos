@@ -92,7 +92,7 @@ Sorunları sabit kurallar bulur, model yalnızca açıklar. Model üç salt okun
 
 Telefonda sohbetteki **Sunucu** düğmesi açıkken model aynı raporla ve aynı salt okunur araçlarla cevap verir. Bulgular cevabın üstünde, modelden bağımsız gösterilir; model ya da doktor yokken de ne olduğu yazılır. **Sunucu** ekranındaki "Neden?" düğmesi soruyu hazırlar.
 
-Aynı rapor panelin **Sağlık** sayfasındadır. Sayfa açılınca ve "Yenile" ile ölçer, arka planda yoklamaz. Panel parolasız olduğu için doktordan yalnız raporu ister; soru sormak ve günlük okumak terminalde kalır. Panelin servis dosyası bu yüzden `sisyphos-doctor` grubunu taşır; grubu kurulum betikleri açar.
+Aynı rapor panelin **Sağlık** sayfasındadır. Sayfa açılınca ve "Yenile" ile ölçer; açık duran **NOC** ekranı ise dakikada bir ölçtürür, kapanınca durur. Panel parolasız olduğu için doktordan yalnız raporu ister; soru sormak ve günlük okumak terminalde kalır. Panelin servis dosyası bu yüzden `sisyphos-doctor` grubunu taşır; grubu kurulum betikleri açar.
 
 `install-gateway.sh` doktoru da kurar ve kurulan sürümle birlikte değiştirir. Doktor çalışmazsa betik bunu yazar, gateway etkilenmez. Doktoru olmayan bir sürüme dönülürse kapatılır. Korumalı alanı kurulu haliyle denemek için: `sudo deploy/check-doctor.sh`.
 
@@ -142,6 +142,8 @@ Sohbetler, ekler, sertifikalar, panel ve router ayarları ve Android imza anahta
 ## Panelde sohbet ve geçmiş
 
 Panelin **Sohbet** sayfası router'daki modellerle konuşmak içindir; sohbet geçmişi tarayıcıda saklanır. **Geçmiş** sayfası günlük istek ve GPU ölçümlerini gösterir (İstanbul saati). Bir `selector` modelinin `metadata` bölümüne `sisyphos_round_robin: <N>` yazılırsa panel, gelen istekleri o selector'ın hedef modelleri arasında sırayla dağıtır ve her hedefe aynı anda en çok N istek verir. Bunun için en az iki, birbirinden farklı hedef gerekir.
+
+**NOC** sayfası (`#noc`) duvara ya da ikinci ekrana açılacak tam ekran görünümdür: iki kartın son bir saati, doktorun bulguları, modeller, süren ve son istekler, servisler, diskler ve dış kapıda son 24 saatte reddedilen sertifikasız bağlantıların sayısı. Her şey yolundayken gri kalır; renk yalnız bir sorun olduğunda çıkar ve yeni ölçüm gelmiyorsa bunu yazar. Model yükleme ve kaldırma, istek iptali ve router'ı yeniden başlatma oradan yapılır; geri dönüşü olmayan düğmeler ikinci bir basış ister. Adres ve istek satırı göstermez.
 
 ## Yeni makine
 

@@ -1,7 +1,7 @@
 "use strict";
 
 const $ = (id) => document.getElementById(id);
-const pages = {overview: "Genel bakış", history: "Geçmiş istatistikler", models: "Model kitaplığı", chat: "Sohbet", lab: "Model testi", downloads: "İndirmeler", activity: "Aktivite", router: "Router", health: "Sağlık"};
+const pages = {overview: "Genel bakış", history: "Geçmiş istatistikler", models: "Model kitaplığı", chat: "Sohbet", lab: "Model testi", downloads: "İndirmeler", activity: "Aktivite", router: "Router", health: "Sağlık", noc: "NOC"};
 const families = {"llama-server": "llama.cpp", vllm: "vLLM", raw: "Özel komut"};
 const stateNames = {ready: "Yüklü", loaded: "Yüklü", running: "Yüklü", sleeping: "Uyuyor", starting: "Yükleniyor", loading: "Yükleniyor", stopping: "Durduruluyor", stopped: "Kapalı", unloaded: "Kapalı", failed: "Hata", unknown: "Bilinmiyor"};
 const loadedStates = new Set(["ready", "loaded", "running", "sleeping"]);
@@ -481,6 +481,7 @@ async function overview() {
       updateSampleState(stats.value.sampled_at, stats.value.gpus || []);
       renderActive(stats.value.active || []);
     }
+    window.dispatchEvent(new CustomEvent("panel-overview", {detail: stats.status === "fulfilled" ? stats.value : null}));
   } catch (error) {
     tell(error.message);
   }
@@ -1395,8 +1396,12 @@ function connectInflight() {
       row.append(layout);
       return row;
     }) : [empty("Süren istek yok.")]));
+    window.dispatchEvent(new CustomEvent("inflight-changed", {detail: true}));
   };
-  eventSource.onerror = () => box.replaceChildren(empty("Süren istek akışı yeniden bağlanıyor."));
+  eventSource.onerror = () => {
+    box.replaceChildren(empty("Süren istek akışı yeniden bağlanıyor."));
+    window.dispatchEvent(new CustomEvent("inflight-changed", {detail: false}));
+  };
 }
 
 function navigate() {
@@ -1411,8 +1416,8 @@ function navigate() {
   if (page !== "router") stopLogs();
   if (page === "models") renderLibrary();
   if (page === "downloads") refreshDownloads();
-  if (page === "activity") {
-    refreshActivity();
+  if (page === "activity") refreshActivity();
+  if (page === "activity" || page === "noc") {
     connectInflight();
   } else if (eventSource) {
     eventSource.close();

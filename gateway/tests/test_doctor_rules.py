@@ -130,6 +130,20 @@ def test_gpu():
     assert ids(gpus=[{"index": "0", "temp_c": 85.0}], gpu_slots=1) == {"gpu_hot:0": "warning"}
 
 
+@pytest.mark.parametrize("slowed, expected", [(None, {}), (0.0, {}), (4.9, {}), (5.0, {"gpu_slowed:1": "warning"})])
+def test_a_card_that_slows_itself_down_because_of_heat(slowed, expected):
+    # Below the "too hot" limit: a card whose fans do not turn protects itself long before 85 degrees.
+    card = {"index": "1", "temp_c": 72.0, "fan_pct": 100.0, "slowed_s": slowed}
+    assert ids(gpus=[card], gpu_slots=1) == expected
+
+
+def test_the_slowdown_finding_says_what_was_measured():
+    evidence = lambda **card: judge({"gpus": [{"index": "1", "slowed_s": 18.4, **card}]})[0]["evidence"]
+    assert evidence(temp_c=72.0, fan_pct=100.0) == \
+        "Son bir saatte 18 saniye kendini yavaşlattı. Şu an 72 °C, fandan istenen hız %100."
+    assert evidence(temp_c=None) == "Son bir saatte 18 saniye kendini yavaşlattı."
+
+
 @pytest.mark.parametrize("codes, severity", [
     ([13], "warning"), ([31, 43], "warning"), ([39, 66, 137], "warning"), ([79], "critical"), ([13, 119], "critical"),
     ([48], "critical"), ([94], "critical"), ([121], "critical")])

@@ -107,6 +107,7 @@ Her bulgu: `{id, severity: critical·warning·info, title, evidence, advice}`. M
 | `busy_process` | warning, info | şu an ≥ 0,9 çekirdek, ≥ 1 saattir açık, Sisyphos'un değil; ortalama ≥ 0,3 ise warning, değilse ama en az 1 saat işlemci kullandıysa info |
 | `gpu_hot`, `gpu_error` | warning; warning ya da critical | ≥ 85 °C; 24 saatte NVIDIA `Xid` olayı (sürücü bunları uyarı seviyesinde yazar). NVIDIA kataloğunda programla ilgili kodlar warning, kart ve sürücü kodları critical [8] |
 | `gpu_missing` | critical | PCI yolunda takılı NVIDIA kartı, `nvidia-smi`'nin saydığından fazla (25 Aralık 2026'da eklendi: sürücünün başlatamadığı kart listede hiç yer almıyordu) |
+| `gpu_slowed` | warning | Kart son bir saatte en az 5 saniye ısıdan kendini yavaşlattı (sürücünün kendi sayacı; 25 Aralık 2026'da eklendi: fanı bozuk kart %100 fan isteğiyle 65-76 °C'de yavaşlıyor, 85 °C sınırına hiç ulaşmıyordu; sağlam kart tam yükte 0 saniyede kaldı) |
 | `net_down`, `dns_down` | critical | varsayılan yol yok; ad çözülmüyor |
 | `net_mismatch` | warning | NetworkManager "bağlı", arayüz kapalı; sürücüsünün hataları kanıta eklenir |
 | `driver_errors` | warning | ağ sürücüsünde bu açılışta ≥ 10 hata, sonuncusu son 24 saatte |

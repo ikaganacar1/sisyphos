@@ -16,8 +16,13 @@ from history import BATCH_SIZE, DailyHistory
 
 LOG = logging.getLogger(__name__)
 CGROUP = Path("/sys/fs/cgroup/system.slice/llama-swap.service/cgroup.procs")
-GPU_FIELDS = ("index", "uuid", "name", "used", "total", "utilization", "temperature", "power")
-GPU_QUERY = "index,uuid,name,memory.used,memory.total,utilization.gpu,temperature.gpu,power.draw"
+GPU_FIELDS = ("index", "uuid", "name", "used", "total", "utilization", "temperature", "power", "fan", "power_limit")
+GPU_QUERY = "index,uuid,name,memory.used,memory.total,utilization.gpu,temperature.gpu,power.draw,fan.speed,power.limit"
+HEAT_QUERY = ("uuid,clocks_event_reasons_counters.sw_thermal_slowdown,"
+              "clocks_event_reasons_counters.hw_thermal_slowdown")
+HOUR = 3600
+POLL_SECONDS = 10
+SHORT_HISTORY = 36  # what every poll of the overview carries; the whole hour is asked for once
 BUFFER = re.compile(r"\b(CUDA\d+)\s+(model|KV|RS) buffer size\s*=\s*([\d.]+) MiB")
 VLLM_WEIGHTS = re.compile(r"Model loading (?:took|uses)\s+([\d.]+)\s*(Gi?B)")
 VLLM_KV = re.compile(r"Available KV cache memory:\s*([\d.]+)\s*(Gi?B)")
@@ -41,6 +46,18 @@ def number(value):
         return float(value)
     except (ValueError, TypeError):
         return None
+
+
+def heat_slowdowns():
+    """Seconds each card has held itself back because of heat since the driver started.
+
+    A query of its own: a driver that does not know a field answers none of them, and the cards must stay visible."""
+    try:
+        rows = [(row[0], [value for field in row[1:] if (value := number(field)) is not None])
+                for row in query_smi("--query-gpu=" + HEAT_QUERY)]
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    return {uuid: max(counters) / 1e6 for uuid, counters in rows if counters}  # the two may run at the same time
 
 
 def model_gpu_readings(gpus):
@@ -107,7 +124,8 @@ class Telemetry:
         self.db = folder / "observations.sqlite"
         self.current = {"gpus": [], "active": []}
         self.buffers = {}
-        self.board_history = defaultdict(lambda: deque(maxlen=36))
+        self.board_history = defaultdict(lambda: deque(maxlen=HOUR // POLL_SECONDS))
+        self.slowdowns = defaultdict(deque)
         self.maintenance = 0
         with closing(self.connect()) as db, db:
             db.executescript("""
@@ -181,17 +199,33 @@ class Telemetry:
             self.buffers[name] = (now, buffers)
         return {**data, **buffers}
 
+    def slowed_last_hour(self, uuid, total, now):
+        seen = self.slowdowns[uuid]
+        if seen and total < seen[-1][1]:
+            seen.clear()  # the driver was restarted and counts from zero again
+        seen.append((now, total))
+        while seen[0][0] < now - HOUR:
+            seen.popleft()
+        return round(total - seen[0][1], 1)
+
+    def last_hour(self):
+        return {uuid: list(points) for uuid, points in self.board_history.items()}
+
     async def sample(self, client):
         try:
             gpus = await asyncio.to_thread(gpu_reading)
         except (OSError, subprocess.SubprocessError):
             gpus = []
+        slowdowns = await asyncio.to_thread(heat_slowdowns)
         timestamp = int(time.time())
         for gpu in gpus:
             memory = number(gpu["used"])
             load = number(gpu["utilization"])
-            self.board_history[gpu["uuid"]].append({"at": timestamp, "memory": memory, "load": load})
-            gpu["history"] = list(self.board_history[gpu["uuid"]])
+            self.board_history[gpu["uuid"]].append(
+                {"at": timestamp, "memory": memory, "load": load, "temperature": number(gpu["temperature"])})
+            gpu["history"] = list(self.board_history[gpu["uuid"]])[-SHORT_HISTORY:]
+            total = slowdowns.get(gpu["uuid"])
+            gpu["slowed_s"] = None if total is None else self.slowed_last_hour(gpu["uuid"], total, timestamp)
         try:
             response = await client.get("/running", timeout=2)
             response.raise_for_status()
@@ -267,4 +301,4 @@ class Telemetry:
                 await self.sync_activity(client)
             except Exception:
                 LOG.exception("Telemetry sample failed")
-            await asyncio.sleep(10)
+            await asyncio.sleep(POLL_SECONDS)

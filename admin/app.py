@@ -52,8 +52,9 @@ class WithoutPolling(logging.Filter):
         args = record.args  # uvicorn: (client address, method, path, HTTP version, status)
         if not isinstance(args, tuple) or len(args) != 5:
             return True
-        opened = args[2].split("?")[0] == "/"
-        return args[1] != "GET" or args[4] >= 400 or opened
+        path = args[2].split("?")[0]
+        polling = args[1] == "GET" or path == "/api/health-report"  # the wall screen has the doctor look once a minute
+        return not polling or args[4] >= 400 or path == "/"
 
 
 logging.getLogger("uvicorn.access").addFilter(WithoutPolling())
@@ -257,7 +258,7 @@ def index():
 
 @app.get("/assets/{asset}")
 def assets(asset: str):
-    if asset not in {"style.css", "app.js", "lab.js", "history.js", "chat.js", "health.js", "markdown-it.min.js"}:
+    if asset not in {"style.css", "app.js", "lab.js", "history.js", "chat.js", "health.js", "noc.js", "markdown-it.min.js"}:
         raise HTTPException(404)
     return FileResponse(HERE / asset)
 
@@ -535,6 +536,11 @@ def restart(request: Request):
 @app.get("/api/overview")
 def overview(request: Request):
     return request.app.state.telemetry.current
+
+
+@app.get("/api/gpu-hour")
+async def gpu_hour(request: Request):  # async: on the loop that also adds the points
+    return request.app.state.telemetry.last_hour()
 
 
 @app.get("/api/activity")

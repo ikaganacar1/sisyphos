@@ -18,7 +18,7 @@ CHECK_NAMES = {"machine": "genel durum", "disks": "diskler", "disk_health": "dis
                "links": "ağ kartları", "network_manager": "ağ yöneticisi", "routing": "ağ yolu", "names": "ad çözme",
                "driver_errors": "ağ sürücüleri", "gpus": "ekran kartları", "gpu_slots": "takılı ekran kartları", "models": "modeller",
                "containers": "konteynerler", "updates": "güncellemeler", "clock": "saat", "backup": "yedek", "oom_kills": "bellek taşması",
-               "disk_errors": "disk hataları", "gpu_errors": "ekran kartı hataları"}
+               "disk_errors": "disk hataları", "gpu_errors": "ekran kartı hataları", "gate": "dış kapı"}
 
 
 class DoctorUnavailable(Exception):
@@ -58,6 +58,7 @@ async def measure():
         if not isinstance(findings, list) or not isinstance(unknown, list):
             raise TypeError
         return {"at": report["at"], "findings": findings, "numbers": report["numbers"],
+                "services": report.get("services") or {},
                 "unknown": [{"name": CHECK_NAMES.get(row["check"], row["check"]), "reason": row["reason"]}
                             for row in unknown]}
     except (ValueError, KeyError, TypeError, RecursionError) as exc:

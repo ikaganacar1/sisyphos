@@ -104,14 +104,50 @@ def test_a_panel_that_does_not_answer_is_a_fact_and_not_unreadable(monkeypatch):
 
 
 def overview(**changes) -> dict:
-    row = {"index": "0", "name": "RTX", "temperature": "86", "used": "1730", "total": "24576", "utilization": "[N/A]"}
+    row = {"index": "0", "name": "RTX", "temperature": "86", "used": "1730", "total": "24576", "utilization": "[N/A]",
+           "fan": "100", "slowed_s": 18.0}
     return {"gpus": [row], "active": [], "sampled_at": int(time.time()), **changes}
 
 
 def test_gpu_numbers_come_from_the_panel(monkeypatch):
     monkeypatch.setattr(facts, "_panel", lambda path: overview())
     assert facts.gpus() == [{"index": "0", "name": "RTX", "temp_c": 86.0, "used_mb": 1730.0, "total_mb": 24576.0,
-                             "load_pct": None}]
+                             "load_pct": None, "fan_pct": 100.0, "slowed_s": 18.0}]
+
+
+def test_a_panel_without_the_newer_numbers_still_gives_the_card(monkeypatch):
+    old = overview()
+    del old["gpus"][0]["fan"], old["gpus"][0]["slowed_s"]
+    monkeypatch.setattr(facts, "_panel", lambda path: old)
+    assert facts.gpus()[0]["slowed_s"] is None and facts.gpus()[0]["temp_c"] == 86.0
+
+
+def stamp(hours_ago: float) -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(time.time() - hours_ago * 3600))
+
+
+def test_the_gate_counts_the_last_day_and_gives_no_address(monkeypatch, tmp_path):
+    monkeypatch.setattr(facts, "GATE_LOG", tmp_path / "access.log")
+    with pytest.raises(Unreadable):
+        facts.gate()
+    (tmp_path / "access.log").write_text(
+        f"{stamp(3)} 203.0.113.7 400 0.000 verify=-\n{stamp(2)} 203.0.113.7 400 0.000 verify=NONE\nbroken line\n"
+        f'{stamp(1)} 198.51.100.2 "GET /api/v1/hello HTTP/1.1" 200 12 0.001 verify=SUCCESS\n'
+        f"{stamp(0.5)} 203.0.113.9 400 0.000 verify=FAILED:certificate revoked\n")
+    found = facts.gate()
+    assert (found["refused"], found["sources"], found["answered"]) == (3, 2, 1) and found["last_device"]
+    assert "203.0.113" not in json.dumps(found)
+    # The day before the log was rotated is in the other file; older lines do not count.
+    (tmp_path / "access.log.1").write_text(f"{stamp(30)} 203.0.113.1 400 0.000 verify=-\n{stamp(20)} 203.0.113.2 400 0.000 verify=-\n")
+    assert facts.gate()["refused"] == 4
+
+
+def test_a_flooded_gate_log_is_read_from_its_end(monkeypatch, tmp_path):
+    monkeypatch.setattr(facts, "GATE_LOG", tmp_path / "access.log")
+    line = f"{stamp(1)} 203.0.113.7 400 0.000 verify=-\n"
+    monkeypatch.setattr(facts, "GATE_LOG_BYTES", len(line) * 10 + 5)
+    (tmp_path / "access.log").write_text(line * 500)
+    assert facts.gate()["refused"] == 10
 
 
 @pytest.mark.parametrize("changes", [{"gpus": []}, {"sampled_at": int(time.time()) - 600}, {"sampled_at": None}])

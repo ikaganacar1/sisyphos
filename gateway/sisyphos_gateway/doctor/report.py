@@ -27,7 +27,7 @@ CHECK_NAMES = {"machine": "genel durum", "disks": "diskler", "disk_health": "dis
                "links": "ağ kartları", "network_manager": "ağ yöneticisi", "routing": "ağ yolu", "names": "ad çözme",
                "driver_errors": "ağ sürücüleri", "gpus": "ekran kartları", "gpu_slots": "takılı ekran kartları", "models": "modeller",
                "containers": "konteynerler", "updates": "güncellemeler", "clock": "saat", "backup": "yedek", "oom_kills": "bellek taşması",
-               "disk_errors": "disk hataları", "gpu_errors": "ekran kartı hataları"}
+               "disk_errors": "disk hataları", "gpu_errors": "ekran kartı hataları", "gate": "dış kapı"}
 
 
 def _driver_errors() -> list[dict]:
@@ -72,7 +72,7 @@ READERS = {
     "driver_errors": _driver_errors, "gpus": facts.gpus, "gpu_slots": facts.gpu_slots, "models": facts.models,
     "containers": facts.containers,
     "updates": facts.updates, "clock": facts.clock, "backup": facts.backup, "oom_kills": _kernel_count(KILLED),
-    "disk_errors": _kernel_count(DISK_TROUBLE, "warning"), "gpu_errors": _gpu_errors,
+    "disk_errors": _kernel_count(DISK_TROUBLE, "warning"), "gpu_errors": _gpu_errors, "gate": facts.gate,
 }
 
 
@@ -119,4 +119,7 @@ def build(readers: dict | None = None) -> dict:
     machine = found.get("machine") or {}
     return {"version": 1, "at": time.strftime("%Y-%m-%d %H:%M:%S"), "findings": judge(found), "unknown": unknown,
             "numbers": {**machine, "memory": found.get("memory"), "pressure": found.get("pressure"),
-                        "disks": found.get("disks"), "gpus": found.get("gpus"), "models": found.get("models")}}
+                        "disks": found.get("disks"), "gpus": found.get("gpus"), "models": found.get("models")},
+            # For the panel's wall screen. Not in "numbers": those go into the local model's prompt.
+            "services": {"own": found.get("own_units"), "containers": found.get("containers"),
+                         "backup": found.get("backup"), "gate": found.get("gate")}}

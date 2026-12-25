@@ -10,7 +10,8 @@ def kept(method: str, status: int, path: str = "/api/status") -> bool:
 
 
 def test_the_polling_of_the_pages_is_not_logged():
-    assert not kept("GET", 200) and not kept("GET", 304)
+    assert not kept("GET", 200) and not kept("GET", 304) and not kept("POST", 200, "/api/health-report")
+    assert kept("POST", 503, "/api/health-report")
 
 
 def test_actions_and_refusals_keep_their_line_with_the_address():

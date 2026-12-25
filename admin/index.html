@@ -11,6 +11,7 @@
   <script src="/assets/markdown-it.min.js" defer></script>
   <script src="/assets/chat.js" defer></script>
   <script src="/assets/health.js" defer></script>
+  <script src="/assets/noc.js" defer></script>
   <title>Sisyphos AI Server</title>
 </head>
 <body>
@@ -26,6 +27,7 @@
       <a href="#router"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h4m4 0h10M3 18h11m4 0h3M7 4h4v4H7zM14 16h4v4h-4z"/></svg>Router</a>
       <a href="#history"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5v5h5 M3 10a9 9 0 1 1 1 7 M12 7v6l4 2"/></svg>Geçmiş</a>
       <a href="#health"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l8 3v6c0 5-3.4 7.8-8 9-4.6-1.2-8-4-8-9V6z M8.5 12l2.5 2.5 4.5-5"/></svg>Sağlık</a>
+      <a href="#noc"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h18v12H3z M9 20h6 M12 16v4 M7 11l3-3 2 3 2-2 3 2"/></svg>NOC</a>
     </nav>
     <div class="masthead-actions">
       <button type="button" id="theme-toggle" class="icon-button" aria-pressed="false" aria-label="Açık temayı aç"><span aria-hidden="true">☀</span></button>
@@ -124,6 +126,51 @@
           <label>Metrik<select id="history-table-metric"></select></label>
           <div id="history-table"></div>
         </details>
+      </section>
+
+      <section id="page-noc" class="page noc" hidden aria-labelledby="noc-verdict">
+        <div class="noc-lamp" id="noc-lamp" data-level="unknown" aria-hidden="true"></div>
+        <header class="noc-top">
+          <div><h1 id="noc-verdict" role="status">Ölçülüyor</h1><p id="noc-detail"></p></div>
+          <time id="noc-clock"></time>
+          <div class="controls">
+            <button type="button" id="noc-measure">Şimdi ölç</button>
+            <button type="button" id="noc-full">Tam ekran</button>
+            <a class="noc-back" href="#overview">Panele dön</a>
+          </div>
+        </header>
+        <div class="noc-grid" id="noc-grid">
+          <div class="noc-cards" id="noc-cards"></div>
+          <section class="noc-box noc-findings" aria-labelledby="noc-findings-title">
+            <h2 id="noc-findings-title">Doktorun bulguları</h2>
+            <ul id="noc-findings"></ul>
+          </section>
+          <section class="noc-box noc-models" aria-labelledby="noc-models-title">
+            <header><h2 id="noc-models-title">Modeller</h2><div class="controls" id="noc-router"></div></header>
+            <div id="noc-models"></div>
+            <form id="noc-load"><select id="noc-picker" aria-label="Yüklenecek model"></select><button type="submit">Yükle</button></form>
+          </section>
+          <section class="noc-box noc-live" aria-labelledby="noc-live-title">
+            <h2 id="noc-live-title">Süren istekler <span id="noc-live-count"></span></h2>
+            <div id="noc-live"></div>
+          </section>
+          <section class="noc-box noc-recent" aria-labelledby="noc-recent-title">
+            <h2 id="noc-recent-title">Son istekler <span id="noc-recent-sum"></span></h2>
+            <div id="noc-recent" class="noc-scroll" tabindex="0" aria-labelledby="noc-recent-title"></div>
+          </section>
+          <section class="noc-box noc-services" aria-labelledby="noc-services-title">
+            <h2 id="noc-services-title">Servisler</h2>
+            <dl id="noc-services"></dl>
+          </section>
+          <section class="noc-box noc-machine" aria-labelledby="noc-machine-title">
+            <h2 id="noc-machine-title">Sunucu <span id="noc-uptime"></span></h2>
+            <dl id="noc-machine"></dl>
+          </section>
+          <section class="noc-box noc-gate" aria-labelledby="noc-gate-title">
+            <h2 id="noc-gate-title">Dış kapı <span>son 24 saat</span></h2>
+            <div id="noc-gate"></div>
+          </section>
+        </div>
       </section>
 
       <section id="page-health" class="page" hidden>

@@ -7,6 +7,7 @@ import re
 import time
 import urllib.error
 import urllib.request
+from datetime import datetime
 from pathlib import Path
 
 from .clean import clean
@@ -16,6 +17,8 @@ PANEL = "http://127.0.0.1:11435"
 PROBE_FILE = Path("/run/sisyphos-doctor-probe/docker.json")
 BACKUP_STATUS = Path("/var/lib/sisyphos-backup/status.json")
 PCI_DEVICES = Path("/sys/bus/pci/devices")
+GATE_LOG = Path("/var/log/sisyphos-edge/access.log")
+GATE_LOG_BYTES = 8 * 1024 * 1024  # about 80 000 lines; a flood must not cost the report its time
 NVIDIA, DISPLAY = "0x10de", "0x03"
 PROBE_MAX_AGE = 15 * 60
 OVERVIEW_MAX_AGE = 2 * 60
@@ -233,7 +236,8 @@ def gpus() -> list[dict]:
         raise Unreadable("panel ekran kartlarını okuyamıyor (sürücü güncellendiyse yeniden başlatmak gerekir)")
     return [{"index": row.get("index"), "name": clean(row.get("name") or "?", 60), "temp_c": number(row.get("temperature")),
              "used_mb": number(row.get("used")), "total_mb": number(row.get("total")),
-             "load_pct": number(row.get("utilization"))} for row in overview["gpus"]]
+             "load_pct": number(row.get("utilization")), "fan_pct": number(row.get("fan")),
+             "slowed_s": number(row.get("slowed_s"))} for row in overview["gpus"]]
 
 
 def gpu_slots() -> int:
@@ -262,6 +266,43 @@ def containers() -> list[dict]:
         raise Unreadable(f"konteyner listesi {age / 60:.0f} dakikalık")
     return [{"name": clean(r.get("name", "?"), 80), "state": clean(r.get("state", "?"), 20),
              "status": clean(r.get("status", ""), 60)} for r in rows]
+
+
+def _tail(path: Path) -> list[str]:
+    try:
+        with path.open("rb") as log:
+            size = log.seek(0, os.SEEK_END)
+            log.seek(max(0, size - GATE_LOG_BYTES))
+            lines = log.read().decode(errors="replace").splitlines()
+    except OSError as exc:
+        raise Unreadable("dış kapının günlüğü okunamadı") from exc
+    return lines[1:] if size > GATE_LOG_BYTES else lines  # the first one is cut
+
+
+def gate() -> dict:
+    """The last day at the port that faces the internet: what paired devices asked, and who came without a valid
+    certificate. Only counts: no address and no request line leaves this function."""
+    since, now = time.time() - 86400, time.time()
+    lines = _tail(GATE_LOG)
+    rotated = GATE_LOG.with_name(GATE_LOG.name + ".1")
+    if rotated.exists():
+        lines = _tail(rotated) + lines
+    refused, sources, answered, last = 0, set(), 0, None
+    for line in lines:
+        try:
+            stamp, address, _ = line.split(" ", 2)
+            at = datetime.fromisoformat(stamp).timestamp()
+        except ValueError:
+            continue
+        if not since <= at <= now + 60:
+            continue
+        if line.endswith("verify=SUCCESS"):
+            answered, last = answered + 1, at
+        else:
+            refused += 1
+            sources.add(address)
+    return {"refused": refused, "sources": len(sources), "answered": answered,
+            "last_device": None if last is None else time.strftime("%Y-%m-%d %H:%M", time.localtime(last))}
 
 
 def updates() -> dict:
