@@ -129,6 +129,7 @@ import net.sisyphos.app.ui.conversations.RenameDialog
 import net.sisyphos.app.ui.server.HealthSheet
 import net.sisyphos.app.ui.stone.ClimbingStone
 import net.sisyphos.app.ui.stone.Hillside
+import net.sisyphos.app.ui.stone.rememberStoneToy
 import net.sisyphos.app.ui.theme.LocalStill
 import net.sisyphos.app.ui.theme.Motion
 import net.sisyphos.app.ui.theme.stone
@@ -627,13 +628,13 @@ private fun LoadFailedChat(onReload: () -> Unit) {
 @Composable
 private fun EmptyChat(state: ChatUiState, onPhoto: () -> Unit, onFile: () -> Unit, onWeb: () -> Unit, onServer: () -> Unit) {
     val still = LocalStill.current
-    val climb = remember { Animatable(if (still) 0.16f else 0f) }
-    LaunchedEffect(Unit) { climb.animateTo(0.16f, spring(dampingRatio = 0.75f, stiffness = 60f)) }
+    val toy = rememberStoneToy(if (still) 0.16f else 0f)
+    LaunchedEffect(toy.taken) { if (!toy.taken) toy.climb.animateTo(0.16f, spring(dampingRatio = 0.75f, stiffness = 60f)) }
     // The keyboard takes half of the room: the hill gives way, so that the words and the three beginnings stay in view.
     val typing = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     val tall by animateDpAsState(if (typing) 136.dp else 248.dp, if (still) snap() else Motion.settle(), label = "hill")
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-        Hillside({ climb.value }, Modifier.fillMaxWidth().height(tall), fadeTop = true)
+        Hillside({ toy.climb.value }, Modifier.fillMaxWidth().height(tall), fadeTop = true, toy = toy)
         Column(Modifier.padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 20.dp), Arrangement.spacedBy(6.dp)) {
             Text(stringResource(R.string.chat_empty_title), style = MaterialTheme.typography.headlineMedium)
             val eyes = state.models.filter { it.vision }.singleOrNull()?.name?.takeIf { it != state.model }

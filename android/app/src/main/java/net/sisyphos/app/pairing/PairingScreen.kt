@@ -2,10 +2,12 @@ package net.sisyphos.app.pairing
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -36,6 +38,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -75,6 +78,7 @@ import net.sisyphos.app.ui.components.StoneButton
 import net.sisyphos.app.ui.stone.ClimbingStone
 import net.sisyphos.app.ui.stone.Hillside
 import net.sisyphos.app.ui.stone.SkyUnderStatusBar
+import net.sisyphos.app.ui.stone.skyOf
 import net.sisyphos.app.ui.theme.LocalStill
 import net.sisyphos.app.ui.theme.MetricStyle
 import net.sisyphos.app.ui.theme.Mono
@@ -112,9 +116,19 @@ fun PairingScreen(viewModel: PairingViewModel, debugQr: String?, onFinished: () 
     }
     val tall by animateDpAsState(height, if (still) snap() else spring(dampingRatio = 0.9f, stiffness = 160f), label = "hill")
     val climb = animateFloatAsState(place, if (still) snap() else spring(dampingRatio = 0.86f, stiffness = 26f), label = "climb")
+    // It is night until the phone and the server know each other; the sun comes up over the paired phone.
+    val sun = when (state) {
+        is PairingState.Scanning -> -11f
+        is PairingState.Confirm -> -6f
+        is PairingState.Enrolling -> -2.5f
+        is PairingState.Done -> 9f
+        is PairingState.Failed -> -16f
+    }
+    val dawn = animateFloatAsState(sun, if (still) snap() else tween(2_400, easing = FastOutSlowInEasing), label = "sun")
+    val sky = remember { derivedStateOf { skyOf(dawn.value.toDouble(), -78.0 + dawn.value, phase = 0.62) } }
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).navigationBarsPadding()) {
-        SkyUnderStatusBar()
-        Hillside({ climb.value }, Modifier.fillMaxWidth().height(tall))
+        SkyUnderStatusBar(skyOf(sun.toDouble(), -78.0 + sun, phase = 0.62))
+        Hillside({ climb.value }, Modifier.fillMaxWidth().height(tall), sky = { sky.value }, working = state is PairingState.Enrolling)
         // Each slot draws the state it was made for (not the live one), so the outgoing slot of a change never
         // shows the incoming page too (two scanners on one camera); the key keeps a same-page change from animating.
         AnimatedContent(

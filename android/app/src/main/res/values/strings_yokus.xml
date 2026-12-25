@@ -8,6 +8,8 @@
     <string name="server_measured_never">Henüz ölçülmedi</string>
     <string name="server_span">%1$d dk önce</string>
     <string name="server_now">şimdi</string>
+    <string name="server_ago_s">%1$d sn önce</string>
+    <string name="server_ago_m">%1$d dk %2$d sn önce</string>
     <string name="server_memory">Kart belleği</string>
     <string name="server_memory_of">%1$s / %2$s GB</string>
     <string name="server_running_title">Yüklü model</string>

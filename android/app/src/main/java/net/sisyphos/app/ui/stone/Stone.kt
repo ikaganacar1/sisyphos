@@ -32,7 +32,7 @@ import net.sisyphos.app.ui.theme.LocalStill
 import net.sisyphos.app.ui.theme.stone
 
 /**
- * A worn stone with a few broken faces, on the unit circle. The light always comes from the upper left: which face is bright
+ * A worn stone with a few broken faces, on the unit circle. The light stays where it is: which face is bright
  * depends on how far the stone has turned, and that is what makes its rolling visible.
  */
 private object Faces {
@@ -86,8 +86,11 @@ private const val LIGHT_FROM = -2.0f // radians: from above, a little from the l
 /** Used again for every face: drawing happens on one thread, and the display list keeps its own copy. */
 private val scratch = Path()
 
-/** The stone at [center]; [turn] in degrees. [light] is the colour of a face in full light; its alpha is the relief. */
-fun DrawScope.drawStone(center: Offset, radius: Float, turn: Float, color: Color, light: Color) {
+/**
+ * The stone at [center]; [turn] in degrees. [light] is the colour of a face in full light, its alpha is the relief; it comes
+ * [from] there (radians).
+ */
+fun DrawScope.drawStone(center: Offset, radius: Float, turn: Float, color: Color, light: Color, from: Float = LIGHT_FROM) {
     val angle = turn * PI.toFloat() / 180f
     val c = cos(angle) * radius
     val s = sin(angle) * radius
@@ -102,7 +105,7 @@ fun DrawScope.drawStone(center: Offset, radius: Float, turn: Float, color: Color
     }
     drawPath(shape(Faces.outline), color)
     Faces.all.forEach { face ->
-        val lit = face.looksTo?.let { cos(it + angle - LIGHT_FROM) } ?: 0.30f
+        val lit = face.looksTo?.let { cos(it + angle - from) } ?: 0.30f
         val tone = if (lit >= 0) light.copy(alpha = light.alpha * lit) else Color.Black.copy(alpha = light.alpha * -lit * 0.26f)
         drawPath(shape(face.points), tone)
     }

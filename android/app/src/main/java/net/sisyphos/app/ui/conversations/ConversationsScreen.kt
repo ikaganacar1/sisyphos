@@ -3,9 +3,10 @@
 package net.sisyphos.app.ui.conversations
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.animation.core.LinearOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
@@ -60,6 +61,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.PullToRefreshState
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
@@ -72,6 +74,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -79,6 +82,8 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
@@ -87,6 +92,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import java.time.Instant
 import java.time.ZoneId
+import kotlin.math.exp
+import kotlinx.coroutines.flow.first
 import net.sisyphos.app.R
 import net.sisyphos.app.net.events.ConnectionState
 import net.sisyphos.app.ui.chat.RunStatus
@@ -102,6 +109,7 @@ import net.sisyphos.app.ui.components.sinks
 import net.sisyphos.app.ui.stone.ClimbingStone
 import net.sisyphos.app.ui.stone.Hillside
 import net.sisyphos.app.ui.stone.SkyUnderStatusBar
+import net.sisyphos.app.ui.stone.rememberStoneToy
 import net.sisyphos.app.ui.theme.LocalStill
 import net.sisyphos.app.ui.theme.Motion
 import net.sisyphos.app.ui.theme.stone
@@ -144,13 +152,16 @@ fun ConversationsScreen(
                 exit = shrinkVertically(Motion.settle()) + fadeOut(Motion.fade()),
             ) { SearchField(state.query, viewModel::setQuery, onClose = { viewModel.setSearching(false) }) }
             val pull = rememberPullToRefreshState()
+            val pulled = rememberPulled(pull, state.refreshing)
+            val pulling by remember { derivedStateOf { pull.distanceFraction > 0f } }
             PullToRefreshBox(
                 isRefreshing = state.refreshing,
                 onRefresh = viewModel::refresh,
                 modifier = Modifier.weight(1f),
                 state = pull,
                 indicator = {
-                    PullToRefreshDefaults.Indicator(
+                    // Above the hill the stone does it: pulled down with the list, it climbs again while the list is fetched.
+                    if (state.searching) PullToRefreshDefaults.Indicator(
                         pull, state.refreshing, Modifier.align(Alignment.TopCenter).statusBarsPadding(),
                         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh, color = MaterialTheme.colorScheme.primary,
                     )
@@ -159,7 +170,8 @@ fun ConversationsScreen(
                 RowList(
                     state = state,
                     list = list,
-                    head = if (state.searching) null else ({ Head(connection, state.rows.any { it.status is RowStatus.Running }, search) }),
+                    pulling = pulling,
+                    head = if (state.searching) null else ({ Head(connection, state.rows.any { it.status is RowStatus.Running }, state.refreshing, pulled, list, search) }),
                     onOpen = onOpen,
                     onLoadMore = viewModel::loadMore,
                     onRename = { renaming = it },
@@ -201,30 +213,62 @@ fun ConversationsScreen(
     }
 }
 
+/** How far the list is pulled down, 1 where letting go fetches it again; back to 0 as soon as that has begun. */
+@Composable
+private fun rememberPulled(pull: PullToRefreshState, refreshing: Boolean): () -> Float {
+    var used by remember { mutableStateOf(false) }
+    LaunchedEffect(refreshing) {
+        if (refreshing) used = true
+        else {
+            snapshotFlow { pull.distanceFraction }.first { it < 0.01f }
+            used = false
+        }
+    }
+    val counts = animateFloatAsState(if (used) 0f else 1f, if (used) spring(dampingRatio = 0.9f, stiffness = 60f) else snap(), label = "pulled")
+    return remember(pull) { { counts.value * pull.distanceFraction.coerceAtLeast(0f) } }
+}
+
 /**
- * The hill above the conversations, in the light of the hour. Where the stone is tells how the server is doing: at the top
- * when it is ready, on its way while it writes an answer, at the foot while the phone cannot reach it.
+ * The hill above the conversations, under the sky of now. Where the stone is tells how the server is doing: at the top
+ * when it is ready, on its way while it writes an answer, at the foot while the phone cannot reach it. It can be pushed.
  */
 @Composable
-private fun Head(connection: ConnectionState, busy: Boolean, actions: @Composable () -> Unit) {
+private fun Head(
+    connection: ConnectionState, writing: Boolean, refreshing: Boolean, pulled: () -> Float, list: LazyListState, actions: @Composable () -> Unit,
+) {
     val still = LocalStill.current
     val connected = connection is ConnectionState.Connected
+    val busy = (writing && connected) || refreshing
     val rest = if (connected) 1f else 0f
-    val climb = remember { Animatable(if (busy && connected) 0.35f else rest) }
-    LaunchedEffect(connected, busy) {
-        if (busy && connected && !still) {
+    val toy = rememberStoneToy(if (busy) 0.35f else rest)
+    val climb = toy.climb
+    LaunchedEffect(connected, busy, toy.taken) {
+        if (toy.taken) return@LaunchedEffect
+        if (busy && !still) {
             while (true) {
                 climb.animateTo(0.86f, tween(5_200, easing = LinearOutSlowInEasing))
                 climb.animateTo(0.30f, tween(1_300, easing = FastOutLinearInEasing))
             }
         } else if (still) {
-            climb.snapTo(if (busy && connected) 0.6f else rest)
+            climb.snapTo(if (busy) 0.6f else rest)
         } else {
             climb.animateTo(rest, spring(dampingRatio = 0.9f, stiffness = 18f))
         }
     }
+    val tall = with(LocalDensity.current) { 184.dp.toPx() }
     Column {
-        Hillside({ climb.value }, Modifier.fillMaxWidth().height(184.dp))
+        Hillside(
+            climb = { climb.value * (1 - pulled().coerceAtMost(1f)) },
+            modifier = Modifier.fillMaxWidth().layout { measurable, constraints ->
+                // The hill gives way under the pull, less and less.
+                val height = (184.dp + 64.dp * (1 - exp(-1.2f * pulled()))).roundToPx()
+                val scene = measurable.measure(constraints.copy(minHeight = height, maxHeight = height))
+                layout(scene.width, height) { scene.place(0, 0) }
+            },
+            working = busy,
+            sunk = { if (list.firstVisibleItemIndex == 0) list.firstVisibleItemScrollOffset / tall else 0f },
+            toy = toy,
+        )
         PageTitle(stringResource(R.string.nav_chats), Modifier.padding(bottom = 20.dp), actions = { actions() }, line = { ConnectionLine(connection) })
     }
 }
@@ -292,6 +336,7 @@ private fun SearchField(query: String, onQuery: (String) -> Unit, onClose: () ->
 private fun RowList(
     state: ConversationsUiState,
     list: LazyListState,
+    pulling: Boolean,
     head: (@Composable () -> Unit)?,
     onOpen: (String) -> Unit,
     onLoadMore: () -> Unit,
@@ -333,13 +378,14 @@ private fun RowList(
     LaunchedEffect(nearEnd, state.rows.size, state.cursor, state.loadingMore) {
         if (nearEnd && state.cursor != null && !state.loadingMore) onLoadMore()
     }
-    val placement = remember { Motion.slide }
+    // Rows glide to a new place by themselves, but under the pull of a finger they keep to the hill above them.
+    val placement = if (pulling) null else Motion.slide
     LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(bottom = 96.dp)) {
         if (head != null) item(key = "head", contentType = "head") { head() }
         listOf(R.string.chats_today to today, R.string.chats_earlier to earlier).forEach { (title, rows) ->
             if (rows.isEmpty()) return@forEach
             item(key = title, contentType = "title") {
-                GroupTitle(stringResource(title), Modifier.animateItem().padding(start = 16.dp, top = if (title == R.string.chats_today) 0.dp else 16.dp))
+                GroupTitle(stringResource(title), Modifier.animateItem(placementSpec = placement).padding(start = 16.dp, top = if (title == R.string.chats_today) 0.dp else 16.dp))
             }
             items(rows, key = { it.id }, contentType = { "row" }) {
                 ConversationItem(

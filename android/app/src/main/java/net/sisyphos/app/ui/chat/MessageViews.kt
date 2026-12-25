@@ -33,8 +33,8 @@ import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
-import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.automirrored.outlined.VolumeUp
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.InsertDriveFile
 import androidx.compose.material.icons.outlined.Refresh
@@ -58,7 +58,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.ClipEntry
@@ -78,9 +77,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mikepenz.markdown.compose.MarkdownElement
+import com.mikepenz.markdown.compose.components.MarkdownComponent
 import com.mikepenz.markdown.compose.components.markdownComponents
 import com.mikepenz.markdown.compose.elements.MarkdownCodeBlock
 import com.mikepenz.markdown.compose.elements.MarkdownCodeFence
+import com.mikepenz.markdown.compose.elements.MarkdownParagraph
 import com.mikepenz.markdown.m3.Markdown
 import com.mikepenz.markdown.m3.markdownColor
 import com.mikepenz.markdown.m3.markdownTypography
@@ -218,6 +219,8 @@ private fun FailedSend(
     }
 }
 
+private const val NEW_ANSWER_CHARS = 200
+
 /** Above this many characters even a finished answer is parsed in the background (the main thread must not stall). */
 internal const val IMMEDIATE_MAX_CHARS = 60_000
 
@@ -250,6 +253,7 @@ fun AssistantBlock(
                     immediate = live == null && shown.length <= IMMEDIATE_MAX_CHARS, places = places,
                     // A command here may have been put into the model's mouth by a log line: not one tap away.
                     copyCode = item.health == null,
+                    writing = streaming,
                 )
             }
             // Words can be picked out once they no longer change under the finger.
@@ -409,6 +413,7 @@ internal fun AnswerMarkdown(
     immediate: Boolean = false,
     places: BlockPlaces = remember { BlockPlaces() },
     copyCode: Boolean = true,
+    writing: Boolean = false,
 ) {
     val body = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onBackground)
     val title = body.copy(fontFamily = Carved, fontWeight = FontWeight.Medium)
@@ -420,6 +425,18 @@ internal fun AnswerMarkdown(
     val flavour = remember { GFMFlavourDescriptor() }
     val parser = remember(flavour) { MarkdownParser(flavour) }
     val markdown = rememberMarkdownState(content = text, retainState = true, immediate = immediate, flavour = flavour, parser = parser)
+    // An answer that was already long when the page was opened does not write itself again.
+    var wet by remember { mutableStateOf(text.length < NEW_ANSWER_CHARS) }
+    // The last words dry too, after the answer is done.
+    var drying by remember { mutableStateOf(writing) }
+    LaunchedEffect(writing) {
+        if (!writing) delay(Ink.DRY_MS)
+        drying = writing
+    }
+    val inked = (writing || drying) && !LocalStill.current
+    val paragraph: MarkdownComponent = remember(inked) {
+        if (inked) ({ model -> FreshParagraph(model) { wet } }) else ({ model -> MarkdownParagraph(model.content, model.node, style = model.typography.paragraph) })
+    }
     CompositionLocalProvider(LocalUriHandler provides webOnly) {
     Markdown(
         markdownState = markdown,
@@ -444,10 +461,12 @@ internal fun AnswerMarkdown(
             ),
         ),
         components = markdownComponents(
+            paragraph = paragraph,
             codeFence = { model -> MarkdownCodeFence(model.content, model.node, model.typography.code) { code, language, style -> CodeBlock(code, language, style, copyCode) } },
             codeBlock = { model -> MarkdownCodeBlock(model.content, model.node, model.typography.code) { code, language, style -> CodeBlock(code, language, style, copyCode) } },
         ),
         success = { state, components, modifier ->
+            LaunchedEffect(Unit) { wet = true } // from the first text that is on the page
             PlacedBlocks(places, modifier) {
                 state.node.children.forEach { MarkdownElement(it, components, state.content) }
             }

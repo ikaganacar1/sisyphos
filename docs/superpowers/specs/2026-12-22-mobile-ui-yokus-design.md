@@ -42,3 +42,19 @@ Cevabı kopyala ve paylaş, kod bloğunu kopyala, metin seçme, en sona dön, bo
 - **Yük geçmişi gateway'den gelir.** `GET /monitor/snapshot` geriye uyumlu bir `load` alanı kazandı (son 36 ölçüm, yalnız bellekte). Alan yoksa uygulama kendi gördüğünü çizer.
 - **Okunan yer paragrafla saklanır.** Eskiden cevap yüksekliğinin yüzdesiydi; ekran dönünce uzun cevapta 11 paragraf kayabiliyordu.
 - **Eski bir hata kapandı:** var olan bir sohbet açılırken bir an boş sohbet ekranı görünüyordu.
+
+## 7. İkinci hareket turu (2026-12-25)
+
+Kağan iki tarafta daha çok animasyon ve efekt istedi. Kurallar (§3) aynı kaldı; eklenen her hareket ya bir hâli ya da parmağın yaptığını gösterir. Telefon ve panel aynı dünyayı çizer; renkler iki yerde ayrılırsa `SkyTest` düşer.
+
+- **Gökyüzü gerçek.** Güneşin ve ayın yeri, ayın evresi saatten hesaplanır (`Sky.kt`, panelde `scene.js`); konum sabittir, telefonun konumu sorulmaz. Durum çubuğunun işaretleri her saatte okunur (en az 3:1). Arazi AGSL ile çizilir.
+- **Gökyüzü dinlenir.** Bulut ve yıldızlar ekran açılınca ya da dokununca 16 saniye, bir de sunucu yazarken hareket eder. Boşta duran ekran çizim yapmaz.
+- **Taş itilir.** Parmakla tutulur, bırakınca yuvarlanır, dipte seker ve toz kaldırır; sonra asıl yerine tırmanır. Dibe her çarpışta hafif bir titreşim vardır (§3'teki titreşim kuralının tek istisnası).
+- **Aşağı çekince yenileme** Material'ın halkasını değil yokuşu kullanır: yokuş esner, taş dibe iner, liste gelirken yeniden tırmanır. Aramada yokuş olmadığı için halka kalır.
+- **Taze mürekkep.** Yazılan cevabın yeni kelimeleri sırayla, liken renginde çıkar ve 0,9 saniyede kurur (`FreshInk.kt`). Metin her parçada bir kez yerleştirilir, kareden kareye yalnız çizim değişir. Açıldığında zaten uzun olan cevap kuru başlar.
+- **Tema parmağın altından yayılır** (`Daybreak.kt`).
+- **Yük grafiği okunur.** Parmak durunca ya da yana kayınca taş o ana yuvarlanır ve değerleri yazar; dikey kaydırma sayfanındır.
+- **Eşleştirme gün doğumudur.** Tarama gecede başlar, her adımda ufuk açılır, eşleşince güneş çıkar; hata geceye döner.
+- "Animasyonları kaldır" açıkken gökyüzü durur, taş itilmez, mürekkep ve yayılma yoktur; grafikte taş parmağın altına yuvarlanmadan gelir.
+
+Araştırma: [Streamdown](https://streamdown.ai/docs/animation) ve [LibreChat](https://www.librechat.ai/docs/features/smooth_streaming) (akan metin), [Open Systems duvar ekranı](https://truth-and-beauty.net/projects/open-systems-wall-display), [View Transitions](https://developer.chrome.com/docs/web-platform/view-transitions/same-document), [AGSL](https://developer.android.com/develop/ui/views/graphics/agsl/using-agsl), [Compose başarımı](https://developer.android.com/develop/ui/compose/performance/bestpractices).

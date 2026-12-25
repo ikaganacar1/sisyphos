@@ -71,19 +71,32 @@ class StoneTest {
     }
 
     @Test
-    fun everyHourHasItsLightAndTheClockCanBeReadOnIt() {
-        assertEquals(Light.DAWN, Light.at(6))
-        assertEquals(Light.DAY, Light.at(12))
-        assertEquals(Light.DUSK, Light.at(19))
-        assertEquals(Light.NIGHT, Light.at(23))
-        assertEquals(Light.NIGHT, Light.at(0))
-        fun part(c: Float) = if (c <= 0.03928f) c / 12.92 else Math.pow((c + 0.055) / 1.055, 2.4)
-        fun luminance(c: androidx.compose.ui.graphics.Color) = 0.2126 * part(c.red) + 0.7152 * part(c.green) + 0.0722 * part(c.blue)
-        for (light in Light.entries) {
-            val sky = luminance(light.high)
-            val sign = if (light.carriesWhite(dark = false)) 1.0 else 0.0
-            val contrast = (maxOf(sky, sign) + 0.05) / (minOf(sky, sign) + 0.05)
-            assertTrue("$light: $contrast", contrast >= 3.0)
+    fun betweenTwoSamplesTheStoneIsOnTheDrawnLine() {
+        val points = ridgePoints(listOf(0.2f, 0.8f, 0.5f, 0.9f), size, 350f, 40f, 1f)
+        points.forEach { assertEquals(it.y, ridgeAt(points, it.x), 0.01f) }
+        val middle = ridgeAt(points, (points[0].x + points[1].x) / 2)
+        assertTrue(middle < points[0].y && middle > points[1].y)
+        assertEquals("left of what is known: the first sample", points[0].y, ridgeAt(points, 0f), 0.01f)
+        assertEquals("behind now", points.last().y, ridgeAt(points, 390f), 0.01f)
+    }
+
+    @Test
+    fun aStoneLetGoRollsDownBouncesAndLies() {
+        var stone = Roll(0.9f, 0f)
+        val way = generateSequence(stone) { it.after(0.004f).also { next -> stone = next } }.takeWhile { !it.lies }.take(5_000).toList()
+        assertTrue("it lies after ${way.size * 0.004f} s", way.size * 0.004f in 1f..3.5f)
+        assertTrue(way.all { it.at in 0f..1.06f })
+        val hit = way.indexOfFirst { it.at == 0f }
+        assertTrue("it bounces, lower than it came from", way.drop(hit).maxOf { it.at } in 0.02f..0.3f)
+    }
+
+    @Test
+    fun aStoneThrownUpDoesNotLeaveTheHill() {
+        var stone = Roll(0.5f, 1.6f)
+        repeat(200) {
+            stone = stone.after(0.004f)
+            assertTrue(stone.at <= 1.06f)
         }
+        assertTrue("and comes back", stone.speed < 0)
     }
 }

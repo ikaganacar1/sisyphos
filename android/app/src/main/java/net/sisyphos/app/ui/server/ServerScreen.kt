@@ -21,15 +21,13 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Refresh
-import androidx.compose.material3.Icon
-import androidx.compose.ui.semantics.liveRegion
-import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -44,9 +42,12 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -211,11 +212,21 @@ private fun Load(gpus: List<GpuDto>, ui: ServerUiState) {
             }
         }
         Spacer(Modifier.height(8.dp))
+        val texts = LocalResources.current
         val parts = gpus.take(2).mapNotNull { gpu -> gpu.utilPct?.let { stringResource(R.string.server_load_part, gpu.index, it.roundToInt()) } }
         LoadRidge(
             front = ui.load[gpus[0].index].orEmpty(), back = gpus.getOrNull(1)?.let { ui.load[it.index] }.orEmpty(), serial = ui.samples,
             description = stringResource(R.string.server_load_desc, parts.joinToString(" ")),
             modifier = Modifier.fillMaxWidth().height(176.dp),
+            reading = { ago, front, back ->
+                val seconds = (ago * ui.sampleSeconds).roundToInt()
+                val time = when {
+                    ago == 0 -> texts.getString(R.string.server_now)
+                    seconds < 60 -> texts.getString(R.string.server_ago_s, seconds)
+                    else -> texts.getString(R.string.server_ago_m, seconds / 60, seconds % 60)
+                }
+                listOfNotNull(front, back).joinToString("  ", "$time  ") { "%" + (it * 100).roundToInt() }
+            },
         )
         // The left edge is a fixed time ago, also while only the last part of it has been measured.
         if (ui.load.values.any { it.size > 1 }) Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 6.dp)) {

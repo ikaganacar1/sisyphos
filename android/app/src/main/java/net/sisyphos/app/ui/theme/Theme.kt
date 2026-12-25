@@ -32,11 +32,16 @@ private val StoneShapes = Shapes(
 
 @Composable
 fun SisyphosTheme(choice: ThemeChoice = ThemeChoice.SYSTEM, content: @Composable () -> Unit) {
-    val dark = when (choice) {
+    val wanted = when (choice) {
         ThemeChoice.SYSTEM -> isSystemInDarkTheme()
         ThemeChoice.LIGHT -> false
         ThemeChoice.DARK -> true
     }
+    Daybreak(wanted) { dark -> Colors(dark, content) }
+}
+
+@Composable
+private fun Colors(dark: Boolean, content: @Composable () -> Unit) {
     val view = LocalView.current
     if (!view.isInEditMode) {
         // Runs before the effects of the screens inside: a sky under the status bar has the last word.
