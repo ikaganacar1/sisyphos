@@ -48,7 +48,10 @@ def service(tmp_path):
 
     def post(path, body, headers=None):
         connection = UnixConnection(tmp_path / "s.sock")
-        connection.request("POST", path, body, headers or {})
+        try:
+            connection.request("POST", path, body, headers or {})
+        except ConnectionError:
+            pass  # refused by its headers alone, before the body was sent: the answer is there all the same
         answer = connection.getresponse()
         return answer.status, answer.headers["Content-Type"], answer.read()
     post.heard, post.thread, post.path = heard, thread, tmp_path / "s.sock"
