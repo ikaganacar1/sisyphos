@@ -1587,7 +1587,7 @@ document.addEventListener("keydown", (event) => {
 try { setPalette(localStorage.getItem("sisyphos-palette")); } catch { setPalette("iris"); }
 window.addEventListener("hashchange", navigate);
 Promise.all([api("config"), api("backend-options").catch((error) => { tell(error.message); return {}; })])
-  .then(([data, options]) => { engineOptions = options; showConfig(data); if(page === "overview") refreshActivity(true); })
+  .then(([data, options]) => { engineOptions = options; showConfig(data); if(page === "overview") refreshActivity(true); else if(page === "noc") overview(); })
   .catch((error) => tell(error.message));
 updatePaths();
 navigate();
