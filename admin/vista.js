@@ -1,7 +1,7 @@
 "use strict";
 
-// The wall screen while all is well: the last hour of the two graphics cards as mountains under the real sky. The stone
-// stands at "now"; while a model writes, sparks rise from it. Trouble has no place here: the wall screen takes over again.
+// The quiet face of the wall screen: the last hour of the two graphics cards as mountains under the real sky. The stone
+// stands at "now"; while a model writes, sparks rise from it. New trouble closes it: the wall screen takes over again.
 function Vista(box, leave) {
   const land = document.createElement("canvas"), front = document.createElement("canvas");
   const verdict = node("strong", ""), detail = node("p", ""), clock = node("strong", ""), day = node("p", "");

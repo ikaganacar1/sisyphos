@@ -387,7 +387,8 @@
       $("noc-verdict").textContent = text;
       if (!Motion.still.matches) $("noc-verdict").animate([{opacity: 0, filter: "blur(6px)"}, {opacity: 1, filter: "none"}], {duration: 420, easing: "ease-out"});
     }
-    if (vista.open && !calm(level)) vista.stop();
+    if (vista.open && WORSE[level] > seen) vista.stop();  // new trouble; what was known when it was opened may stay
+    seen = WORSE[level];
     vista.show({
       verdict: text, detail: detail.join(" · "),
       points: [...cards.values()].map((card) => card.points),
@@ -403,7 +404,8 @@
   /* ---- the landscape for when nothing is wrong ---- */
 
   const QUIET = 180_000;  // in full screen the landscape comes by itself after three minutes without a touch
-  let touched = Date.now(), tokens = 0;
+  const WORSE = {good: 0, unknown: 1, warning: 1, critical: 2};
+  let touched = Date.now(), tokens = 0, seen = 0;
   const calm = (level) => level === "good";
   const vista = Vista($("noc-vista"), () => { touched = Date.now(); vista.stop(); });
   for (const sign of ["pointermove", "pointerdown", "keydown"]) addEventListener(sign, () => { touched = Date.now(); }, {passive: true});
@@ -411,7 +413,7 @@
     const names = [...new Set([...inflight.values()].map((item) => item.model))];
     return names.length ? names.join(", ") + " yazıyor" + (inflight.size > 1 ? ", " + inflight.size + " istek" : "") : "";
   }
-  $("noc-view").onclick = () => calm($("noc-lamp").dataset.level) ? vista.start() : tell("Manzara, her şey yolundayken açılır.");
+  $("noc-view").onclick = () => vista.start();  // by hand always: it shows the sentence about the trouble too
 
   function tick() {
     renderVerdict();
