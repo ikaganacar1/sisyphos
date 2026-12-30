@@ -142,10 +142,6 @@ def values_equal(previous, submitted):
 
 
 def model_entry(model_id, form, previous):
-    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,127}", model_id):
-        raise ValueError("Model adı harf veya rakamla başlamalı. . _ / - kullanılabilir.")
-    if any(part in ("", ".", "..") for part in model_id.split("/")):
-        raise ValueError("Model adında geçersiz yol bileşeni var.")
     backend = form["backend"]
     entry = previous.copy()
     ttl = int(form["ttl"] or -1)
@@ -329,10 +325,11 @@ def mutate_config(text, action, payload):
             if old in group["members"]:
                 group["members"].remove(old)
     elif action in {"model", "model_yaml"}:
-        if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,127}", name) or any(
+        # The colon is for names with a tag, such as gemma4:26b.
+        if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/:-]{0,127}", name) or any(
             part in ("", ".", "..") for part in name.split("/")
         ):
-            raise ValueError("Geçerli bir model adı girin.")
+            raise ValueError("Model adı harf veya rakamla başlamalı; harf, rakam ve . _ / : - içerebilir.")
         previous = models[old or source] if old or source else {}
         if action == "model":
             entry = model_entry(name, {**payload["form"], "previous_name": old}, previous)

@@ -1,3 +1,4 @@
+import pytest
 
 ADMIN = {"X-Llama-Swap-Admin": "1"}
 
@@ -44,3 +45,27 @@ def test_hand_edited_non_text_env_is_reported_not_a_500(panel):
     response = panel.get("/api/config")
     assert response.status_code == 503
     assert "env" in response.json()["detail"].lower() or "sequence item" in response.json()["detail"]
+
+
+def test_a_name_with_a_tag_can_be_edited_in_the_form_and_in_yaml(panel, tmp_path):
+    name = "gemma4:26b-q4_k_xl"
+    weights = tmp_path / "gemma.gguf"
+    weights.touch()
+    command = f"/usr/bin/llama-server --model {weights} --ctx-size 4096 --port ${{PORT}} --alias {name}"
+    assert put(panel, "model_yaml", {"name": name, "yaml": f"cmd: {command}\n"}).status_code == 200
+    form = {"backend": "llama-server", "path": str(weights), "ttl": "", "env": "", "options": [],
+            "fields": {"context": "8192"}}
+    response = put(panel, "model", {"old": name, "name": name, "form": form})
+    assert response.status_code == 200, response.json()
+    saved = next(model for model in response.json()["models"] if model["name"] == name)
+    assert saved["fields"]["context"] == "8192"
+    assert f"--alias {name}" in panel.module.CONFIG.read_text()
+
+
+@pytest.mark.parametrize("name", ["", ":tag", "a b", "a: b", "a/../b", "a//b", "a\nb", "a" * 129, None])
+def test_a_malformed_model_name_is_refused_and_never_written(panel, name):
+    before = panel.module.CONFIG.read_text()
+    response = put(panel, "model_yaml", {"name": name, "yaml": "cmd: /usr/bin/llama-server --port ${PORT}\n"})
+    assert response.status_code == 422
+    assert "Model adı" in response.json()["detail"]
+    assert panel.module.CONFIG.read_text() == before
